@@ -72,6 +72,13 @@ Things to know:
 - Set `permission_mode: skip-permissions` under `missions` in `config/settings.yaml` only if you want `--dangerously-skip-permissions`.
 - Workers branch from a clone kept in `.local/fm-home/projects`, never from your own checkout.
 - firstmate gets its own tmux server and its own home (`.local/fm-home`), which holds verbatim worker output and is never exported.
+- Rejecting a stage stops the item until you reopen it.
+  Reopen is in the item dialog and at `POST /api/items/:id/reopen`.
+  Only the stage that was rejected can be reopened, and it then waits for a fresh approval.
+- `missions setup` and the project clone step only remove folders they created themselves.
+  A folder that was already there is left alone, and a non-empty folder that is not a git checkout is refused.
+- An existing firstmate clone is used as it is.
+  `missions setup` and `missions status` say when it is not at the commit the adapter was verified against.
 - Each item is stored under `projects/<project>/items/<id>/` as `item.yaml`, an append-only `stages.jsonl`, `brief.md` and `plan.md`.
 - The stage log only holds facts the factory wrote, never a worker's own words.
 - The `harness` setting can be a raw launch command (it contains a space), which is how stand-in workers are used for testing.
