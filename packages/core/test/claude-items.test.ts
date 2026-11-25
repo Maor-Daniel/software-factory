@@ -1,11 +1,13 @@
 import { chmod, mkdir, readFile, readdir, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { parse } from "yaml";
 import { describe, expect, it } from "vitest";
 import {
   type AccountContext,
   FactoryHome,
   accountInventory,
   adoptAccountItem,
+  createAccountItem,
   deleteAccountItem,
   getAccountItemDetail,
   installAccountItem,
@@ -408,3 +410,97 @@ describe("what it never touches", () => {
     expect((await accountInventory(ctx)).rows.map((r) => r.id).sort()).toEqual(["agent:reviewer", "claude-md"]);
   });
 });
+
+describe("createAccountItem", () => {
+  it("writes a new agent with the frontmatter Claude Code needs, in the factory, and does not install it", async () => {
+    const { ctx, configDir, store, row } = await setup();
+    expect(await createAccountItem(ctx, { kind: "agent", name: "test-writer", description: "Use when asked to add tests", body: "You write tests.\n\nBe thorough.\r\n" })).toEqual({ id: "agent:test-writer" });
+    expect(await store("agent:test-writer")).toBe("---\nname: test-writer\ndescription: Use when asked to add tests\n---\n\nYou write tests.\n\nBe thorough.\n");
+    expect(await readdir(configDir)).toEqual([]);
+    expect(await row("agent:test-writer")).toMatchObject({ source: "factory", inStore: true, installed: false, description: "Use when asked to add tests", problems: [], warnings: [] });
+  });
+
+  it("tidies line endings in the text and folds line breaks in the description into spaces", async () => {
+    const { ctx, store } = await setup();
+    await createAccountItem(ctx, { kind: "agent", name: "tidy", description: "Use when\n  asked\r\nto test", body: "line one\r\nline two\rline three\n\n" });
+    const text = await store("agent:tidy");
+    expect(text).toBe("---\nname: tidy\ndescription: Use when asked to test\n---\n\nline one\nline two\nline three\n");
+    expect(text).not.toContain("\r");
+  });
+
+  it("quotes a description that needs it and keeps a long one on a single line", async () => {
+    const { ctx, store } = await setup();
+    for (const [i, description] of ["Use when: asked", "- a dash first", `${"long words ".repeat(30)}end`, "has # and 'quotes'"].entries()) {
+      await createAccountItem(ctx, { kind: "agent", name: `a${i}`, description, body: "x" });
+      const text = await store(`agent:a${i}`);
+      expect(text.split("\n").indexOf("---", 1), description).toBe(3);
+      expect(frontmatterOf(text).description, description).toBe(description);
+    }
+  });
+
+  it("writes a command, with a description only when there is one, in a folder of commands if it is named that way", async () => {
+    const { ctx, store } = await setup();
+    await createAccountItem(ctx, { kind: "command", name: "frontend/test", description: "Run the tests", body: "Run the tests for $ARGUMENTS" });
+    expect(await store("command:frontend/test")).toBe("---\ndescription: Run the tests\n---\n\nRun the tests for $ARGUMENTS\n");
+    await createAccountItem(ctx, { kind: "command", name: "ship", body: "Ship it" });
+    expect(await store("command:ship")).toBe("Ship it\n");
+    await createAccountItem(ctx, { kind: "command", name: "blank", description: "   ", body: "x" });
+    expect(await store("command:blank")).toBe("x\n");
+  });
+
+  it("writes the global instructions when there are none, and never needs a name", async () => {
+    const { ctx, store } = await setup();
+    await createAccountItem(ctx, { kind: "claude-md", name: "ignored", description: "ignored too", body: "# My rules\n\nBe brief.\n" });
+    expect(await store("claude-md")).toBe("# My rules\n\nBe brief.\n");
+  });
+
+  it("says what is missing, and writes nothing, for an agent without a description or any item without text", async () => {
+    const { ctx, home } = await setup();
+    await expect(createAccountItem(ctx, { kind: "agent", name: "a", description: " ", body: "x" })).rejects.toMatchObject({ code: "account-invalid", message: expect.stringContaining("says when Claude should use it") });
+    await expect(createAccountItem(ctx, { kind: "agent", name: "a", body: "x" })).rejects.toMatchObject({ code: "account-invalid" });
+    await expect(createAccountItem(ctx, { kind: "agent", name: "a", description: "d", body: " \n " })).rejects.toMatchObject({ message: expect.stringContaining("needs instructions") });
+    await expect(createAccountItem(ctx, { kind: "command", name: "c", body: "" })).rejects.toMatchObject({ message: expect.stringContaining("needs the prompt") });
+    await expect(createAccountItem(ctx, { kind: "claude-md", name: "", body: "" })).rejects.toMatchObject({ message: expect.stringContaining("needs some text") });
+    expect(await readdir(path.join(home.root, "claude")).catch(() => [])).toEqual([]);
+  });
+
+  it("refuses a name that is not one, and one that could reach out of the folder", async () => {
+    const { ctx, home } = await setup();
+    for (const [kind, name] of [["agent", ""], ["agent", "a/b"], ["agent", "../x"], ["agent", ".hidden"], ["agent", "has space"], ["command", "a/../b"], ["command", "/abs"], ["command", "a/b/c/d/e"], ["command", "x".repeat(101)]] as const) {
+      await expect(createAccountItem(ctx, { kind, name, description: "d", body: "x" }), `${kind} ${name}`).rejects.toMatchObject({ code: "account-invalid" });
+    }
+    expect(await readdir(path.join(home.root, "claude")).catch(() => [])).toEqual([]);
+  });
+
+  it("refuses a secret, naming where and never what, and text that is too large", async () => {
+    const { ctx } = await setup();
+    const err = await createAccountItem(ctx, { kind: "command", name: "leak", body: `use ${SECRET}` }).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: "account-invalid", message: expect.stringContaining("appears to contain a secret") });
+    expect((err as Error).message).not.toContain("ghp_");
+    await expect(createAccountItem(ctx, { kind: "command", name: "big", body: "x".repeat(300 * 1024) })).rejects.toMatchObject({ message: expect.stringContaining("larger than 256 KiB") });
+  });
+
+  it("will not write over what the factory has, and sends the person to adopt what the account has", async () => {
+    const { ctx, put, store } = await setup();
+    await createAccountItem(ctx, { kind: "agent", name: "mine", description: "d", body: "first" });
+    await expect(createAccountItem(ctx, { kind: "agent", name: "mine", description: "d", body: "second" })).rejects.toMatchObject({ code: "account-exists", message: expect.stringContaining("The factory already has") });
+    expect(await store("agent:mine")).toContain("first");
+
+    await put("agents/theirs.md", AGENT);
+    await expect(createAccountItem(ctx, { kind: "agent", name: "theirs", description: "d", body: "x" })).rejects.toMatchObject({ code: "account-exists", message: expect.stringContaining("adopt it") });
+    await put("CLAUDE.md", "# Existing\n");
+    await expect(createAccountItem(ctx, { kind: "claude-md", name: "", body: "# New\n" })).rejects.toMatchObject({ code: "account-exists" });
+  });
+
+  it("makes something that installs like any other file", async () => {
+    const { ctx, read } = await setup();
+    await createAccountItem(ctx, { kind: "command", name: "frontend/test", description: "Run the tests", body: "Run them" });
+    await installAccountItem(ctx, "command:frontend/test");
+    expect(await read("commands/frontend/test.md")).toBe("---\ndescription: Run the tests\n---\n\nRun them\n");
+  });
+});
+
+/** The frontmatter of a text, read back as data. */
+function frontmatterOf(text: string): Record<string, unknown> {
+  return parse(/^---\n([\s\S]*?)\n---/.exec(text)?.[1] ?? "") as Record<string, unknown>;
+}

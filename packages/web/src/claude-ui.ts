@@ -66,3 +66,32 @@ export function patchLines(patch: string): PatchLine[] {
     kind: text.startsWith("@@") ? "hunk" : text.startsWith("+") ? "add" : text.startsWith("-") ? "del" : "context",
   }));
 }
+
+/** What a new agent or command starts with, so there is a shape to fill in instead of a blank page. */
+export const NEW_FILE_STARTER = {
+  agent: "You are a ...\n\nWhen you are asked to ..., do this:\n\n1. First ...\n2. Then ...\n\nKeep your answer short and say what you checked.\n",
+  command: "Describe what Claude should do when this command is run.\n\nYou can use $ARGUMENTS for what is typed after the command's name.\n",
+  "claude-md": "# Instructions for Claude\n\n## How I like to work\n\n- ...\n",
+} as const satisfies Record<ItemKind, string>;
+
+/** The name rule for one part of an agent's or command's name. The form says so before anything is sent. */
+const NAME_PART = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+
+/** What is wrong with a name for a new agent or command, in words, or null when it is fine. An empty box says nothing yet. */
+export function newFileNameProblem(kind: ItemKind, name: string): string | null {
+  if (kind === "claude-md" || name === "") return null;
+  const parts = name.split("/");
+  if (kind === "agent" && parts.length > 1) return "An agent's name is one word, with no /";
+  if (parts.length > 4) return "A command can be at most four folders deep";
+  if (/\s/.test(name)) return "A name cannot have spaces. Use dashes, like run-tests";
+  if (parts.some((p) => p === "")) return "A name cannot have an empty part";
+  if (parts.some((p) => !/^[A-Za-z0-9]/.test(p))) return "Each part of a name has to start with a letter or a digit";
+  if (parts.some((p) => !NAME_PART.test(p))) return "Use only letters, digits, dots, dashes and underscores";
+  return null;
+}
+
+/** Where a new file will be in the Claude folder, for the line under the name box. */
+export function newFileWhere(kind: ItemKind, name: string): string {
+  if (kind === "claude-md") return "CLAUDE.md";
+  return `${kind === "agent" ? "agents" : "commands"}/${name === "" ? "name" : name}.md`;
+}

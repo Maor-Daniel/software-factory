@@ -2,6 +2,7 @@ import type { AccountDetail } from "@factory/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, send } from "./api";
 import { KIND_LABEL, itemUrl, patchLines } from "./claude-ui";
+import { MarkdownEditor } from "./MarkdownView";
 import { STATE, errorMessage, formatBytes } from "./skills-ui";
 
 interface Props {
@@ -29,12 +30,16 @@ export function ClaudeItemDialog({ id, onClose, onChanged, notify }: Props) {
   const [tab, setTab] = useState<Tab>("content");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [draft, setDraft] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  // Set after "Adopt and edit", so the text opens ready to type in instead of as a preview.
+  const [openInEditor, setOpenInEditor] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
 
   const reload = useCallback(async () => {
     try {
-      setDetail(await api<AccountDetail>(itemUrl(id)));
+      const d = await api<AccountDetail>(itemUrl(id));
+      setDetail(d);
+      setDraft(d.content ?? "");
       setLoadError(null);
     } catch (err) {
       setLoadError(errorMessage(err));
@@ -56,9 +61,8 @@ export function ClaudeItemDialog({ id, onClose, onChanged, notify }: Props) {
     setError(null);
     try {
       const res = (await work()) as { backup?: string | null } | undefined;
-      // Whatever was confirmed or half typed is over once an action went through.
+      // Whatever was confirmed is over once an action went through. The text is looked at again by the reload.
       setConfirmed(false);
-      setDraft(null);
       notify("success", res?.backup ? `${done}. A copy of what was replaced is kept at ${res.backup}` : done);
       onChanged();
       if (opts.close) ref.current?.close();
@@ -73,6 +77,7 @@ export function ClaudeItemDialog({ id, onClose, onChanged, notify }: Props) {
   const row = detail?.row;
   const post = (path: string, body: object) => send("POST", `/api/claude/${path}`, { id, ...body });
   const state = row?.state ?? null;
+  const dirty = !!row?.inStore && detail !== null && draft !== (detail.content ?? "");
   const confirmNeeded = !!row && (row.actions.includes("overwrite") || (row.actions.includes("uninstall") && (state === "drift" || state === "conflict")));
   const spinner = busy ? <span className="loading loading-spinner loading-xs" /> : null;
 
@@ -127,6 +132,7 @@ export function ClaudeItemDialog({ id, onClose, onChanged, notify }: Props) {
             <div role="tablist" className="tabs tabs-border">
               <TabButton id="content" tab={tab} setTab={setTab}>
                 {row.inStore ? "Factory copy" : "Account file"}
+                {dirty ? " *" : ""}
               </TabButton>
               {row.inStore ? (
                 <TabButton id="account" tab={tab} setTab={setTab}>
@@ -142,30 +148,19 @@ export function ClaudeItemDialog({ id, onClose, onChanged, notify }: Props) {
 
             <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
               {tab === "content" ? (
-                draft !== null ? (
-                  <div className="space-y-2">
-                    <textarea className="textarea h-72 w-full font-mono text-xs" aria-label="Factory copy" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} />
-                    <div className="flex gap-2">
-                      <button type="button" className="btn btn-sm btn-primary" disabled={busy || draft === detail.content} onClick={() => void act("Saved the factory's copy", () => send("PUT", "/api/claude/item", { id, content: draft }))}>
-                        {spinner}Save
-                      </button>
-                      <button type="button" className="btn btn-sm btn-ghost" onClick={() => setDraft(null)}>
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
+                detail.content === null ? (
+                  <p className="py-6 text-center text-sm opacity-60">This file cannot be shown.</p>
                 ) : (
-                  <>
-                    <Text text={detail.content} empty="This file cannot be shown." />
-                    {row.inStore ? (
-                      <button type="button" className="btn btn-sm" onClick={() => setDraft(detail.content ?? "")}>
-                        Edit the factory's copy
-                      </button>
-                    ) : null}
-                  </>
+                  <MarkdownEditor key={`${row.inStore}-${openInEditor}`} value={row.inStore ? draft : detail.content} onChange={row.inStore ? setDraft : undefined} label={row.inStore ? "Factory copy" : "Account file"} startEditing={openInEditor && row.inStore} />
                 )
               ) : null}
-              {tab === "account" ? <Text text={detail.account_content} empty="The account has no such file." /> : null}
+              {tab === "account" ? (
+                detail.account_content === null ? (
+                  <p className="py-6 text-center text-sm opacity-60">The account has no such file.</p>
+                ) : (
+                  <MarkdownEditor key="account" value={detail.account_content} label="Account file" />
+                )
+              ) : null}
               {tab === "changes" && detail.patch ? <Patch patch={detail.patch} /> : null}
             </div>
 
@@ -183,13 +178,39 @@ export function ClaudeItemDialog({ id, onClose, onChanged, notify }: Props) {
                 </label>
               ) : null}
               <div className="flex flex-wrap gap-2">
+                {dirty ? (
+                  <>
+                    <button type="button" className="btn btn-sm btn-ghost" disabled={busy} onClick={() => setDraft(detail.content ?? "")}>
+                      Revert
+                    </button>
+                    <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => void act(`Saved the factory's copy of ${row.name}`, () => send("PUT", "/api/claude/item", { id, content: draft }))}>
+                      {spinner}Save the factory&apos;s copy
+                    </button>
+                  </>
+                ) : null}
                 {row.actions.includes("adopt") ? (
-                  <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => void act(`Adopted ${row.name}`, () => post("adopt", {}))}>
-                    {spinner}Adopt into the factory
-                  </button>
+                  <>
+                    <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => void act(`Adopted ${row.name}`, () => post("adopt", {}))}>
+                      {spinner}Adopt into the factory
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={busy}
+                      title="Copy it into the factory and open it for editing"
+                      onClick={() =>
+                        void act(`Adopted ${row.name}. Edit it here, and install it when it is ready`, async () => {
+                          await post("adopt", {});
+                          setOpenInEditor(true);
+                        })
+                      }
+                    >
+                      Adopt and edit
+                    </button>
+                  </>
                 ) : null}
                 {row.actions.includes("install") ? (
-                  <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => void act(`Installed ${row.name}`, () => post("install", {}))}>
+                  <button type="button" className="btn btn-sm btn-primary" disabled={busy || dirty} title={dirty ? "Save your edits first" : undefined} onClick={() => void act(`Installed ${row.name}`, () => post("install", {}))}>
                     {spinner}
                     {state === "outdated" ? "Update the account" : "Install into the account"}
                   </button>
@@ -198,14 +219,15 @@ export function ClaudeItemDialog({ id, onClose, onChanged, notify }: Props) {
                   <button
                     type="button"
                     className={`btn btn-sm ${state === "drift" ? "btn-primary" : "btn-outline"}`}
-                    disabled={busy || (state !== "drift" && !confirmed)}
+                    disabled={busy || dirty || (state !== "drift" && !confirmed)}
+                    title={dirty ? "Save or revert your edits first" : undefined}
                     onClick={() => void act(`Took ${row.name} into the factory`, () => post("pull", { overwrite: state !== "drift" ? true : undefined }))}
                   >
                     {spinner}Take the account&apos;s file
                   </button>
                 ) : null}
                 {row.actions.includes("overwrite") ? (
-                  <button type="button" className="btn btn-sm btn-outline btn-warning" disabled={busy || !confirmed} onClick={() => void act(`Replaced ${row.name} in the account`, () => post("install", { overwrite: true }))}>
+                  <button type="button" className="btn btn-sm btn-outline btn-warning" disabled={busy || dirty || !confirmed} onClick={() => void act(`Replaced ${row.name} in the account`, () => post("install", { overwrite: true }))}>
                     {spinner}Replace the account&apos;s file
                   </button>
                 ) : null}
@@ -263,10 +285,6 @@ function Patch({ patch }: { patch: string }) {
       </pre>
     </div>
   );
-}
-
-function Text({ text, empty }: { text: string | null; empty: string }) {
-  return text === null ? <p className="py-6 text-center text-sm opacity-60">{empty}</p> : <pre className="overflow-auto whitespace-pre-wrap break-words rounded-box bg-base-200 p-3 text-xs">{text || "(empty)"}</pre>;
 }
 
 function TabButton({ id, tab, setTab, children }: { id: Tab; tab: Tab; setTab(t: Tab): void; children: React.ReactNode }) {

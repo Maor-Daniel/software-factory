@@ -32,6 +32,7 @@ import {
   adoptSkill,
   checkGateReadiness,
   claudeConfigDir,
+  createAccountItem,
   createSkill,
   defaultGlobalSkillsDir,
   deleteAccountItem,
@@ -161,6 +162,9 @@ const ActivityRefreshBody = z.object({ project: z.string().min(1).max(100).optio
 const AccountIdBody = z.object({ id: z.string().min(1).max(300) }).strict();
 const AccountOverwriteBody = z.object({ id: z.string().min(1).max(300), overwrite: z.boolean().optional() }).strict();
 const AccountForceBody = z.object({ id: z.string().min(1).max(300), force: z.boolean().optional() }).strict();
+const NewAccountItemBody = z
+  .object({ kind: z.enum(["claude-md", "agent", "command"]), name: z.string().max(400), description: z.string().max(2000).optional(), body: z.string().max(300_000) })
+  .strict();
 const AccountSaveBody = z.object({ id: z.string().min(1).max(300), content: z.string() }).strict();
 const SkillFileBody = z.object({ path: z.string().min(1).max(300), content: z.string() }).strict();
 const NewSkillBody = z.object({ scope: SkillScopeSchema, name: z.string().max(100), description: z.string().max(2000), body: z.string().max(300_000) }).strict();
@@ -403,6 +407,8 @@ export function createApp(opts: AppOptions): Hono {
   // shape with no values, and nothing here ever reads a credential file.
   app.get("/api/claude", async (c) => c.json(await accountOverview(account, claude.login)));
   app.get("/api/claude/item", async (c) => c.json(await getAccountItemDetail(account, c.req.query("id") ?? "")));
+  // A new instructions file, agent or command, written from scratch. It goes into the factory, and installing it is its own step.
+  app.post("/api/claude/item", async (c) => c.json(await createAccountItem(account, await body(c, NewAccountItemBody)), 201));
   app.put("/api/claude/item", async (c) => {
     const { id, content } = await body(c, AccountSaveBody);
     await saveAccountItem(account, id, content);

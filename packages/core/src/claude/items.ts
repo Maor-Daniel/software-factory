@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { lstat, readFile, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { createTwoFilesPatch } from "diff";
-import { parse as parseYaml } from "yaml";
+import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { FactoryError } from "../errors";
 import { atomicWrite } from "../fsx";
 import { scanText } from "../secrets";
@@ -10,6 +10,7 @@ import { type SyncState, syncState } from "../skills/inventory";
 import { readLock, updateLock } from "../skills/lock";
 import {
   type AccountContext,
+  type ItemKind,
   type ItemRef,
   MAX_COMMAND_DEPTH,
   itemRef,
@@ -522,6 +523,37 @@ export async function saveAccountItem(ctx: AccountContext, id: string, content: 
   const { problems } = checkContent(Buffer.from(content));
   if (problems.length > 0) throw fail("account-invalid", `${ref.name} ${problems.join(", ")}`);
   await atomicWrite(storePath, content);
+}
+
+/**
+ * Write a new instructions file, agent or command in the factory. It is not installed until the person installs it.
+ * An agent needs a description, because Claude Code decides when to use it from that line. A command may have one.
+ * The account's own folder is looked at, so a file that is already there is adopted and not written over by a new one.
+ */
+export async function createAccountItem(ctx: AccountContext, input: { kind: ItemKind; name: string; description?: string; body: string }): Promise<{ id: string }> {
+  const ref = itemRef(input.kind, input.name);
+  const body = input.body.replace(/\r\n?/g, "\n").trim();
+  if (body === "") throw fail("account-invalid", ref.kind === "agent" ? "An agent needs instructions" : ref.kind === "command" ? "A command needs the prompt it runs" : "CLAUDE.md needs some text");
+  const description = (input.description ?? "").replace(/\s+/g, " ").trim();
+  if (ref.kind === "agent" && description === "") throw fail("account-invalid", "An agent needs a description that says when Claude should use it");
+
+  const front =
+    ref.kind === "agent"
+      ? stringifyYaml({ name: ref.name, description }, { lineWidth: 0 }).trimEnd()
+      : ref.kind === "command" && description !== ""
+        ? stringifyYaml({ description }, { lineWidth: 0 }).trimEnd()
+        : null;
+  const content = `${front === null ? "" : `---\n${front}\n---\n\n`}${body}\n`;
+  const { problems } = checkContent(Buffer.from(content));
+  if (problems.length > 0) throw fail("account-invalid", `${ref.name} ${problems.join(", ")}`);
+
+  const storePath = storePathFor(ctx, ref);
+  if (await lstatOrNull(storePath)) throw fail("account-exists", `The factory already has ${ref.name}`);
+  if (await lstatOrNull(targetPathFor(ctx, ref))) {
+    throw fail("account-exists", `The account already has ${ref.name}. Open it in the list and adopt it, and then it can be edited here`);
+  }
+  await atomicWrite(storePath, content);
+  return { id: ref.id };
 }
 
 /** Delete the factory's copy. Refused while it is installed in the account. */

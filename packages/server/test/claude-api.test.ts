@@ -47,6 +47,7 @@ describe("Claude account API", () => {
     for (const [method, url] of [
       ["GET", "/api/claude"],
       ["GET", q("claude-md")],
+      ["POST", "/api/claude/item"],
       ["PUT", "/api/claude/item"],
       ["DELETE", q("claude-md")],
       ["POST", "/api/claude/adopt"],
@@ -158,5 +159,49 @@ describe("Claude account API", () => {
     await call("POST", "/api/claude/install", { id: "claude-md" });
     expect(await readFile(path.join(configDir, ".credentials.json"), "utf8")).toBe('{"token":"keep"}');
     expect(await readFile(path.join(configDir, "settings.json"), "utf8")).toBe('{"a":1}');
+  });
+});
+
+describe("POST /api/claude/item", () => {
+  it("writes a new agent, command and CLAUDE.md in the factory, answers 201 with the id, and installs nothing", async () => {
+    const agent = await call("POST", "/api/claude/item", { kind: "agent", name: "test-writer", description: "Use when asked to add tests", body: "You write tests." });
+    expect(agent).toMatchObject({ status: 201, json: { id: "agent:test-writer" } });
+    expect((await call("POST", "/api/claude/item", { kind: "command", name: "frontend/test", description: "Run the tests", body: "Run them" })).json).toEqual({ id: "command:frontend/test" });
+    expect((await call("POST", "/api/claude/item", { kind: "claude-md", name: "", body: "# Rules\n" })).json).toEqual({ id: "claude-md" });
+
+    const detail = (await call("GET", q("agent:test-writer"))).json;
+    expect(detail.content).toBe("---\nname: test-writer\ndescription: Use when asked to add tests\n---\n\nYou write tests.\n");
+    expect(detail.row).toMatchObject({ source: "factory", state: "missing", installed: false, actions: expect.arrayContaining(["install", "edit", "delete"]) });
+    await expect(readFile(path.join(configDir, "agents", "test-writer.md"), "utf8")).rejects.toThrow();
+    // And it installs like any other.
+    expect((await call("POST", "/api/claude/install", { id: "agent:test-writer" })).status).toBe(200);
+    expect(await readFile(path.join(configDir, "agents", "test-writer.md"), "utf8")).toContain("name: test-writer");
+  });
+
+  it("says what is wrong, with a status a client can act on", async () => {
+    await put("agents/theirs.md", AGENT);
+    await call("POST", "/api/claude/item", { kind: "agent", name: "mine", description: "d", body: "x" });
+    const cases: [object, number, string][] = [
+      [{ kind: "agent", name: "x", body: "b" }, 400, "needs a description"],
+      [{ kind: "agent", name: "x", description: "d", body: " " }, 400, "needs instructions"],
+      [{ kind: "agent", name: "../x", description: "d", body: "b" }, 400, "Invalid name"],
+      [{ kind: "command", name: "leak", body: `use ${SECRET}` }, 400, "appears to contain a secret"],
+      [{ kind: "agent", name: "mine", description: "d", body: "b" }, 409, "The factory already has"],
+      [{ kind: "agent", name: "theirs", description: "d", body: "b" }, 409, "adopt it"],
+    ];
+    for (const [body, status, message] of cases) {
+      const res = await call("POST", "/api/claude/item", body);
+      expect(res.status, JSON.stringify(body)).toBe(status);
+      expect(res.json.error, JSON.stringify(body)).toContain(message);
+      expect(JSON.stringify(res.json)).not.toContain(SECRET);
+    }
+  });
+
+  it("refuses a body it does not know, a kind it does not know and text that is far too long", async () => {
+    for (const body of [{}, { kind: "skill", name: "x", body: "b" }, { kind: "agent", name: "x", body: "b", extra: 1 }, { kind: "agent", body: "b" }, { kind: "agent", name: "x" }, { kind: "agent", name: "x".repeat(401), body: "b" }, { kind: "agent", name: "x", description: "d".repeat(2001), body: "b" }, { kind: "agent", name: "x", description: "d", body: "b".repeat(300_001) }]) {
+      const res = await call("POST", "/api/claude/item", body);
+      expect(res.status, JSON.stringify(body).slice(0, 60)).toBe(400);
+      expect(res.json.error).toBe("invalid request body");
+    }
   });
 });

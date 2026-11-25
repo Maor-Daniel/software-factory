@@ -2,6 +2,7 @@ import type { AccountOverview, AccountRow, ItemKind, PluginRow, SettingsFile } f
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, send } from "./api";
 import { ClaudeItemDialog } from "./ClaudeItemDialog";
+import { NewClaudeFileDialog } from "./NewClaudeFileDialog";
 import { KIND_LABEL, KIND_TABS, loginExpiry, needsAttention, rowAction } from "./claude-ui";
 import { STATE, errorMessage, formatBytes } from "./skills-ui";
 
@@ -15,6 +16,7 @@ export function Claude() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [tab, setTab] = useState<"all" | ItemKind>("all");
   const [open, setOpen] = useState<string | null>(null);
+  const [making, setMaking] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
 
@@ -98,7 +100,12 @@ export function Claude() {
               <h2 id="files-title" className="text-lg font-semibold">
                 Instructions, agents and commands
               </h2>
-              <p className="text-xs opacity-60">{needsAttention(data.inventory.rows)} need a look</p>
+              <div className="flex items-center gap-3">
+                <p className="text-xs opacity-60">{needsAttention(data.inventory.rows)} need a look</p>
+                <button type="button" className="btn btn-sm btn-primary" onClick={() => setMaking(true)}>
+                  New file
+                </button>
+              </div>
             </div>
             <div role="tablist" className="tabs tabs-border flex-nowrap overflow-x-auto">
               {KIND_TABS.map((t) => {
@@ -179,6 +186,18 @@ export function Claude() {
         <div className="py-10 text-center text-sm opacity-60">Loading...</div>
       )}
 
+      {making && data ? (
+        <NewClaudeFileDialog
+          // CLAUDE.md is one file, so it is only offered when neither the account nor the factory has it.
+          kinds={data.inventory.rows.some((r) => r.kind === "claude-md") ? ["agent", "command"] : ["agent", "command", "claude-md"]}
+          onClose={() => setMaking(false)}
+          onCreated={(id, name) => {
+            setToast({ kind: "success", text: `Made ${name}. Install it into the account when it is ready.` });
+            void load();
+            setOpen(id);
+          }}
+        />
+      ) : null}
       {open ? <ClaudeItemDialog key={open} id={open} onClose={() => setOpen(null)} onChanged={() => void load()} notify={(kind, text) => setToast({ kind, text })} /> : null}
 
       {toast ? (

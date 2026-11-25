@@ -1,6 +1,6 @@
-import type { AccountRow } from "@factory/core";
+import { type AccountRow, itemRef } from "@factory/core";
 import { describe, expect, it } from "vitest";
-import { itemUrl, loginExpiry, needsAttention, patchLines, rowAction } from "../src/claude-ui";
+import { NEW_FILE_STARTER, itemUrl, loginExpiry, needsAttention, newFileNameProblem, newFileWhere, patchLines, rowAction } from "../src/claude-ui";
 
 const row = (over: Partial<AccountRow>): AccountRow => ({
   id: "agent:a",
@@ -93,5 +93,50 @@ describe("patchLines", () => {
   it("shows nothing for a diff with no hunk", () => {
     expect(patchLines("")).toEqual([]);
     expect(patchLines(HEAD)).toEqual([]);
+  });
+});
+
+describe("naming a new agent or command", () => {
+  const agents = ["", "test-writer", "a", "A1", "x".repeat(100), "x".repeat(101), "has space", "a/b", "../x", ".hidden", "-dash", "_under", "名前", "dots.in.name", "tab\tname"];
+  const commands = [...agents, "frontend/test", "a/b/c/d", "a/b/c/d/e", "a//b", "/abs", "a/", "a/.b", "a/../b", "a/ b"];
+
+  it("agrees with the factory's own rule on every name, so the form never allows what the server refuses", () => {
+    const accepted = (kind: "agent" | "command", name: string) => {
+      try {
+        itemRef(kind, name);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    for (const name of agents) expect(newFileNameProblem("agent", name) === null, JSON.stringify(name)).toBe(name === "" || accepted("agent", name));
+    for (const name of commands) expect(newFileNameProblem("command", name) === null, JSON.stringify(name)).toBe(name === "" || accepted("command", name));
+  });
+
+  it("needs no name for CLAUDE.md, and says what to do for the others, in words", () => {
+    expect(newFileNameProblem("claude-md", "anything at all")).toBeNull();
+    expect(newFileNameProblem("agent", "a/b")).toContain("one word");
+    expect(newFileNameProblem("agent", "has space")).toContain("dashes");
+    expect(newFileNameProblem("command", "a/b/c/d/e")).toContain("four folders");
+    expect(newFileNameProblem("command", "a//b")).toContain("empty part");
+    expect(newFileNameProblem("command", "a/.b")).toContain("start with a letter or a digit");
+    expect(newFileNameProblem("command", "a/b c")).toContain("dashes");
+    expect(newFileNameProblem("command", "a/b$")).toContain("letters, digits");
+  });
+
+  it("says where the file will be, the same place the factory puts it", () => {
+    expect(newFileWhere("agent", "test-writer")).toBe(itemRef("agent", "test-writer").rel);
+    expect(newFileWhere("command", "frontend/test")).toBe(itemRef("command", "frontend/test").rel);
+    expect(newFileWhere("claude-md", "")).toBe(itemRef("claude-md", "").rel);
+    expect(newFileWhere("agent", "")).toBe("agents/name.md");
+  });
+
+  it("starts each kind with a shape to fill in, ending in a line break", () => {
+    for (const kind of ["agent", "command", "claude-md"] as const) {
+      expect(NEW_FILE_STARTER[kind].length).toBeGreaterThan(20);
+      expect(NEW_FILE_STARTER[kind].endsWith("\n")).toBe(true);
+    }
+    expect(NEW_FILE_STARTER.command).toContain("$ARGUMENTS");
+    expect(NEW_FILE_STARTER["claude-md"]).toMatch(/^# /);
   });
 });

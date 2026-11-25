@@ -183,6 +183,17 @@ npm run factory -- claude plugins record          # write down which plugins are
 
 The Claude account page does the same, with a diff for every file.
 
+Reading and editing on that page:
+
+- A file opens as it will look (Preview) or as text, the same reader as for skills, so nothing in a file can add markup or run a script.
+- Adopt and edit copies a file from the account into the factory and opens it ready to edit.
+  The account's own file is not changed until you install, and a file with unsaved edits cannot be installed or replaced.
+- New file writes an agent, a slash command or, when there is none, a `CLAUDE.md` from scratch.
+  An agent needs a description that says when Claude should use it, and the factory writes the name and description as the frontmatter Claude Code needs.
+  A command's description is optional, and a `/` in its name puts it in a folder.
+  It is made in the factory and is not installed until you install it.
+  A name that is not plain, text with a secret in it, a file the factory or the account already has, and anything over 256 KiB are refused with the reason.
+
 The sign-in:
 
 - The factory asks `claude auth status` who Claude Code is signed in as.
