@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -182,6 +183,96 @@ describe("export / import", () => {
     const junk = path.join(base, "junk.tar.gz");
     await writeFile(junk, "not a tarball");
     await expect(importBundle(junk, { target: path.join(base, "t5") })).rejects.toMatchObject({ code: "bad-bundle" });
+  });
+
+  /**
+   * Replace (or, with null, remove) the home's own factory.json inside an unpacked bundle and fix up
+   * manifest.json to match, so the bundle still verifies and only the home's factory.json is wrong.
+   */
+  async function withHomeManifest(unpacked: string, text: string | null): Promise<void> {
+    const manifestPath = path.join(unpacked, "manifest.json");
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+    const file = path.join(unpacked, "home", "factory.json");
+    manifest.files = manifest.files.filter((f: { path: string }) => f.path !== "factory.json");
+    if (text === null) {
+      await rm(file);
+    } else {
+      await writeFile(file, text);
+      manifest.files.push({
+        path: "factory.json",
+        size: Buffer.byteLength(text),
+        sha256: createHash("sha256").update(text).digest("hex"),
+      });
+    }
+    await writeFile(manifestPath, JSON.stringify(manifest));
+  }
+
+  it("lays nothing down when the bundled home has no usable factory.json, so a good bundle can still be imported", async () => {
+    const base = await tempDir();
+    const home = await populatedHome(base);
+    const bundle = path.join(base, "factory.tar.gz");
+    await exportHome(home, { out: bundle });
+    const target = path.join(base, "t6");
+
+    const cases: { label: string; code: string; text: (original: string) => string | null }[] = [
+      { label: "missing", code: "bad-bundle", text: () => null },
+      { label: "invalid", code: "bad-bundle", text: () => '{"nope":true}' },
+      { label: "newer schema", code: "schema-too-new", text: (o) => JSON.stringify({ ...JSON.parse(o), schema_version: 99 }) },
+    ];
+    for (const c of cases) {
+      const bad = await tampered(bundle, async (dir) => {
+        const original = await readFile(path.join(dir, "home", "factory.json"), "utf8");
+        await withHomeManifest(dir, c.text(original));
+      });
+      await expect(importBundle(bad, { target }), c.label).rejects.toMatchObject({ code: c.code });
+      // The bundle verified against its manifest, but the target must still not exist.
+      await expect(stat(target), `${c.label}: target must not have been created`).rejects.toThrow();
+    }
+
+    // The failed attempts left nothing behind, so importing a good bundle into the same target works.
+    const ok = await importBundle(bundle, { target });
+    expect(ok.home.manifest.id).toBe(home.manifest.id);
+  });
+
+  it("rejects an unlisted file even when its name looks like an atomicWrite temp file", async () => {
+    const base = await tempDir();
+    const home = await populatedHome(base);
+    const bundle = path.join(base, "factory.tar.gz");
+    await exportHome(home, { out: bundle });
+
+    const smuggled = [
+      "x.1.deadbeef.tmp",
+      path.join("skills", "global", "frontend-design", "run.1.deadbeef.tmp"),
+      path.join(".secret", "y.22.0badcafe.tmp"),
+    ];
+    for (const [i, rel] of smuggled.entries()) {
+      const bad = await tampered(bundle, async (dir) => {
+        const file = path.join(dir, "home", rel);
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, "not in the manifest");
+      });
+      const target = path.join(base, `t7-${i}`);
+      await expect(importBundle(bad, { target }), rel).rejects.toMatchObject({ code: "unexpected-file" });
+      await expect(stat(target), `${rel}: target must not exist`).rejects.toThrow();
+    }
+  });
+
+  it("exports a user file that merely ends in .tmp and skips only atomicWrite temp files", async () => {
+    const base = await tempDir();
+    const home = await populatedHome(base);
+    await writeFile(home.resolve("config", "notes.tmp"), "keep me");
+    await writeFile(home.resolve("config", "settings.yaml.4242.deadbeef.tmp"), "half written");
+    const bundle = path.join(base, "factory.tar.gz");
+
+    const { manifest } = await exportHome(home, { out: bundle });
+    const paths = manifest.files.map((f) => f.path);
+    expect(paths).toContain("config/notes.tmp");
+    expect(paths).not.toContain("config/settings.yaml.4242.deadbeef.tmp");
+
+    const target = path.join(base, "t8");
+    await importBundle(bundle, { target });
+    expect(await readFile(path.join(target, "config", "notes.tmp"), "utf8")).toBe("keep me");
+    await expect(stat(path.join(target, "config", "settings.yaml.4242.deadbeef.tmp"))).rejects.toThrow();
   });
 });
 

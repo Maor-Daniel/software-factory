@@ -7,7 +7,7 @@ import { FactoryError } from "./errors";
 import { sha256File } from "./fsx";
 import { FactoryHome } from "./home";
 import { listUnmappedProjects } from "./projects";
-import { SCHEMA_VERSION, isSafeRelativePath } from "./schemas";
+import { FactoryManifestSchema, SCHEMA_VERSION, isSafeRelativePath } from "./schemas";
 
 export interface ImportResult {
   home: FactoryHome;
@@ -84,6 +84,21 @@ export async function importBundle(bundle: string, opts: { target: string }): Pr
     }
     for (const rel of await walkFiles(payload, { skipExcluded: false })) {
       if (!listed.has(rel)) throw new FactoryError("unexpected-file", `File not listed in manifest: ${rel}`);
+    }
+
+    let homeManifestRaw: string;
+    try {
+      homeManifestRaw = await readFile(path.join(payload, "factory.json"), "utf8");
+    } catch {
+      throw new FactoryError("bad-bundle", "Bundle has no factory.json");
+    }
+    const homeManifest = FactoryManifestSchema.safeParse(safeJson(homeManifestRaw));
+    if (!homeManifest.success) throw new FactoryError("bad-bundle", "Bundle factory.json is not valid");
+    if (homeManifest.data.schema_version > SCHEMA_VERSION) {
+      throw new FactoryError(
+        "schema-too-new",
+        `Bundle home uses schema ${homeManifest.data.schema_version}; this factory understands up to ${SCHEMA_VERSION}. Upgrade the factory.`,
+      );
     }
 
     await mkdir(target, { recursive: true });

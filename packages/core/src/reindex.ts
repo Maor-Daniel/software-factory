@@ -32,6 +32,7 @@ export async function reindex(home: FactoryHome): Promise<ReindexResult> {
   await rm(file, { force: true });
 
   const db = new DatabaseSync(file);
+  let began = false;
   try {
     db.exec(`
       CREATE TABLE projects (name TEXT PRIMARY KEY, remote TEXT NOT NULL, default_branch TEXT NOT NULL, delivery_mode TEXT NOT NULL);
@@ -40,6 +41,7 @@ export async function reindex(home: FactoryHome): Promise<ReindexResult> {
       CREATE INDEX events_project_ts ON events (project, ts);
     `);
     db.exec("BEGIN");
+    began = true;
     const insProject = db.prepare("INSERT INTO projects VALUES (?, ?, ?, ?)");
     for (const p of projects) insProject.run(p.name, p.remote, p.default_branch, p.delivery_mode);
     const insRef = db.prepare("INSERT INTO refs VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
@@ -50,7 +52,7 @@ export async function reindex(home: FactoryHome): Promise<ReindexResult> {
     for (const e of events) insEvent.run(e.ts, e.type, e.project ?? null, e.item ?? null, JSON.stringify(e.data));
     db.exec("COMMIT");
   } catch (err) {
-    db.exec("ROLLBACK");
+    if (began) db.exec("ROLLBACK");
     throw err;
   } finally {
     db.close();

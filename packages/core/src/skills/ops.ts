@@ -314,7 +314,8 @@ async function readText(file: string, max: number): Promise<string | null> {
     if (buf.length > max || buf.subarray(0, 8192).includes(0)) return null;
     return buf.toString("utf8");
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return "";
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return "";
     throw err;
   }
 }
@@ -333,7 +334,8 @@ export async function getSkillDetail(ctx: SkillsContext, scope: SkillScope, name
       try {
         files = await listTree(row.targetPath);
       } catch (err) {
-        if (!(err instanceof FactoryError) && (err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+        const code = (err as NodeJS.ErrnoException).code;
+        if (!(err instanceof FactoryError) && code !== "ENOENT" && code !== "ENOTDIR") throw err;
       }
     }
     const skillMd = row.targetPath ? await readText(path.join(row.targetPath, "SKILL.md"), MAX_SKILL_MD_BYTES) : null;

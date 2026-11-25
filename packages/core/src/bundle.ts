@@ -28,6 +28,8 @@ export function isExcludedTopLevel(name: string): boolean {
   return (EXPORT_EXCLUDED_DIRS as readonly string[]).includes(name);
 }
 
+const ATOMIC_TMP = /\.\d+\.[0-9a-f]{8}\.tmp$/;
+
 /**
  * Relative, forward-slash file paths under `root`, sorted. Symlinks and special files are skipped on
  * purpose: the walker never follows a link out of the tree it is exporting or verifying.
@@ -39,7 +41,7 @@ export async function walkFiles(root: string, opts: { skipExcluded: boolean }, r
     if (rel === "" && opts.skipExcluded && isExcludedTopLevel(entry.name)) continue;
     const childRel = rel === "" ? entry.name : `${rel}/${entry.name}`;
     if (entry.isDirectory()) out.push(...(await walkFiles(root, opts, childRel)));
-    else if (entry.isFile() && !entry.name.endsWith(".tmp")) out.push(childRel);
+    else if (entry.isFile() && !(opts.skipExcluded && ATOMIC_TMP.test(entry.name))) out.push(childRel);
   }
   return out.sort();
 }
