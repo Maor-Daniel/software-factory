@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { FactoryHome, addReference, createItem, saveProject } from "@factory/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -316,6 +317,83 @@ exit 2
       for (const bad of [["gate"], ["gate", "daemon"], ["gate", "daemon", "restart"], ["gate", "runs"]]) {
         expect((await cli([...bad, "--home", home])).code, bad.join(" ")).toBe(2);
       }
+    });
+  });
+
+  describe("activity", () => {
+    const RUNS_FILE = fileURLToPath(new URL("../../../fixtures/gh-run-list.with-titles.json", import.meta.url));
+
+    // A stand-in gh that only knows `run list`, and records how often it was asked.
+    async function setup(mode: "ok" | "signed-out" = "ok") {
+      const home = path.join(base, "home");
+      await cli(["init", "--home", home]);
+      const opened = await FactoryHome.open(home);
+      await saveProject(opened, { name: "acme-web", remote: "git@github.com:acme/web.git" });
+      await saveProject(opened, { name: "local-only", remote: "/srv/git/local.git" });
+      const bin = path.join(base, "bin");
+      await mkdir(bin, { recursive: true });
+      const log = path.join(base, "gh.log");
+      await writeFile(
+        path.join(bin, "gh"),
+        `#!/bin/bash
+echo "$@" >> "${log}"
+if [ "$1 $2" = "run list" ]; then
+  ${mode === "ok" ? `cat "${RUNS_FILE}"` : 'echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 1'}
+  exit $?
+fi
+exit 0
+`,
+      );
+      await chmod(path.join(bin, "gh"), 0o755);
+      return { home, env: { PATH: `${bin}:/usr/bin:/bin` }, log, args: (...a: string[]) => [...a, "--home", home] };
+    }
+
+    it("shows the runs next to the factory's events, after asking GitHub once", async () => {
+      const { home, env, log, args } = await setup();
+      const it = await createItem(await FactoryHome.open(home), { project: "acme-web", title: "Add login", idea: "Sign in." });
+      expect(it.id).toMatch(/^w-/);
+
+      const res = await cli(args("activity", "--project", "acme-web"), env);
+      expect(res.code).toBe(0);
+      expect(res.out).toMatch(/acme-web\s+acme\/web\s+ok \(read /);
+      expect(res.out).toMatch(/ci\s+acme-web\s+CI passed\s+feature\/multiply · pull_request · feat: add multiply function to calc/);
+      expect(res.out).toMatch(/factory\s+acme-web\s+Item created\s+Add login/);
+      expect((await readFile(log, "utf8")).trim().split("\n")).toHaveLength(1);
+      expect((await readFile(log, "utf8"))).toContain("run list --repo acme/web --limit 50 --json databaseId,workflowName,displayTitle");
+    });
+
+    it("filters by source, and does not ask GitHub when only the factory's events are wanted", async () => {
+      const { env, log, args } = await setup();
+      const res = await cli(args("activity", "--source", "factory"), env);
+      expect(res.code).toBe(0);
+      expect(res.out).not.toMatch(/\bci\s/);
+      await expect(stat(log)).rejects.toThrow();
+    });
+
+    it("says why GitHub could not be read, and still shows what it has", async () => {
+      const { env, args } = await setup("signed-out");
+      const res = await cli(args("activity", "--project", "acme-web"), env);
+      expect(res.code).toBe(0);
+      expect(res.out).toMatch(/acme-web\s+acme\/web\s+signed-out - gh is not signed in\. Run `gh auth login`/);
+      expect(res.out).toContain("Nothing yet.");
+    });
+
+    it("says a project that is not on github.com has no runs", async () => {
+      const { env, log, args } = await setup();
+      const res = await cli(args("activity", "--project", "local-only"), env);
+      expect(res.out).toMatch(/local-only\s+not on github\.com\s+no-github/);
+      await expect(stat(log)).rejects.toThrow();
+    });
+
+    it("refreshes on request, and reports a bad command with the right usage", async () => {
+      const { env, log, args } = await setup();
+      const res = await cli(args("activity", "refresh"), env);
+      expect(res.out).toContain("Asked GitHub for the latest runs");
+      expect((await readFile(log, "utf8")).trim().split("\n")).toHaveLength(1);
+      for (const bad of [["activity", "wipe"], ["activity", "--source", "everything"], ["activity", "--limit", "0"], ["activity", "--limit", "abc"], ["activity", "--limit", "9999"]]) {
+        expect((await cli(args(...bad), env)).code, bad.join(" ")).toBe(2);
+      }
+      expect((await cli(args("activity", "--project", "nope"), env)).code).toBe(1);
     });
   });
 

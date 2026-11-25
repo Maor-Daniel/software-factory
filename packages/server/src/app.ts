@@ -2,6 +2,7 @@ import { stat } from "node:fs/promises";
 import path from "node:path";
 import {
   type AccountContext,
+  ActivityService,
   ClaudeLoginReader,
   DecisionSchema,
   type ErrorCode,
@@ -10,6 +11,7 @@ import {
   FirstmateRunner,
   GLOBAL_SCOPE,
   GateService,
+  GithubClient,
   type MissionRunner,
   NoMistakesClient,
   type PipelineEvent,
@@ -70,6 +72,8 @@ export interface AppOptions {
   pipeline?: PipelineService;
   /** Reads the review gate and sends decisions to the worker. Defaults to one that uses the no-mistakes on the PATH. */
   gate?: GateService;
+  /** The merged timeline of GitHub Actions runs and factory events. Defaults to one that uses the gh on the PATH. */
+  activity?: ActivityService;
   /** The Claude account the factory carries files from. Defaults to this machine's own (CLAUDE_CONFIG_DIR, else ~/.claude). */
   claude?: { configDir: string; login: ClaudeLoginReader };
   /** Reports the state of the background loop that follows firstmate. */
@@ -115,6 +119,12 @@ const RejectBody = z.object({ stage: Stage, reason: z.string().max(500).optional
 const ReopenBody = z.object({ stage: Stage }).strict();
 const SteerBody = z.object({ text: z.string().min(1).max(4000), answers_gate: z.boolean().optional() }).strict();
 const ControlBody = z.object({ action: z.enum(["interrupt", "exit", "relaunch"]) }).strict();
+const ActivityQuery = z.object({
+  project: z.string().min(1).max(100).optional(),
+  source: z.enum(["all", "ci", "factory"]).optional(),
+  limit: z.coerce.number().int().min(1).max(500).optional(),
+});
+const ActivityRefreshBody = z.object({ project: z.string().min(1).max(100).optional() }).strict();
 const AccountIdBody = z.object({ id: z.string().min(1).max(300) }).strict();
 const AccountOverwriteBody = z.object({ id: z.string().min(1).max(300), overwrite: z.boolean().optional() }).strict();
 const AccountForceBody = z.object({ id: z.string().min(1).max(300), force: z.boolean().optional() }).strict();
@@ -139,6 +149,7 @@ export function createApp(opts: AppOptions): Hono {
       globalSkillsDir: ctx.globalDir,
       publish: (e: PipelineEvent) => hub.publish({ type: e.type, data: e.data }),
     });
+  const activity = opts.activity ?? new ActivityService({ home, github: new GithubClient(), publish: (e) => hub.publish({ type: e.type, data: e.data }) });
   const claude = opts.claude ?? { configDir: claudeConfigDir(), login: new ClaudeLoginReader() };
   const account: AccountContext = { home, configDir: claude.configDir };
   const gate = opts.gate ?? new GateService({ home, client: new NoMistakesClient({ home }), pipeline, runner });
@@ -286,6 +297,16 @@ export function createApp(opts: AppOptions): Hono {
 
   // A person's decision at the gate. It goes to the worker holding the decision, as an exact command, after being checked against the run.
   app.post("/api/items/:id/gate/decision", async (c) => c.json(await gate.decide(c.req.param("id"), await body(c, DecisionSchema))));
+
+  // ---- activity -------------------------------------------------------------
+  // GitHub Actions runs and the factory's own events in one list. Reading never waits for GitHub: it answers from the cache and starts a
+  // refresh when the cache is old, and `activity.updated` tells open pages when that finished. Only the refresh button forces a fetch.
+  app.get("/api/activity", async (c) => c.json(await activity.overview(ActivityQuery.parse(c.req.query()))));
+  app.post("/api/activity/refresh", async (c) => {
+    const { project } = await body(c, ActivityRefreshBody);
+    await activity.refresh({ project, force: true });
+    return c.json(await activity.overview({ project }));
+  });
 
   // ---- the Claude account ---------------------------------------------------
   // Who Claude Code is signed in as, what the account's folder holds, and what the factory carries from it. Settings come back as a

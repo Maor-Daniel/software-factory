@@ -39,6 +39,7 @@ invoked by hand (not by a live worker). `derived` = trimmed or reformatted from 
 | `nm-axi-abort.cancelled.toon` | real | `axi abort` on a run parked at a `fix_review` gate: `aborted: true`, `run_status: cancelled`, `outcome: cancelled` |
 | `nm-axi-handoff.toon` | real (GitHub) | `axi handoff`: `handed_off: true`, `status: handed_off`, `outcome: handed-off`, PR still open |
 | `gh-pr-view.json`, `gh-pr-body.md`, `gh-run-list.json` | real (GitHub) | `gh pr view` / the pipeline-written PR body / the M5 `gh run list` command's JSON |
+| `gh-run-list.with-titles.json` | real (GitHub) | `gh run list --json` with the run title added (`displayTitle`), from the same throwaway repo. This is the field list the Activity screen asks for |
 | `toon-decode.result.txt` | real | output of decoding every `nm-axi-*.toon` with `@toon-format/toon` 4.4.0 (14/14 ok; rounds TOON deep-equals JSON) |
 | `nm-axi-run.outcome-passed-clean.toon` | real | clean run, no findings, straight to `outcome: passed-with-skips` |
 | `nm-axi-status.outcome-passed-with-skips.toon` | real | `axi status --run <id>` after completion |

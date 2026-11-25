@@ -1,9 +1,11 @@
 import path from "node:path";
 import {
+  ActivityService,
   type FactoryHome,
   FirstmateRunner,
   FleetLedgerTail,
   GateService,
+  GithubClient,
   MissionSupervisor,
   PipelineService,
   createGate,
@@ -52,6 +54,7 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
   });
 
   const gate = new GateService({ home: opts.home, client: noMistakes, pipeline, runner });
+  const activity = new ActivityService({ home: opts.home, github: new GithubClient(), publish: (e) => hub.publish({ type: e.type, data: e.data }) });
 
   // Whether firstmate has any task in flight, so the watcher is only armed when there is something to watch.
   let active = false;
@@ -84,6 +87,7 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
     runner,
     pipeline,
     gate,
+    activity,
     supervisorStatus: () => supervisor.status(),
   });
 

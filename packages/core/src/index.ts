@@ -1,3 +1,4 @@
+export * from "./activity";
 export * from "./bundle";
 export * from "./claude";
 export * from "./doctor";

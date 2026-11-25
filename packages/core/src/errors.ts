@@ -28,7 +28,10 @@ export type ErrorCode =
   | "account-exists"
   | "account-invalid"
   | "account-conflict"
-  | "account-blocked";
+  | "account-blocked"
+  | "github-unavailable"
+  | "github-rate-limited"
+  | "github-failed";
 
 /** Every error the core raises on purpose carries a stable code so the CLI and API can map it. */
 export class FactoryError extends Error {

@@ -4,12 +4,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import {
+  ActivityService,
   ClaudeLoginReader,
   ExportBlockedError,
   FactoryError,
   FIRSTMATE_PINNED,
   FactoryHome,
   FirstmateRunner,
+  GithubClient,
   type Inventory,
   type SkillScope,
   type SkillsContext,
@@ -69,6 +71,8 @@ Commands:
   missions setup           Fetch firstmate into the factory (a deliberate step: it is third-party code the factory will run)
   missions enable-real-workers --yes
                            Allow real coding agents to run as workers (read the warning it prints first)
+  activity [--project N]   Show GitHub Actions runs and factory events in one timeline (--source ci|factory, --limit N)
+  activity refresh         Ask GitHub for the latest runs now
   claude status            Show the Claude login, what the account holds and what the factory carries from it
   claude adopt <id>        Copy a file from the account into the factory (claude-md, agent:NAME or command:PATH)
   claude pull <id>         Take the account's current file into the factory (--overwrite to replace factory edits)
@@ -126,6 +130,8 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
         port: { type: "string" },
         json: { type: "boolean" },
         project: { type: "string" },
+        source: { type: "string" },
+        limit: { type: "string" },
         name: { type: "string" },
         overwrite: { type: "boolean" },
         force: { type: "boolean" },
@@ -340,6 +346,38 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
 
         io.err("error: use `missions status`, `missions setup` or `missions enable-real-workers --yes`");
         return 2;
+      }
+
+      case "activity": {
+        const [sub] = rest;
+        const source = values.source;
+        const limit = values.limit === undefined ? 50 : Number(values.limit);
+        if ((sub !== undefined && sub !== "refresh") || (source !== undefined && source !== "ci" && source !== "factory") || !Number.isInteger(limit) || limit < 1 || limit > 500) {
+          io.err("error: use `activity [--project NAME] [--source ci|factory] [--limit 1-500]` or `activity refresh`");
+          return 2;
+        }
+        const home = await FactoryHome.open(homeDir);
+        const service = new ActivityService({ home, github: new GithubClient({ env }) });
+        if (sub === "refresh") {
+          await service.refresh({ project: values.project, force: true });
+          io.out("Asked GitHub for the latest runs");
+        }
+        // A short-lived process cannot wait for a background fetch, so it asks first when the cache is missing or old.
+        let overview = await service.overview({ project: values.project, source, limit });
+        if (sub !== "refresh" && source !== "factory" && overview.projects.some((p) => p.ci.state === "never" || p.ci.state === "stale")) {
+          await service.refresh({ project: values.project });
+          overview = await service.overview({ project: values.project, source, limit });
+        }
+        for (const p of overview.projects) {
+          const when = p.ci.fetched_at ? ` (read ${p.ci.fetched_at.slice(0, 16).replace("T", " ")} UTC)` : "";
+          io.out(`${p.name.padEnd(18)} ${(p.repo ?? "not on github.com").padEnd(28)} ${p.ci.state}${when}${p.ci.message ? ` - ${p.ci.message}` : ""}`);
+        }
+        io.out("");
+        if (overview.events.length === 0) io.out("Nothing yet.");
+        for (const e of overview.events) {
+          io.out(`${e.ts.slice(0, 16).replace("T", " ")}  ${e.source.padEnd(7)} ${e.project.padEnd(18)} ${e.title}${e.detail ? `  ${e.detail}` : ""}`);
+        }
+        return 0;
       }
 
       case "claude": {
