@@ -223,6 +223,7 @@ describe("factory CLI", () => {
       const res = await cli(["missions", "setup", "--home", home], { FACTORY_FIRSTMATE_DIR: clone });
       expect(res.code).toBe(0);
       expect(res.out).toMatch(/already installed at commit [0-9a-f]+/);
+      expect(res.out).toContain("Warning: this is not the commit the adapter was verified against (2f000eb4)");
     });
 
     it("needs --yes, and a warning, before real workers are enabled", async () => {

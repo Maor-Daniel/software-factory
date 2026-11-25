@@ -16,6 +16,11 @@ import type { FleetSnapshot } from "./snapshot";
 export const FIRSTMATE_PINNED = "2f000eb4";
 export const FIRSTMATE_REPO = "https://github.com/kunchenguid/firstmate";
 
+/** Does this commit id start with the verified one? */
+export function isVerifiedCommit(sha: string, pinned: string = FIRSTMATE_PINNED): boolean {
+  return sha.trim() !== "" && sha.trim().startsWith(pinned);
+}
+
 /** Where firstmate's code lives: $FACTORY_FIRSTMATE_DIR, else FACTORY_HOME/.tools/firstmate (never exported). */
 export function firstmateRoot(home: FactoryHome, env: NodeJS.ProcessEnv = process.env): string {
   return env.FACTORY_FIRSTMATE_DIR ? path.resolve(env.FACTORY_FIRSTMATE_DIR) : home.resolve(".tools", "firstmate");
@@ -81,6 +86,8 @@ export interface RunnerOptions {
   env?: NodeJS.ProcessEnv;
   /** Where the tmux server's socket lives. Defaults to a short folder under /tmp; tests point it into their own temp folder. */
   tmuxDir?: string;
+  /** The firstmate commit the contract was verified against. Defaults to FIRSTMATE_PINNED. */
+  pinned?: string;
   sleep?: (ms: number) => Promise<void>;
 }
 
@@ -92,6 +99,7 @@ export class FirstmateRunner implements MissionRunner {
   private readonly exec: ExecFn;
   private readonly env: NodeJS.ProcessEnv;
   private readonly tmux: string;
+  private readonly pinned: string;
   private readonly home: FactoryHome;
 
   constructor(opts: RunnerOptions) {
@@ -100,6 +108,7 @@ export class FirstmateRunner implements MissionRunner {
     this.fmHome = firstmateHome(opts.home);
     this.exec = opts.exec ?? nodeExec;
     this.tmux = opts.tmuxDir ?? tmuxDir(opts.home);
+    this.pinned = opts.pinned ?? FIRSTMATE_PINNED;
     this.env = missionEnv(opts.home, opts.env, this.tmux);
     this.scripts = new FirstmateScripts(this.root, this.env, this.exec, opts.sleep);
   }
@@ -125,6 +134,22 @@ export class FirstmateRunner implements MissionRunner {
       required: true,
       detail: cloned ? `firstmate found at ${this.root}` : `firstmate is not at ${this.root}. Run \`factory missions setup\``,
     });
+    if (cloned && (await stat(path.join(this.root, ".git")).then(() => true, () => false))) {
+      // The contract was verified against one commit. A clone at another commit is allowed but called out.
+      const head = await this.exec("git", ["-C", this.root, "rev-parse", "HEAD"], { env: this.env, timeoutMs: 10_000 });
+      if (head.code === 0) {
+        const sha = head.stdout.trim();
+        const ok = isVerifiedCommit(sha, this.pinned);
+        checks.push({
+          id: "firstmate-version",
+          ok,
+          required: false,
+          detail: ok
+            ? `firstmate is at the verified commit ${this.pinned}`
+            : `firstmate is at ${sha.slice(0, 8)}, but the adapter was verified against ${this.pinned}. Behaviour may differ`,
+        });
+      }
+    }
     await need("tmux", "Install it, for example `brew install tmux`");
     await need("treehouse", "Install it with `go install github.com/kunchenguid/treehouse/v3@latest`");
     await need("jq", "Install it, for example `brew install jq`");

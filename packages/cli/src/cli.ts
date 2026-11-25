@@ -6,6 +6,7 @@ import { parseArgs } from "node:util";
 import {
   ExportBlockedError,
   FactoryError,
+  FIRSTMATE_PINNED,
   FactoryHome,
   FirstmateRunner,
   type Inventory,
@@ -301,6 +302,9 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
               ? `Installed firstmate at commit ${res.commit}. It is third-party code that the factory will run, so review it first: ${res.root}`
               : `firstmate is already installed at commit ${res.commit}`,
           );
+          if (!res.atVerifiedCommit) {
+            io.out(`Warning: this is not the commit the adapter was verified against (${FIRSTMATE_PINNED}). Behaviour may differ from docs/adapter-contracts.md.`);
+          }
           io.out("Next: `factory missions status`");
           return 0;
         }

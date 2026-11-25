@@ -123,6 +123,31 @@ describe("preflight", () => {
     expect(check?.detail).toContain("factory missions setup");
   });
 
+  it("compares an existing firstmate clone with the commit the adapter was verified against", async () => {
+    const { base, home, fake } = await setup();
+    const env = { PATH: testPath(fake.bin), HOME: base };
+    const make = (pinned?: string) =>
+      new FirstmateRunner({ home, root: fake.root, env, tmuxDir: path.join(base, "tmux"), pinned, sleep: noSleep });
+
+    // The fake firstmate is not a git checkout, so there is nothing to compare and no version check.
+    expect((await make().preflight()).some((c) => c.id === "firstmate-version")).toBe(false);
+
+    await sh("git", ["-C", fake.root, "init", "-q", "-b", "main"]);
+    await sh("git", ["-C", fake.root, "add", "."]);
+    await sh("git", ["-C", fake.root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "x"]);
+    const sha = (await sh("git", ["-C", fake.root, "rev-parse", "HEAD"])).stdout.trim();
+
+    const ok = (await make(sha.slice(0, 8)).preflight()).find((c) => c.id === "firstmate-version");
+    expect(ok).toMatchObject({ ok: true, required: false });
+
+    const drift = (await make("2f000eb4").preflight()).find((c) => c.id === "firstmate-version");
+    expect(drift).toMatchObject({ ok: false, required: false });
+    expect(drift?.detail).toContain(`firstmate is at ${sha.slice(0, 8)}`);
+    expect(drift?.detail).toContain("verified against 2f000eb4");
+    // A different commit never blocks missions: it is only called out.
+    expect((await make("2f000eb4").preflight()).filter((c) => c.required && !c.ok)).toEqual([]);
+  });
+
   it("requires explicit consent before a real agent such as claude is used", async () => {
     const { home, runner } = await setup();
     await updateMissionsSettings(home, { harness: "claude" });
