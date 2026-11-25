@@ -1,6 +1,7 @@
 import type { Inventory, ItemView, Project, Reference } from "@factory/core";
 import { useEffect, useRef, useState } from "react";
 import { api, send } from "./api";
+import { KIND_LABEL } from "./references-ui";
 import { errorMessage } from "./skills-ui";
 
 interface Props {
@@ -98,15 +99,19 @@ export function NewItemDialog({ projects, defaultProject, onClose, onCreated }: 
         </label>
 
         {references.length > 0 ? (
-          <fieldset className="space-y-1">
+          <fieldset className="min-w-0 space-y-1">
             <legend className="mb-1 text-sm font-medium">Design references</legend>
-            {references.map((r) => (
-              <label key={r.id} className="flex cursor-pointer items-center gap-3 text-sm">
-                <input type="checkbox" className="checkbox checkbox-sm" checked={pickedRefs.includes(r.id)} onChange={() => toggle(pickedRefs, setPickedRefs, r.id)} />
-                <span className="truncate">{r.title}</span>
-                <span className="badge badge-ghost badge-sm">{r.kind}</span>
-              </label>
-            ))}
+            <div className="max-h-52 space-y-2 overflow-y-auto">
+              {references.map((r) => (
+                <label key={r.id} className="flex cursor-pointer items-start gap-3 text-sm">
+                  <input type="checkbox" className="checkbox checkbox-sm mt-0.5 shrink-0" checked={pickedRefs.includes(r.id)} onChange={() => toggle(pickedRefs, setPickedRefs, r.id)} />
+                  <span className="min-w-0">
+                    <span className="block truncate">{r.title}</span>
+                    <span className="block truncate text-xs opacity-60">{[KIND_LABEL[r.kind], ...r.tags].join(" \u00b7 ")}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
           </fieldset>
         ) : null}
 

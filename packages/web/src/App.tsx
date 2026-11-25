@@ -5,14 +5,15 @@ import { Claude } from "./Claude";
 import { Dashboard } from "./Dashboard";
 import { Pipeline } from "./Pipeline";
 import { Projects } from "./Projects";
+import { References } from "./References";
 import { Skills } from "./Skills";
 
-type PageId = "dashboard" | "projects" | "pipeline" | "skills" | "claude" | "activity";
+type PageId = "dashboard" | "projects" | "pipeline" | "skills" | "claude" | "activity" | "references";
 
 interface NavItem {
   label: string;
   page?: PageId;
-  /** Milestone that delivers the screen; items without a screen yet are shown but disabled. */
+  /** Milestone that delivers the screen. Items without a screen yet are shown but disabled. */
   milestone?: string;
 }
 
@@ -23,11 +24,11 @@ const NAV: NavItem[] = [
   { label: "Skills", page: "skills" },
   { label: "Claude account", page: "claude" },
   { label: "Activity", page: "activity" },
-  { label: "References", milestone: "M7" },
+  { label: "References", page: "references" },
   { label: "Export & settings", milestone: "M8" },
 ];
 
-const HASH: Record<PageId, string> = { dashboard: "#/", projects: "#/projects", pipeline: "#/pipeline", skills: "#/skills", claude: "#/claude", activity: "#/activity" };
+const HASH: Record<PageId, string> = { dashboard: "#/", projects: "#/projects", pipeline: "#/pipeline", skills: "#/skills", claude: "#/claude", activity: "#/activity", references: "#/references" };
 
 function pageFromHash(): PageId {
   return (Object.keys(HASH) as PageId[]).find((p) => HASH[p] === window.location.hash) ?? "dashboard";
@@ -58,7 +59,7 @@ export function App() {
           <span className="font-semibold">Software Factory</span>
         </div>
         <main className="mx-auto w-full max-w-6xl p-4 lg:p-8">
-          {!ready ? null : !token ? <MissingToken /> : page === "skills" ? <Skills /> : page === "claude" ? <Claude /> : page === "activity" ? <Activity /> : page === "projects" ? <Projects /> : page === "pipeline" ? <Pipeline /> : <Dashboard />}
+          {!ready ? null : !token ? <MissingToken /> : page === "skills" ? <Skills /> : page === "claude" ? <Claude /> : page === "activity" ? <Activity /> : page === "references" ? <References /> : page === "projects" ? <Projects /> : page === "pipeline" ? <Pipeline /> : <Dashboard />}
         </main>
       </div>
       <div className="drawer-side">

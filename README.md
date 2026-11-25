@@ -3,8 +3,7 @@
 A local web app that manages agent skills, runs coding missions through [firstmate](https://github.com/kunchenguid/firstmate), and gates changes through [no-mistakes](https://github.com/kunchenguid/no-mistakes).
 It also shows per-repo activity, keeps a library of design references, and keeps everything in one folder you can export to another machine.
 
-**Status:** milestones M1 (skeleton, export/import, doctor, web shell), M2 (skills manager), M3 (projects, pipeline, missions), M4 (the no-mistakes gate view), M5 (the Claude account) and M6 (activity).
-The references library is a later milestone.
+**Status:** milestones M1 (skeleton, export/import, doctor, web shell), M2 (skills manager), M3 (projects, pipeline, missions), M4 (the no-mistakes gate view), M5 (the Claude account), M6 (activity) and M7 (references).
 The adapters follow `docs/adapter-contracts.md`, which comes from the M0 spike and its real captured output in `fixtures/`.
 
 ## Quick start
@@ -16,7 +15,7 @@ npm install
 npm run build                      # builds the web UI into packages/web/dist
 npm run factory -- init            # creates ~/.software-factory (or use --home DIR or $FACTORY_HOME)
 npm run factory -- doctor          # checks git, gh, no-mistakes, claude, firstmate
-npm run factory -- serve           # prints a URL ending in #token=...; open that exact URL
+npm run factory -- serve           # prints a URL ending in #token=... so open that exact URL
 ```
 
 `serve` binds to `127.0.0.1` only.
@@ -208,6 +207,55 @@ How often GitHub is asked:
 - When GitHub says its rate limit is reached, the factory asks `gh api rate_limit` when it ends and waits until then, even if you press Refresh.
   The timeline keeps showing what was read before.
 - Each repository shows whether it is up to date, rate limited, not readable because `gh` is signed out or missing, not found, or not on GitHub.
+
+## References
+
+The References page is a library of pages, designs, decks and files you like.
+Each one has a title, a kind, tags and a note about what to take from it.
+When you start an item you pick the references that matter, and the worker's brief names them.
+
+```bash
+npm run factory -- refs add https://stripe.com/payments --title "Stripe pricing" --tag landing,pricing --note "The three card row"
+npm run factory -- refs add ./hero-mock.png --tag dashboard
+npm run factory -- refs list --tag pricing
+npm run factory -- refs rm r-1a2b3c4d                         # --force when an item uses it
+```
+
+What can be kept:
+
+- A web address, which must be http or https and carry no user name or password.
+- An image (PNG, JPEG, GIF or WebP, up to 25 MiB), a PDF (up to 25 MiB), or a video (MP4 or WebM, up to 50 MiB).
+- What a file is gets decided by its content and never by its name or the type the browser sent.
+  SVG and HTML are refused, because they can run code.
+  The stored name is rebuilt from plain characters, and the name you uploaded is kept for display only.
+
+Screenshots of web pages:
+
+- They are taken with a Chrome, Chromium, Edge or Brave on this machine, started headless with an empty profile that is thrown away afterwards.
+  The page sees none of your cookies or logins, and no library is installed for this.
+- Only pages on the public internet are opened.
+  An address on this machine or the local network is refused, and so is a name that resolves to one.
+  The browser is told which address the name resolved to, so the answer cannot change in between.
+- If no browser is found, or the page does not load, the reference is still kept and the reason is shown.
+  Set `FACTORY_CHROME` to a browser's path to choose one.
+  When it is set the factory uses it or nothing, and never quietly uses another.
+  `factory doctor` says whether a browser was found.
+- Changing a reference's address removes its old screenshot, because it would show another page.
+
+In a brief:
+
+- Each reference becomes one line with its title, kind, address and note, however many line breaks the text had.
+- A screenshot or an uploaded file is added as an absolute path on this machine, so the worker can open it.
+  A reference that was deleted, or whose file is gone, is left out or listed without a path.
+- Deleting a reference an item uses asks first, and the item keeps working.
+
+Where it lives and how it is served:
+
+- `references/index.jsonl` is the index and `references/files/<id>/` holds the file and the screenshot.
+  Both are exported with everything else, and deleting a reference removes only its own folder.
+- The server hands a file out only to a request with the token, and checks its content again each time.
+  It sends `nosniff`, a `sandbox` content security policy and a same-origin resource policy.
+  Anything that is not a known type is offered as a download and never shown in the page.
 
 ## Moving to another machine
 

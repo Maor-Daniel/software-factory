@@ -62,6 +62,18 @@ export async function send<T>(method: "POST" | "PUT" | "DELETE", path: string, b
   );
 }
 
+/** A file from the API as bytes, with the token. An <img> or <a> cannot send one, so pictures and files are fetched here and shown from a local blob. */
+export async function fetchBlob(path: string, signal?: AbortSignal): Promise<Blob> {
+  const res = await fetch(path, { headers: authHeaders(), signal });
+  if (!res.ok) throw new ApiError(res.status, res.statusText);
+  return res.blob();
+}
+
+/** POST a form (a file upload). The browser sets the content type, with the boundary, so it is not set here. */
+export async function sendForm<T>(path: string, form: FormData): Promise<T> {
+  return parse<T>(await fetch(path, { method: "POST", headers: authHeaders(), body: form }));
+}
+
 /**
  * Subscribe to /api/events. EventSource cannot send an Authorization header, so this reads the stream
  * with fetch(). Reconnects with a short backoff until `signal` aborts.
