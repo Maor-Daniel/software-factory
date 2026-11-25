@@ -6,15 +6,14 @@ import { Dashboard } from "./Dashboard";
 import { Pipeline } from "./Pipeline";
 import { Projects } from "./Projects";
 import { References } from "./References";
+import { Settings } from "./Settings";
 import { Skills } from "./Skills";
 
-type PageId = "dashboard" | "projects" | "pipeline" | "skills" | "claude" | "activity" | "references";
+type PageId = "dashboard" | "projects" | "pipeline" | "skills" | "claude" | "activity" | "references" | "settings";
 
 interface NavItem {
   label: string;
-  page?: PageId;
-  /** Milestone that delivers the screen. Items without a screen yet are shown but disabled. */
-  milestone?: string;
+  page: PageId;
 }
 
 const NAV: NavItem[] = [
@@ -25,10 +24,21 @@ const NAV: NavItem[] = [
   { label: "Claude account", page: "claude" },
   { label: "Activity", page: "activity" },
   { label: "References", page: "references" },
-  { label: "Export & settings", milestone: "M8" },
+  { label: "Export & settings", page: "settings" },
 ];
 
-const HASH: Record<PageId, string> = { dashboard: "#/", projects: "#/projects", pipeline: "#/pipeline", skills: "#/skills", claude: "#/claude", activity: "#/activity", references: "#/references" };
+const HASH: Record<PageId, string> = { dashboard: "#/", projects: "#/projects", pipeline: "#/pipeline", skills: "#/skills", claude: "#/claude", activity: "#/activity", references: "#/references", settings: "#/settings" };
+
+const SCREENS: Record<PageId, () => React.JSX.Element> = {
+  dashboard: Dashboard,
+  projects: Projects,
+  pipeline: Pipeline,
+  skills: Skills,
+  claude: Claude,
+  activity: Activity,
+  references: References,
+  settings: Settings,
+};
 
 function pageFromHash(): PageId {
   return (Object.keys(HASH) as PageId[]).find((p) => HASH[p] === window.location.hash) ?? "dashboard";
@@ -38,6 +48,7 @@ export function App() {
   const [token, setToken] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const [page, setPage] = useState<PageId>(pageFromHash);
+  const Screen = SCREENS[page];
 
   useEffect(() => {
     setToken(captureToken());
@@ -59,7 +70,7 @@ export function App() {
           <span className="font-semibold">Software Factory</span>
         </div>
         <main className="mx-auto w-full max-w-6xl p-4 lg:p-8">
-          {!ready ? null : !token ? <MissingToken /> : page === "skills" ? <Skills /> : page === "claude" ? <Claude /> : page === "activity" ? <Activity /> : page === "references" ? <References /> : page === "projects" ? <Projects /> : page === "pipeline" ? <Pipeline /> : <Dashboard />}
+          {!ready ? null : !token ? <MissingToken /> : <Screen />}
         </main>
       </div>
       <div className="drawer-side">
@@ -68,16 +79,6 @@ export function App() {
           <div className="px-2 pb-4 text-lg font-bold">Software Factory</div>
           <ul className="space-y-1">
             {NAV.map((item) => {
-              if (!item.page) {
-                return (
-                  <li key={item.label} className="menu-disabled">
-                    <span>
-                      {item.label}
-                      <span className="badge badge-ghost badge-sm ml-auto">{item.milestone}</span>
-                    </span>
-                  </li>
-                );
-              }
               const href = HASH[item.page];
               return (
                 <li key={item.label}>

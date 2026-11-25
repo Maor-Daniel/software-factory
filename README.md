@@ -3,7 +3,7 @@
 A local web app that manages agent skills, runs coding missions through [firstmate](https://github.com/kunchenguid/firstmate), and gates changes through [no-mistakes](https://github.com/kunchenguid/no-mistakes).
 It also shows per-repo activity, keeps a library of design references, and keeps everything in one folder you can export to another machine.
 
-**Status:** milestones M1 (skeleton, export/import, doctor, web shell), M2 (skills manager), M3 (projects, pipeline, missions), M4 (the no-mistakes gate view), M5 (the Claude account), M6 (activity) and M7 (references).
+**Status:** milestones M1 (skeleton, export/import, doctor, web shell), M2 (skills manager), M3 (projects, pipeline, missions), M4 (the no-mistakes gate view), M5 (the Claude account), M6 (activity), M7 (references) and M8 (export and settings, hardening, packaging).
 The adapters follow `docs/adapter-contracts.md`, which comes from the M0 spike and its real captured output in `fixtures/`.
 
 ## Quick start
@@ -257,6 +257,44 @@ Where it lives and how it is served:
   It sends `nosniff`, a `sandbox` content security policy and a same-origin resource policy.
   Anything that is not a known type is offered as a download and never shown in the page.
 
+## Export and settings
+
+The Export & settings page does three things.
+It exports the factory, it keeps track of the outside tools the factory was checked against, and it shows the settings that are safe to change from a browser.
+
+```bash
+npm run factory -- export --dry-run          # what a bundle would hold, and what the secret scan says
+npm run factory -- export --out factory.tar.gz
+npm run factory -- tools                     # installed versions against pinned ones
+npm run factory -- tools pin                 # pin the versions in use
+```
+
+Export:
+
+- The page lists what a bundle holds, grouped by part, with file counts and sizes, and what is left out on purpose.
+- The secret scan runs before anything is written.
+  When it finds something the page shows the file, line and rule, never the text, and the download is disabled.
+  Only the command line has an override (`--allow-secrets`).
+- The bundle includes the plans, notes and gate decisions that agents wrote, and the Claude account files you adopted.
+  The scan reads text only, so look at uploaded images, PDFs and videos yourself before sharing a bundle.
+- The download is built in a temporary folder outside the home, streamed, and removed when it ends.
+
+Pinned tool versions:
+
+- `factory.json` records the versions of node, git, gh, claude, no-mistakes and firstmate (its commit) that the home was last used with.
+- The factory reads the output of these tools, so a new version can change what it sees.
+  `factory doctor` and the page warn when a version differs from the pinned one, or when a pinned tool is not installed.
+  Check that missions and the gate still work, then pin again.
+- Pins travel with an export, so the new machine warns when its tools are not the ones the old machine used.
+- A tool that is not installed keeps its old pin, so pinning on a machine that lacks one does not forget it.
+
+Settings:
+
+- The page can change the port, which is used the next time the factory starts.
+- It can also make the factory safer: turn real workers off again, and go back to Claude Code's own permission prompts.
+- It cannot turn real workers on, skip permission prompts or change the worker program.
+  The first two go through the warning on the Pipeline page, and the last is only set by editing `config/settings.yaml`, because it decides what runs unattended.
+
 ## Moving to another machine
 
 ```bash
@@ -271,6 +309,45 @@ npm run factory -- doctor
 - Never exported: `.cache/`, `.secret/`, `.tools/` and `.local/` (index, API token, cloned tools, local checkout paths, skill install records, firstmate's home).
 - Projects are identified by remote URL, and after an import the CLI lists which ones still need a local checkout.
 - After an import every skill shows as not installed until you install it into the new machine's skill folders.
+- `factory doctor` on the new machine compares its tools with the pinned versions that came with the bundle.
+
+## Security
+
+The server can start missions and edit files, so it is built to refuse everything it was not asked for by you.
+
+- It binds to `127.0.0.1` only, and there is no option to change that.
+- Every route under `/api` needs the bearer token, and a test walks the app's route table to hold every route, including ones added later, to that.
+- The `Host` header must be one of the server's own names, which stops DNS rebinding.
+  A browser `Origin` must be the server's own, so another web page cannot use your session, and no CORS headers are ever sent.
+- Every response says `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, a same-origin resource and opener policy, and a restrictive permissions policy.
+  The API is never cached.
+- The UI is served with a content security policy that allows its own scripts and styles, pictures from blobs, connections to itself, and nothing else.
+  It cannot be framed, and a script cannot run from inline text or another site.
+- Reference files keep a stricter policy of their own (`sandbox; default-src 'none'`), and the policy above never replaces it.
+- A JSON request over 2 MiB is refused before it is read, and the upload route has its own limit.
+- Settings can only move in the safer direction from the browser.
+- Export scans for secrets before it writes, and reports where it found one and never what it found.
+
+## Package
+
+The `packages/factory` workspace builds one publishable package, `software-factory`.
+It holds the `factory` command with every dependency bundled into it, and the built web UI beside it, so it installs without pulling anything else.
+
+```bash
+npm run build:package        # packages/factory/dist: factory.mjs, web/, THIRD-PARTY-NOTICES.txt
+npm run pack:smoke           # builds, packs, installs into an empty folder, and runs it
+```
+
+- `pack:smoke` checks that only `dist/` and `package.json` are packed, that no test, map or secret file is, that the program has no trace of the machine it was built on, and that the installed program starts, serves its UI with the policy above, wants the token, exports, imports and stops cleanly.
+- It runs with `HOME` pointed into a temporary folder, so it never touches your own home.
+- The licences of every bundled package are written to `THIRD-PARTY-NOTICES.txt`.
+- The package is marked `private`, so `npm publish` refuses it.
+  Choosing a licence and publishing it is your decision, so it is left undone.
+- After `npm pack`, `npm install ./software-factory-0.1.0.tgz` in an empty folder gives `node_modules/.bin/factory`.
+
+CI (`.github/workflows/ci.yml`) runs the typecheck, the tests and `pack:smoke` on Node 22.13 and 24.
+It has read-only permissions, uses no secrets, and pins both actions to a commit.
+The tests use recorded output of the real tools in `fixtures/` and stand-in programs, so CI installs and calls none of them.
 
 ## Layout
 
@@ -279,6 +356,7 @@ packages/core     FactoryHome (the folder layout), schemas, skills, pipeline, fi
 packages/server   Hono API on 127.0.0.1: bearer token, Host/Origin guard, SSE, static UI
 packages/web      React + Vite + Tailwind/DaisyUI
 packages/cli      the `factory` command
+packages/factory  the publishable package: bundles the command and the UI (build.mjs), and checks the result (smoke.mjs)
 ```
 
 Files in `FACTORY_HOME` are the source of truth.
@@ -289,6 +367,7 @@ The SQLite index in `.cache/` is rebuilt with `factory reindex`.
 ```bash
 npm test             # vitest: core, server, cli, web
 npm run typecheck    # tsc for the node packages and the web package
+npm run pack:smoke   # builds the package and runs it from a clean install
 ```
 
 Conventions: TypeScript `strict`, zod at every boundary, `execFile` with argument arrays (never shell strings), atomic writes.

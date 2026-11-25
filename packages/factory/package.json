@@ -1,0 +1,22 @@
+{
+  "name": "software-factory",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A local web app that manages agent skills, runs coding missions through firstmate and gates changes through no-mistakes.",
+  "type": "module",
+  "bin": {
+    "factory": "dist/factory.mjs"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

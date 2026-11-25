@@ -3,7 +3,12 @@
   themes: light --default, dark --prefersdark;
 }
 
-/* Badges are short labels; they must never wrap onto two lines inside a table cell. */
+/* Badges are short labels, so they must never wrap onto two lines inside a table cell. */
 .badge {
   white-space: nowrap;
+}
+
+/* Code inside a sentence is a touch smaller than the words around it, so it does not look like shouting. */
+code {
+  font-size: 0.875em;
 }

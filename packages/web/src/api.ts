@@ -65,7 +65,8 @@ export async function send<T>(method: "POST" | "PUT" | "DELETE", path: string, b
 /** A file from the API as bytes, with the token. An <img> or <a> cannot send one, so pictures and files are fetched here and shown from a local blob. */
 export async function fetchBlob(path: string, signal?: AbortSignal): Promise<Blob> {
   const res = await fetch(path, { headers: authHeaders(), signal });
-  if (!res.ok) throw new ApiError(res.status, res.statusText);
+  // An error comes as JSON with the reason in it, even from a route that otherwise hands out a file.
+  if (!res.ok) return parse<never>(res);
   return res.blob();
 }
 
