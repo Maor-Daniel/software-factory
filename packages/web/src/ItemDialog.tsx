@@ -1,10 +1,11 @@
 import type { ItemView, StageId } from "@factory/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, send } from "./api";
+import { GatePanel } from "./GatePanel";
 import { STAGE_ORDER, STAGE_TITLE, STATUS, onItemEvents, safePrUrl } from "./pipeline-ui";
 import { errorMessage } from "./skills-ui";
 
-type Tab = "pipeline" | "plan" | "activity";
+type Tab = "pipeline" | "plan" | "gate" | "activity";
 
 interface Props {
   id: string;
@@ -97,7 +98,7 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
 
   return (
     <dialog ref={ref} className="modal" aria-labelledby="item-title" onClose={onClose}>
-      <div className="modal-box flex max-h-[90vh] w-11/12 max-w-3xl flex-col gap-4">
+      <div className="modal-box flex h-[min(90vh,48rem)] w-11/12 max-w-3xl flex-col gap-4">
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0">
             <h2 id="item-title" className="truncate text-xl font-bold">
@@ -138,12 +139,16 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
               <TabButton id="plan" tab={tab} setTab={setTab}>
                 Plan{view.plan ? "" : " (none yet)"}
               </TabButton>
+              <TabButton id="gate" tab={tab} setTab={setTab}>
+                Gate
+                {gateOpen ? <span role="img" aria-label="Needs you" title="Needs you" className="status status-warning ml-2" /> : null}
+              </TabButton>
               <TabButton id="activity" tab={tab} setTab={setTab}>
                 Activity <span className="badge badge-sm badge-ghost ml-2">{view.events.length}</span>
               </TabButton>
             </div>
 
-            <div className="min-h-[20rem] flex-1 space-y-4 overflow-y-auto pr-1">
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
               {tab === "pipeline" ? (
                 <>
                   <ol className="space-y-1">
@@ -222,9 +227,10 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
                   {gateOpen ? (
                     <div className="rounded-box border border-warning/50 bg-warning/10 p-4">
                       <h3 className="font-semibold">The review gate needs a decision</h3>
-                      <p className="mt-1 text-sm opacity-80">
-                        The details are in the worker&apos;s terminal below. Your reply goes to the worker as the answer to this decision.
-                      </p>
+                      <p className="mt-1 text-sm opacity-80">The findings and the choices are in the Gate tab. You can also answer in your own words below.</p>
+                      <button type="button" className="btn btn-sm btn-primary mt-3" onClick={() => setTab("gate")}>
+                        Review and decide
+                      </button>
                     </div>
                   ) : null}
 
@@ -269,6 +275,8 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
                   <p className="py-6 text-center text-sm opacity-60">The scout has not written a plan yet.</p>
                 )
               ) : null}
+
+              {tab === "gate" ? <GatePanel base={base} refreshKey={view.events.length} onChanged={onChanged} /> : null}
 
               {tab === "activity" ? (
                 <ul className="divide-y divide-base-200 text-sm">
@@ -328,7 +336,7 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
 
 function TabButton({ id, tab, setTab, children }: { id: Tab; tab: Tab; setTab(t: Tab): void; children: React.ReactNode }) {
   return (
-    <button type="button" role="tab" aria-selected={tab === id} className={`tab ${tab === id ? "tab-active" : ""}`} onClick={() => setTab(id)}>
+    <button type="button" role="tab" aria-selected={tab === id} className={`tab px-2 sm:px-3 ${tab === id ? "tab-active" : ""}`} onClick={() => setTab(id)}>
       {children}
     </button>
   );

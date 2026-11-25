@@ -3,8 +3,8 @@
 A local web app that manages agent skills, runs coding missions through [firstmate](https://github.com/kunchenguid/firstmate), and gates changes through [no-mistakes](https://github.com/kunchenguid/no-mistakes).
 It also shows per-repo activity, keeps a library of design references, and keeps everything in one folder you can export to another machine.
 
-**Status:** milestones M1 (skeleton, export/import, doctor, web shell), M2 (skills manager) and M3 (projects, pipeline, missions).
-The no-mistakes gate view, activity and references are later milestones.
+**Status:** milestones M1 (skeleton, export/import, doctor, web shell), M2 (skills manager), M3 (projects, pipeline, missions) and M4 (the no-mistakes gate view).
+Activity and references are later milestones.
 The adapters follow `docs/adapter-contracts.md`, which comes from the M0 spike and its real captured output in `fixtures/`.
 
 ## Quick start
@@ -84,6 +84,49 @@ Things to know:
 - The `harness` setting can be a raw launch command (it contains a space), which is how stand-in workers are used for testing.
   The worker finds its task id in `$FM_TASK_ID`.
 
+## The review gate
+
+Every item has a Gate tab that shows its [no-mistakes](https://github.com/kunchenguid/no-mistakes) run.
+It lists the steps with their status, the findings the review made, the rounds so far, the end of the step's log and the outcome.
+Everything the tool or a model wrote is shown as plain text.
+
+```bash
+npm run factory -- gate daemon status       # is the factory's no-mistakes daemon running
+npm run factory -- gate daemon start
+npm run factory -- gate daemon stop         # refuses while runs are active, --force ends them
+```
+
+How it works:
+
+- Install no-mistakes yourself with `go install github.com/kunchenguid/no-mistakes/cmd/no-mistakes@latest`, and `missions status` tells you if it is missing.
+- The factory gives no-mistakes its own home in `.local/nm-home` and runs its own daemon, so its runs stay apart from your own use of the tool.
+  Workers inherit that home.
+- The daemon is started before the first gated build and keeps running if the server restarts.
+  The factory never lets the tool start a daemon itself, because on macOS that installs a launchd agent outside the factory's home.
+- Before a gated build starts, the factory checks the clone it keeps in `.local/fm-home/projects`.
+  Origin must be an absolute URL or path and already have the default branch, and git must have a committer name and email.
+  A missing credential helper for an https origin is only a warning.
+  The Projects screen shows the same checks.
+- Then it runs `no-mistakes init --skip-user-skill` in that clone, and never in your own checkout.
+- Workers run the gate through the `/no-mistakes` skill.
+  `missions status` says whether it is in your skill folder, and `no-mistakes init` without `--skip-user-skill` installs it.
+- The factory never reads or stores a git credential.
+  For an https origin, git needs its own credential helper so the push step can sign in.
+
+Deciding at a gate:
+
+- When a worker holds a gate decision, the Gate tab asks for one choice per finding: fix it or decline it.
+  Declining every finding is an approval.
+- The factory sends the choice to the worker as an exact command to run, together with the decision key.
+  It checks every finding id against the run first, and only plain slug ids can be put in a command.
+  Anything else has to be answered in the terminal.
+- It never answers a run itself, because that would race the worker that owns it.
+- Skip is not offered, because on a review gate with findings it fails the whole run.
+- When the review did not look at every file, "Review the remaining files" is the main action.
+  Approving then needs you to say that you accept an incomplete review.
+- The run id is kept in the item's `gate.json`, so the gate stays readable after the worker's checkout is gone.
+  The run data itself lives in `.local` and is not exported.
+
 ## Moving to another machine
 
 ```bash
@@ -102,7 +145,7 @@ npm run factory -- doctor
 ## Layout
 
 ```
-packages/core     FactoryHome (the folder layout), schemas, skills, pipeline, firstmate adapter, export/import, secret scan, SQLite index, doctor
+packages/core     FactoryHome (the folder layout), schemas, skills, pipeline, firstmate and no-mistakes adapters, export/import, secret scan, SQLite index, doctor
 packages/server   Hono API on 127.0.0.1: bearer token, Host/Origin guard, SSE, static UI
 packages/web      React + Vite + Tailwind/DaisyUI
 packages/cli      the `factory` command
