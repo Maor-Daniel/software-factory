@@ -13,6 +13,7 @@ import {
   importBundle,
   listProjects,
   listReferences,
+  previewExport,
   readEvents,
   recordEvent,
   saveProject,
@@ -79,7 +80,7 @@ describe("export / import", () => {
     expect((await listReferences(imported.home)).map((r) => r.id)).toEqual(["ref-0001"]);
     expect((await readEvents(imported.home)).map((e) => e.type)).toEqual(["mission.dispatched"]);
 
-    // Machine-local state stayed behind; the token was not carried over.
+    // Machine-local state stayed behind, and the token was not carried over.
     await expect(stat(path.join(target, ".secret", "token"))).rejects.toThrow();
     await expect(stat(path.join(target, ".tools"))).rejects.toThrow();
     // Local checkout paths are machine-specific, so the project must be reported as unmapped.
@@ -319,5 +320,54 @@ describe("secret scan on export", () => {
     await writeFile(home.resolve(".secret", "token"), `ghp_${"z9Y8x7W6v5".repeat(4)}`);
     const result = await exportHome(home, { out: path.join(base, "ok.tar.gz") });
     expect(result.files).toBeGreaterThan(0);
+  });
+});
+
+describe("previewExport", () => {
+  it("says what the bundle would hold, grouped by where it sits, and what stays behind", async () => {
+    const base = await tempDir();
+    const home = await populatedHome(base);
+    // A capital letter sorts before lower case in a plain sort and after it by name, which is how the parts are listed.
+    await mkdir(home.resolve("Zeta"), { recursive: true });
+    await writeFile(home.resolve("Zeta", "notes.txt"), "z");
+    const preview = await previewExport(home);
+    const exported = await exportHome(home, { out: path.join(base, "factory.tar.gz") });
+
+    // The preview and the real export agree on every file and every byte.
+    expect(preview.files).toBe(exported.files);
+    expect(preview.bytes).toBe(exported.bytes);
+    expect(preview.parts.reduce((n, p) => n + p.files, 0)).toBe(preview.files);
+    expect(preview.parts.reduce((n, p) => n + p.bytes, 0)).toBe(preview.bytes);
+
+    const names = preview.parts.map((p) => p.name);
+    expect(names).toEqual([...names].sort((a, b) => a.localeCompare(b)));
+    expect(names).toEqual(expect.arrayContaining(["factory.json", "config", "projects", "references", "skills", "ledger"]));
+    expect(names.some((n) => n.startsWith("."))).toBe(false);
+    expect(preview.parts.find((p) => p.name === "skills")).toMatchObject({ files: 1 });
+    expect(preview.left_out).toEqual([".cache", ".secret", ".tools", ".local"]);
+    expect(preview.findings).toEqual([]);
+  });
+
+  it("reports what the secret scan would block, with the file, line and rule and never the text, and writes nothing", async () => {
+    const base = await tempDir();
+    const home = await populatedHome(base);
+    const secret = `ghp_${"a1B2c3D4e5".repeat(4)}`;
+    await writeFile(home.resolve("config", "notes.txt"), `fine\ndeploy with ${secret}\n`);
+
+    const preview = await previewExport(home);
+    expect(preview.findings).toEqual([{ path: "config/notes.txt", line: 2, rule: "github-token" }]);
+    expect(JSON.stringify(preview)).not.toContain(secret);
+    // The preview and a real export refuse together.
+    await expect(exportHome(home, { out: path.join(base, "factory.tar.gz") })).rejects.toBeInstanceOf(ExportBlockedError);
+  });
+
+  it("does not list a folder that is not there, and carries the pinned tool versions", async () => {
+    const base = await tempDir();
+    const home = await populatedHome(base);
+    await rm(home.resolve(".tools"), { recursive: true });
+    await home.setTools({ gh: "2.103.3" });
+    const preview = await previewExport(home);
+    expect(preview.left_out).toEqual([".cache", ".secret", ".local"]);
+    expect(preview.tools).toEqual({ gh: "2.103.3" });
   });
 });

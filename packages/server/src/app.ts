@@ -5,6 +5,7 @@ import {
   ActivityService,
   ClaudeLoginReader,
   DecisionSchema,
+  type DetectOptions,
   type ErrorCode,
   FactoryError,
   type FactoryHome,
@@ -54,7 +55,9 @@ import { streamSSE } from "hono/streaming";
 import { ZodError, z } from "zod";
 import { EventHub } from "./events";
 import { bearerAuth, hostOriginGuard } from "./guard";
+import { jsonBodyLimit, securityHeaders } from "./headers";
 import { registerReferenceRoutes } from "./references";
+import { registerSystemRoutes } from "./system";
 import { serveWeb } from "./static";
 
 export interface AppOptions {
@@ -81,12 +84,15 @@ export interface AppOptions {
   /** Reports the state of the background loop that follows firstmate. */
   supervisorStatus?: () => SupervisorStatus | null;
   version?: string;
+  /** Where to look for the outside tools whose versions are pinned. Tests point it at stand-ins. */
+  tools?: DetectOptions;
 }
 
 const STATUS: Partial<Record<ErrorCode, 404 | 409 | 502 | 503>> = {
   "skill-not-found": 404,
   "item-not-found": 404,
   "home-missing": 404,
+  "export-blocked": 409,
   "reference-not-found": 404,
   "reference-conflict": 409,
   "reference-unavailable": 503,
@@ -160,8 +166,10 @@ export function createApp(opts: AppOptions): Hono {
   const gate = opts.gate ?? new GateService({ home, client: new NoMistakesClient({ home }), pipeline, runner });
   const app = new Hono();
 
+  app.use("*", securityHeaders());
   app.use("*", hostOriginGuard(() => opts.allowedHosts));
   app.use("/api/*", bearerAuth(opts.token));
+  app.use("/api/*", jsonBodyLimit("/api/references/upload"));
 
   app.get("/api/health", (c) =>
     c.json({
@@ -358,6 +366,8 @@ export function createApp(opts: AppOptions): Hono {
     const next = await updateMissionsSettings(home, { real_workers_confirmed: true, ...(permission_mode ? { permission_mode } : {}) });
     return c.json({ settings: next.missions });
   });
+
+  registerSystemRoutes(app, { home, version: opts.version ?? "0.0.0", tools: opts.tools });
 
   app.all("/api/*", (c) => c.json({ error: "not found" }, 404));
 

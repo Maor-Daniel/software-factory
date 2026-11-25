@@ -17,6 +17,7 @@ import {
   MAX_UPLOAD_BYTES,
   type SkillScope,
   type SkillsContext,
+  type ToolState,
   accountOverview,
   adoptAccountItem,
   adoptSkill,
@@ -39,6 +40,8 @@ import {
   listItems,
   listProjects,
   listReferences,
+  pinTools,
+  previewExport,
   pullAccountItem,
   readSettings,
   recordPlugins,
@@ -49,6 +52,7 @@ import {
   registerProject,
   reindex,
   runDoctor,
+  toolReport,
   uninstallAccountItem,
   uninstallSkill,
   updateMissionsSettings,
@@ -66,9 +70,12 @@ Commands:
   init                     Create a new factory home
   serve [--port N]         Start the local web UI (binds to 127.0.0.1 only)
   export [--out FILE]      Write a portable bundle (.tar.gz) of the home
+         [--dry-run]       Show what the bundle would hold and what the secret scan says, and write nothing
          [--allow-secrets] Export even if the secret scan finds something
   import <bundle>          Restore a bundle into an empty --home
   doctor [--json]          Check this machine for the tools the factory uses
+  tools                    Show the versions of the outside tools against the ones pinned in the home
+  tools pin                Pin the versions in use now, so an export carries them and doctor can warn when one moves
   reindex                  Rebuild the SQLite index from the files
   project add <path>       Register a git checkout as a project (--name NAME to override)
   project list             List registered projects
@@ -96,6 +103,7 @@ Commands:
   items list [--project N] Show work items and where they are in the pipeline
 
 Options:
+  -v, --version            Print the version
   --home DIR               Factory home (default: $FACTORY_HOME or ~/.software-factory)
   --project NAME           Use a project's skills instead of the global ones
   -h, --help               Show this help
@@ -123,11 +131,22 @@ export function resolveHome(flag: string | undefined, env: NodeJS.ProcessEnv): s
   return path.resolve(flag ?? env.FACTORY_HOME ?? path.join(homedir(), ".software-factory"));
 }
 
-/** Built web UI, when it exists. `packages/web/dist` relative to this package. */
-function defaultWebRoot(): string | undefined {
-  const dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../web/dist");
-  return existsSync(path.join(dist, "index.html")) ? dist : undefined;
+/** Set when the package is built (see packages/factory/build.mjs). Left alone when the sources run directly. */
+declare const __FACTORY_VERSION__: string | undefined;
+export const VERSION = typeof __FACTORY_VERSION__ === "string" ? __FACTORY_VERSION__ : "dev";
+
+/**
+ * Where the built web UI is. The published package has it next to the program in `web/`, and a checkout has it in `packages/web/dist`.
+ * The first one that has an index.html is used, and none means the API runs without a UI.
+ */
+export function findWebRoot(moduleDir: string, exists: (file: string) => boolean = existsSync): string | undefined {
+  for (const dir of [path.join(moduleDir, "web"), path.resolve(moduleDir, "../../web/dist")]) {
+    if (exists(path.join(dir, "index.html"))) return dir;
+  }
+  return undefined;
 }
+
+const defaultWebRoot = () => findWebRoot(path.dirname(fileURLToPath(import.meta.url)));
 
 /** Run a command and return the process exit code. `serve` resolves only after SIGINT/SIGTERM. */
 export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = process.env): Promise<number> {
@@ -154,7 +173,9 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
         force: { type: "boolean" },
         yes: { type: "boolean" },
         "allow-secrets": { type: "boolean" },
+        "dry-run": { type: "boolean" },
         help: { type: "boolean", short: "h" },
+        version: { type: "boolean", short: "v" },
       },
     });
   } catch (err) {
@@ -165,6 +186,10 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
 
   const [command, ...rest] = parsed.positionals;
   const { values } = parsed;
+  if (values.version) {
+    io.out(`factory ${VERSION}`);
+    return 0;
+  }
   if (values.help || command === undefined || command === "help") {
     io.out(USAGE);
     return command === undefined && !values.help ? 2 : 0;
@@ -192,6 +217,7 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
           port,
           webRoot: defaultWebRoot(),
           globalSkillsDir: defaultGlobalSkillsDir(env),
+          version: VERSION,
         });
         io.out(`Factory running. Open: ${server.url}`);
         io.out("The part after # is your API token, so keep it private. Press Ctrl+C to stop.");
@@ -205,6 +231,19 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
 
       case "export": {
         const home = await FactoryHome.open(homeDir);
+        if (values["dry-run"]) {
+          const preview = await previewExport(home);
+          for (const p of preview.parts) io.out(`${p.name.padEnd(16)} ${String(p.files).padStart(5)} files  ${String(p.bytes).padStart(10)} bytes`);
+          io.out(`${"Total".padEnd(16)} ${String(preview.files).padStart(5)} files  ${String(preview.bytes).padStart(10)} bytes`);
+          io.out(`Left out on purpose: ${preview.left_out.length > 0 ? preview.left_out.join(", ") : "nothing here"}`);
+          if (preview.findings.length === 0) {
+            io.out("The secret scan found nothing, so an export would go through.");
+            return 0;
+          }
+          for (const f of preview.findings) io.out(`Secret scan: ${f.path}:${f.line} (${f.rule})`);
+          io.out("An export would be refused until those are removed. --allow-secrets overrides that.");
+          return 1;
+        }
         const stamp = new Date().toISOString().slice(0, 10).replaceAll("-", "");
         const result = await exportHome(home, {
           out: values.out ?? path.resolve(`factory-export-${stamp}.tar.gz`),
@@ -244,6 +283,20 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
           for (const r of results) io.out(`${mark[r.status]}  ${r.id.padEnd(13)} ${r.detail}`);
         }
         return results.some((r) => r.status === "fail") ? 1 : 0;
+      }
+
+      case "tools": {
+        const home = await FactoryHome.open(homeDir);
+        if (rest[0] !== undefined && rest[0] !== "pin") {
+          io.err("error: use `tools` or `tools pin`");
+          return 2;
+        }
+        const rows = rest[0] === "pin" ? await pinTools(home, { env }) : await toolReport(home, { env });
+        const text: Record<ToolState, string> = { same: "ok", changed: "CHANGED", missing: "pinned, not installed here", "not-pinned": "not pinned", absent: "not installed" };
+        for (const r of rows) io.out(`${r.name.padEnd(12)} ${(r.now ?? "-").padEnd(14)} pinned ${(r.pinned ?? "-").padEnd(14)} ${text[r.state]}`);
+        if (rest[0] === "pin") io.out("Pinned. The versions are in factory.json and travel with an export.");
+        else if (rows.some((r) => r.state === "changed" || r.state === "missing")) io.out("Something moved since the versions were pinned. Check it, then run `factory tools pin`.");
+        return 0;
       }
 
       case "reindex": {

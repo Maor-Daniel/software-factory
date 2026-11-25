@@ -1,0 +1,46 @@
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { parse } from "yaml";
+import { describe, expect, it } from "vitest";
+import { FactoryHome, readSettings, updateMissionsSettings, updateSettings } from "../src";
+import { cleanupTempDirs, tempDir } from "./helpers";
+
+cleanupTempDirs();
+
+async function newHome(): Promise<FactoryHome> {
+  return FactoryHome.init(path.join(await tempDir(), "home"));
+}
+
+describe("updateSettings", () => {
+  it("changes the port and keeps everything else, including a harness only the file can set", async () => {
+    const home = await newHome();
+    await writeFile(home.resolve("config", "settings.yaml"), "port: 4400\nagents: [claude]\nmissions:\n  harness: my-stand-in --flag\n  real_workers_confirmed: false\n  permission_mode: auto\n");
+    const next = await updateSettings(home, { port: 4555 });
+    expect(next.port).toBe(4555);
+    expect(next.missions.harness).toBe("my-stand-in --flag");
+    expect(parse(await readFile(home.resolve("config", "settings.yaml"), "utf8"))).toMatchObject({ port: 4555, missions: { harness: "my-stand-in --flag" } });
+    expect((await readSettings(home)).port).toBe(4555);
+  });
+
+  it("validates the port", async () => {
+    const home = await newHome();
+    for (const port of [80, 1023, 65536, 4400.5, Number.NaN]) await expect(updateSettings(home, { port })).rejects.toThrow();
+    expect((await readSettings(home)).port).toBe(4400);
+  });
+
+  it("turns real workers off and goes back to Claude Code's own prompts, which only make things safer", async () => {
+    const home = await newHome();
+    await updateMissionsSettings(home, { real_workers_confirmed: true, permission_mode: "skip-permissions" });
+    const next = await updateSettings(home, { missions: { real_workers_confirmed: false, permission_mode: "auto" } });
+    expect(next.missions).toMatchObject({ real_workers_confirmed: false, permission_mode: "auto" });
+  });
+
+  it("does not turn real workers on, or skip permission prompts, whatever the caller types", async () => {
+    const home = await newHome();
+    for (const missions of [{ real_workers_confirmed: true }, { permission_mode: "skip-permissions" }, { real_workers_confirmed: true, permission_mode: "auto" }]) {
+      await expect(updateSettings(home, { missions } as never)).rejects.toMatchObject({ code: "missions-not-confirmed" });
+    }
+    const after = await readSettings(home);
+    expect(after.missions).toMatchObject({ real_workers_confirmed: false, permission_mode: "auto" });
+  });
+});

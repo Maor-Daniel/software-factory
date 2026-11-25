@@ -1,12 +1,12 @@
 import { execFile } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { FactoryHome, addReference, createItem, saveProject } from "@factory/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { run } from "../src/cli";
+import { VERSION, findWebRoot, run } from "../src/cli";
 
 const sh = promisify(execFile);
 
@@ -104,6 +104,85 @@ describe("factory CLI", () => {
 
     const table = await cli(["doctor", "--home", home]);
     expect(table.out).toMatch(/ok\s+node/);
+  });
+
+  describe("tools and export --dry-run", () => {
+    async function withStandIns() {
+      const bin = path.join(base, "bin");
+      await mkdir(bin);
+      for (const [name, line] of [["git", "git version 2.54.0"], ["no-mistakes", "no-mistakes version v1.111.0 (unknown) unknown"]] as const) {
+        await writeFile(path.join(bin, name), `#!/bin/sh\nprintf '%s\\n' '${line}'\n`);
+        await chmod(path.join(bin, name), 0o755);
+      }
+      const home = path.join(base, "home");
+      await cli(["init", "--home", home]);
+      return { home, env: { PATH: bin } };
+    }
+
+    it("shows the versions, pins them, and says when one moved", async () => {
+      const { home, env } = await withStandIns();
+      const first = await cli(["tools", "--home", home], env);
+      expect(first.code).toBe(0);
+      expect(first.out).toMatch(/no-mistakes\s+1\.111\.0\s+pinned -\s+not pinned/);
+      expect(first.out).toMatch(/gh\s+-\s+pinned -\s+not installed/);
+      expect(first.out).not.toContain("Something moved");
+
+      const pinned = await cli(["tools", "pin", "--home", home], env);
+      expect(pinned.code).toBe(0);
+      expect(pinned.out).toMatch(/no-mistakes\s+1\.111\.0\s+pinned 1\.111\.0\s+ok/);
+      expect(JSON.parse(await readFile(path.join(home, "factory.json"), "utf8")).tools).toMatchObject({ git: "2.54.0", "no-mistakes": "1.111.0" });
+
+      await writeFile(path.join(env.PATH, "no-mistakes"), "#!/bin/sh\nprintf '%s\\n' 'no-mistakes version v1.112.0 (unknown) unknown'\n");
+      const moved = await cli(["tools", "--home", home], env);
+      expect(moved.out).toMatch(/no-mistakes\s+1\.112\.0\s+pinned 1\.111\.0\s+CHANGED/);
+      expect(moved.out).toContain("Something moved since the versions were pinned");
+    });
+
+    it("rejects anything but `tools` and `tools pin`", async () => {
+      const { home, env } = await withStandIns();
+      const res = await cli(["tools", "unpin", "--home", home], env);
+      expect(res.code).toBe(2);
+      expect(res.err).toContain("use `tools` or `tools pin`");
+    });
+
+    it("shows what an export would hold without writing one, and exits 1 when the secret scan would stop it", async () => {
+      const { home } = await withStandIns();
+      const before = await readdir(process.cwd());
+      const ok = await cli(["export", "--dry-run", "--home", home]);
+      expect(ok.code).toBe(0);
+      expect(ok.out).toMatch(/config\s+2 files/);
+      expect(ok.out).toContain("Left out on purpose: .cache, .secret, .local");
+      expect(ok.out).toContain("The secret scan found nothing");
+      expect(await readdir(process.cwd())).toEqual(before);
+
+      const secret = `ghp_${"a1B2c3D4e5".repeat(4)}`;
+      await writeFile(path.join(home, "config", "notes.txt"), `deploy with ${secret}\n`);
+      const blocked = await cli(["export", "--dry-run", "--home", home]);
+      expect(blocked.code).toBe(1);
+      expect(blocked.out).toContain("Secret scan: config/notes.txt:1 (github-token)");
+      expect(blocked.out).not.toContain(secret);
+    });
+  });
+
+  it("prints its version for --version and -v, without needing a home", async () => {
+    for (const flag of ["--version", "-v"]) {
+      const res = await cli([flag]);
+      expect(res).toMatchObject({ code: 0, out: `factory ${VERSION}`, err: "" });
+    }
+    // From the sources it says so, instead of making up a number.
+    expect(VERSION).toBe("dev");
+  });
+
+  describe("findWebRoot", () => {
+    const have = (...files: string[]) => (f: string) => files.includes(f);
+    it("prefers the UI packaged next to the program, then the one built in a checkout, and says none when there is neither", () => {
+      expect(findWebRoot("/pkg/dist", have("/pkg/dist/web/index.html", "/web/dist/index.html"))).toBe("/pkg/dist/web");
+      expect(findWebRoot("/repo/packages/cli/src", have("/repo/packages/web/dist/index.html"))).toBe("/repo/packages/web/dist");
+      expect(findWebRoot("/repo/packages/cli/src", have())).toBeUndefined();
+    });
+    it("needs an index.html in the folder, not just the folder", () => {
+      expect(findWebRoot("/pkg/dist", have("/pkg/dist/web/other.html"))).toBeUndefined();
+    });
   });
 
   it("reports usage errors with exit code 2", async () => {

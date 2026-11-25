@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { parse, stringify } from "yaml";
+import { FactoryError } from "./errors";
 import { atomicWrite } from "./fsx";
 import type { FactoryHome } from "./home";
 import { type MissionsSettings, type Settings, SettingsSchema } from "./schemas";
@@ -20,6 +21,32 @@ export async function readSettings(home: FactoryHome): Promise<Settings> {
 export async function updateMissionsSettings(home: FactoryHome, patch: Partial<MissionsSettings>): Promise<Settings> {
   const current = await readSettings(home);
   const next = SettingsSchema.parse({ ...current, missions: { ...current.missions, ...patch } });
+  await atomicWrite(home.resolve(...FILE), stringify(next));
+  return next;
+}
+
+/**
+ * What a settings screen may change. Everything here is either harmless or makes the factory safer:
+ * the port, a switch back to Claude Code's own permission prompts, and turning real workers off again.
+ * Turning real workers on, or skipping permission prompts, goes through the acknowledgement that explains the risk,
+ * and the harness is only ever set by editing the file.
+ */
+export interface SettingsPatch {
+  port?: number;
+  missions?: { permission_mode?: "auto"; real_workers_confirmed?: false };
+}
+
+export async function updateSettings(home: FactoryHome, patch: SettingsPatch): Promise<Settings> {
+  const loose = patch.missions as { permission_mode?: string; real_workers_confirmed?: boolean } | undefined;
+  if (loose?.real_workers_confirmed === true || (loose?.permission_mode !== undefined && loose.permission_mode !== "auto")) {
+    throw new FactoryError("missions-not-confirmed", "Real workers, and skipping permission prompts, are turned on by acknowledging the warning on the Pipeline page");
+  }
+  const current = await readSettings(home);
+  const next = SettingsSchema.parse({
+    ...current,
+    ...(patch.port !== undefined ? { port: patch.port } : {}),
+    missions: { ...current.missions, ...(patch.missions ?? {}) },
+  });
   await atomicWrite(home.resolve(...FILE), stringify(next));
   return next;
 }

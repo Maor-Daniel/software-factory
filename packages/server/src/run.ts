@@ -33,11 +33,13 @@ export interface StartOptions {
   webRoot?: string;
   /** Override the global skill folder (default: ~/.claude/skills). */
   globalSkillsDir?: string;
-  /** Follow firstmate in the background (ledger, reconcile, watcher). On by default; tests turn it off. */
+  /** Reported by /api/health and the settings screen. */
+  version?: string;
+  /** Follow firstmate in the background (ledger, reconcile, watcher). On by default, and tests turn it off. */
   supervise?: boolean;
 }
 
-/** Start the factory server. It binds to 127.0.0.1 only; there is deliberately no option to change that. */
+/** Start the factory server. It binds to 127.0.0.1 only, and there is deliberately no option to change that. */
 export async function startServer(opts: StartOptions): Promise<RunningServer> {
   const token = await loadOrCreateToken(opts.home);
   const allowedHosts: string[] = [];
@@ -83,6 +85,7 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
     allowedHosts,
     hub,
     webRoot: opts.webRoot,
+    version: opts.version,
     globalSkillsDir,
     runner,
     pipeline,

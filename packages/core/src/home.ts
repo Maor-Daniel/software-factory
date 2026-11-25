@@ -83,7 +83,13 @@ export class FactoryHome {
     return home;
   }
 
-  /** Resolve a path inside the home; anything that would escape it is an error. */
+  /** Record which versions of the outside tools this home was last used with. They travel with an export. */
+  async setTools(tools: Record<string, string>): Promise<void> {
+    await atomicWrite(this.resolve("factory.json"), `${JSON.stringify({ ...this.manifest, tools }, null, 2)}\n`);
+    this.manifest.tools = tools;
+  }
+
+  /** Resolve a path inside the home. Anything that would escape it is an error. */
   resolve(...segments: string[]): string {
     const full = path.resolve(this.root, ...segments);
     const rel = path.relative(this.root, full);

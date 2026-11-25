@@ -106,6 +106,10 @@ export async function runDoctor(home?: FactoryHome): Promise<CheckResult[]> {
       status: hasFirstmate ? "pass" : "warn",
       detail: hasFirstmate ? "firstmate clone present" : "firstmate not cloned into .tools/ yet",
     });
+
+    // Loaded here for the same reason as the browser lookup: tools.ts uses findOnPath from this file.
+    const { describeDrift, toolReport } = await import("./tools");
+    results.push({ id: "pinned-tools", ...describeDrift(await toolReport(home)) });
   }
   return results;
 }
