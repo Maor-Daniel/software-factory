@@ -18,6 +18,7 @@ import {
   readStageEvents,
   saveProject,
   setLocalPath,
+  writeItemFile,
 } from "../src";
 import { testPath } from "./fake-firstmate";
 import { fakeNoMistakes } from "./fake-nomistakes";
@@ -31,6 +32,7 @@ const RUN = "01M8926RWTKKZYSHX4XNC4BHDD";
 class FakeRunner implements MissionRunner {
   steers: { task: string; text: string; key: string | undefined }[] = [];
   rows: FleetSnapshot["tasks"] = [];
+  snapshots = 0;
   async preflight(): Promise<PreflightCheck[]> {
     return [];
   }
@@ -51,6 +53,7 @@ class FakeRunner implements MissionRunner {
     return "# plan";
   }
   async snapshot(): Promise<FleetSnapshot> {
+    this.snapshots++;
     return { schema: "fm-fleet-snapshot.v1", generated: "t", tasks: this.rows };
   }
 }
@@ -90,6 +93,35 @@ async function toParkedGate(ctx: Ctx, key = `nm-${RUN}-review`) {
   await ctx.pipeline.handleRecords([status(`${item.id}-build`, "needs-decision", " ask-user findings=remove-subtract", key)]);
   return item;
 }
+
+
+const OLD_RUN = "01M89AAAAAAAAAAAAAAAAAAAAA";
+
+/** An item whose build is finished and whose gate is going, with no decision waiting yet. */
+async function toRunningGate(ctx: Ctx) {
+  const item = (await ctx.pipeline.create({ project: "acme-web", title: "Add login", idea: "Let people sign in." })).item;
+  await ctx.pipeline.start(item.id);
+  await ctx.pipeline.handleRecords([status(`${item.id}-plan`, "done", " plan written")]);
+  await ctx.pipeline.approve(item.id, "build");
+  await ctx.pipeline.handleRecords([status(`${item.id}-build`, "done", " build finished")]);
+  return item;
+}
+
+/** The worker's checkout, where the factory asks which run is the newest of the branch. */
+async function putWorktree(ctx: Ctx, itemId: string, run: string) {
+  await mkdir(path.join(ctx.base, "wt"), { recursive: true });
+  const wt = await realpath(path.join(ctx.base, "wt"));
+  await ctx.fake.put("cwd.map", `${wt} ${run}\n`);
+  ctx.runner.rows = [{ id: `${itemId}-build`, kind: "ship", paths: { worktree: { path: wt, present: true } } }];
+}
+
+/** An earlier run of the branch that has ended, stored with the item. */
+async function storeEndedRun(ctx: Ctx, item: Awaited<ReturnType<typeof toRunningGate>>) {
+  await ctx.fake.put(`status.${OLD_RUN}.toon`, readFixture("nm-axi-status.outcome-passed-with-skips.toon").replaceAll(RUN, OLD_RUN));
+  await writeItemFile(ctx.home, item, "gate.json", `${JSON.stringify({ run: OLD_RUN })}\n`);
+}
+const storedRunOf = async (ctx: Ctx, item: Awaited<ReturnType<typeof toRunningGate>>) =>
+  (JSON.parse((await readItemFile(ctx.home, item, "gate.json")) ?? "{}") as { run?: string }).run;
 
 const axiCalls = async (ctx: Ctx) => (await ctx.fake.calls()).filter((c) => c[1] === "axi").map((c) => c.slice(1).join(" "));
 const withCoverageHint = (toon: string) =>
@@ -355,6 +387,74 @@ describe("GateService.decide", () => {
     const fresh = new GateService({ home: ctx.home, client: new NoMistakesClient({ home: ctx.home, env: { PATH: testPath(ctx.fake.bin) } }), pipeline: ctx.pipeline, runner: ctx.runner });
     await expect(fresh.decide(item.id, { action: "approve" })).rejects.toBeInstanceOf(FactoryError);
     expect(ctx.runner.steers).toEqual([]);
+  });
+});
+
+
+describe("GateService and newer runs", () => {
+  it("moves to the newer run when the stored one has ended and the gate is going again, as after a failed run and a new push", async () => {
+    const ctx = await setup();
+    const item = await toRunningGate(ctx);
+    await storeEndedRun(ctx, item);
+    await putWorktree(ctx, item.id, RUN); // the branch's newest run is now RUN, which is still going
+
+    const view = await ctx.gate.view(item.id);
+    expect(view.run).toMatchObject({ id: RUN, status: "running", outcome: null });
+    expect(view.run?.gate?.step).toBe("review");
+    expect(await storedRunOf(ctx, item)).toBe(RUN);
+  });
+
+  it("keeps the stored run when it is still going, and does not ask the worker's checkout", async () => {
+    const ctx = await setup();
+    const item = await toRunningGate(ctx);
+    await writeItemFile(ctx.home, item, "gate.json", `${JSON.stringify({ run: RUN })}\n`); // RUN is parked, so still going
+    await putWorktree(ctx, item.id, OLD_RUN);
+
+    expect((await ctx.gate.view(item.id)).run?.id).toBe(RUN);
+    expect(ctx.runner.snapshots).toBe(0);
+  });
+
+  it("does not look for a newer run once the gate is done, so a finished item keeps showing its own run", async () => {
+    const ctx = await setup();
+    const item = await toRunningGate(ctx);
+    await ctx.pipeline.handleRecords([status(`${item.id}-build`, "done", " PR https://github.com/acme/web/pull/7 checks green")]);
+    expect((await ctx.pipeline.get(item.id)).state.stages.gate.status).toBe("done");
+    await storeEndedRun(ctx, item);
+    await putWorktree(ctx, item.id, RUN);
+
+    expect((await ctx.gate.view(item.id)).run?.id).toBe(OLD_RUN);
+    expect(ctx.runner.snapshots).toBe(0);
+  });
+
+  it("asks at most every few seconds, so a page that polls does not run the snapshot script each time", async () => {
+    const ctx = await setup();
+    const item = await toRunningGate(ctx);
+    await storeEndedRun(ctx, item);
+    ctx.runner.rows = []; // nothing known about the checkout yet
+    for (let i = 0; i < 4; i++) expect((await ctx.gate.view(item.id)).run?.id).toBe(OLD_RUN);
+    expect(ctx.runner.snapshots).toBe(1);
+  });
+
+  it("shows the run that is known when the look for a newer one fails", async () => {
+    const ctx = await setup();
+    const item = await toRunningGate(ctx);
+    await storeEndedRun(ctx, item);
+    await mkdir(path.join(ctx.base, "wt"), { recursive: true });
+    const wt = await realpath(path.join(ctx.base, "wt"));
+    ctx.runner.rows = [{ id: `${item.id}-build`, kind: "ship", paths: { worktree: { path: wt, present: true } } }];
+    // The checkout maps to a run whose status the tool prints in a form nobody can read. That error must not hide the old run.
+    await ctx.fake.put("cwd.map", `${wt} 01M89BBBBBBBBBBBBBBBBBBBBB\n`);
+    await ctx.fake.put("status.01M89BBBBBBBBBBBBBBBBBBBBB.toon", "steps[3]{a,b}:\n  1,2\n");
+    expect((await ctx.gate.view(item.id)).run?.id).toBe(OLD_RUN);
+  });
+
+  it("is also done by the supervisor's reconcile, not only when a page looks", async () => {
+    const ctx = await setup();
+    const item = await toRunningGate(ctx);
+    await storeEndedRun(ctx, item);
+    await putWorktree(ctx, item.id, RUN);
+    await ctx.gate.discoverAll();
+    expect(await storedRunOf(ctx, item)).toBe(RUN);
   });
 });
 

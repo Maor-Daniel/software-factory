@@ -53,6 +53,12 @@ export type GateDecision = z.infer<typeof DecisionSchema>;
 
 const GateRefSchema = z.object({ run: z.string().regex(RUN_ID), branch: z.string().optional() });
 
+/** A run that has ended and will not change again. A run waiting on CI still says running. */
+const ENDED_RUN = new Set(["completed", "failed", "cancelled", "handed_off"]);
+
+/** How long to wait before looking again for a newer run of an item whose stored run has ended. */
+const REDISCOVER_MS = 15_000;
+
 export interface GateServiceDeps {
   home: FactoryHome;
   client: NoMistakesClient;
@@ -69,6 +75,8 @@ export interface GateServiceDeps {
 export class GateService {
   private readonly cache = new Map<string, { at: number; view: GateView }>();
   private readonly cacheMs: number;
+  /** When each item last looked for a newer run, so a page that polls does not run the snapshot script every few seconds. */
+  private readonly rediscovered = new Map<string, number>();
 
   constructor(private readonly deps: GateServiceDeps) {
     this.cacheMs = deps.cacheMs ?? 2000;
@@ -117,14 +125,30 @@ export class GateService {
     return gate === "running" || gate === "needs-human" ? this.discover(item, state) : null;
   }
 
-  /** Remember the run of every item whose gate is going, while the worker's checkout still exists. Called on the supervisor's reconcile. */
+  /**
+   * The stored run can be an old one: when a run has ended and the gate is going again, a push started a newer run on the same branch.
+   * Its decision key only appears once it parks, so until then the worker's checkout is the one place that knows which run is newest.
+   */
+  private async newerRun(item: WorkItem, state: ItemState, run: GateRun): Promise<GateRun | null> {
+    const gate = state.stages.gate.status;
+    if (!ENDED_RUN.has(run.status) || (gate !== "running" && gate !== "needs-human")) return null;
+    const last = this.rediscovered.get(item.id);
+    if (last !== undefined && Date.now() - last < REDISCOVER_MS) return null;
+    this.rediscovered.set(item.id, Date.now());
+    const id = await this.discover(item, state);
+    return id && id !== run.id ? this.deps.client.status({ run: id }) : null;
+  }
+
+  /** Remember the run of every item whose gate is going, and move to a newer one when the remembered run has ended. Called on the supervisor's reconcile. */
   async discoverAll(): Promise<void> {
     for (const item of await listItems(this.deps.home)) {
       const { state } = await this.deps.pipeline.get(item.id);
       const gate = state.stages.gate.status;
       if (gate !== "running" && gate !== "needs-human") continue;
       try {
-        await this.locate(item, state);
+        const runId = await this.locate(item, state);
+        const run = runId ? await this.deps.client.status({ run: runId }) : null;
+        if (run) await this.newerRun(item, state, run);
       } catch (err) {
         if (!(err instanceof FactoryError)) throw err; // the daemon being down is not worth more than a skipped item
       }
@@ -156,6 +180,12 @@ export class GateService {
       throw err;
     }
     if (!run) return none("no-mistakes has no record of this run on this machine");
+    try {
+      run = (await this.newerRun(item, state, run)) ?? run;
+    } catch (err) {
+      // Looking for a newer run is an extra: the run that is known is still worth showing.
+      if (!(err instanceof FactoryError)) throw err;
+    }
 
     // Rounds and the log are extras: a step that has none yet must not hide the run itself.
     const step = run.gate?.step ?? [...run.steps].reverse().find((s) => s.findings > 0)?.step ?? null;
