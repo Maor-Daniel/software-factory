@@ -1,14 +1,15 @@
+import { stat } from "node:fs/promises";
 import { FactoryError } from "../errors";
 import type { FactoryHome } from "../home";
 import type { LedgerRecord } from "../missions/firstmate/records";
 import { recordsFromSnapshotRow } from "../missions/firstmate/snapshot";
 import type { MissionRunner, PreflightCheck } from "../missions/types";
 import { listProjects } from "../projects";
-import { listReferences } from "../references";
+import { listReferences, referenceFilePath } from "../references";
 import type { Project, Reference } from "../schemas";
 import { storeDirFor, type SkillsContext } from "../skills/scope";
 import { readSkillMeta } from "../skills/inventory";
-import { buildBrief } from "./brief";
+import { type BriefReference, buildBrief } from "./brief";
 import { type DeliveryMode, type Effect, deriveFromLedger } from "./derive";
 import { foldEvents } from "./engine";
 import {
@@ -162,7 +163,7 @@ export class PipelineService {
     });
   }
 
-  /** Approve the stage that is waiting for a human. Approving Build starts the worker; approving Merge merges the PR. */
+  /** Approve the stage that is waiting for a human. Approving Build starts the worker, and approving Merge merges the PR. */
   async approve(id: string, stage: StageId): Promise<ItemView> {
     const item = await this.load(id);
     return serial(itemQueueKey(this.home, id), async () => {
@@ -253,10 +254,24 @@ export class PipelineService {
     }
   }
 
-  private async referencesFor(item: WorkItem): Promise<Reference[]> {
+  private async referencesFor(item: WorkItem): Promise<BriefReference[]> {
     if (item.references.length === 0) return [];
     const all = new Map((await listReferences(this.home)).map((r) => [r.id, r]));
-    return item.references.flatMap((id) => all.get(id) ?? []);
+    const present = async (rel: string | undefined) => {
+      if (!rel) return null;
+      try {
+        const abs = referenceFilePath(this.home, rel);
+        return (await stat(abs)).isFile() ? abs : null;
+      } catch {
+        return null;
+      }
+    };
+    const out: BriefReference[] = [];
+    for (const id of item.references) {
+      const ref = all.get(id);
+      if (ref) out.push({ ...ref, file_path: await present(ref.file), thumb_path: await present(ref.thumb) });
+    }
+    return out;
   }
 
   private async skillsFor(item: WorkItem, project: Project) {

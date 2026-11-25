@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -12,10 +12,14 @@ import {
   type PreflightCheck,
   PipelineService,
   addReference,
+  createFileReference,
+  createUrlReference,
+  deleteReference,
   parseLedgerRecord,
   readStageEvents,
   saveProject,
   setLocalPath,
+  setReferenceThumbnail,
 } from "../src";
 import { cleanupTempDirs, tempDir } from "./helpers";
 
@@ -207,6 +211,32 @@ describe("Build", () => {
     expect(req.specText).not.toContain("not-installed");
   });
 
+  it("tells the worker where a screenshot and an uploaded file are on disk, and leaves out a reference that was deleted", async () => {
+    const ctx = await setup();
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("pixels")]);
+    const page = await setReferenceThumbnail(ctx.home, (await createUrlReference(ctx.home, { url: "https://example.com/pricing", title: "Pricing page" })).id, png);
+    const upload = await createFileReference(ctx.home, { name: "mock.png", data: png, title: "Dashboard mock" });
+    const gone = await createUrlReference(ctx.home, { url: "https://example.com/gone", title: "Gone page" });
+    // A screenshot that was kept and later lost from the disk is not pointed at.
+    const lost = await setReferenceThumbnail(ctx.home, (await createUrlReference(ctx.home, { url: "https://example.com/lost", title: "Lost screenshot page" })).id, png);
+    await rm(ctx.home.resolve("references", "files", lost.id, "thumb.png"));
+    const item = (await ctx.service.create({ ...NEW, references: [page.id, upload.id, gone.id, lost.id] })).item;
+    await ctx.service.start(item.id);
+    await ctx.service.handleRecords([status(`${item.id}-plan`, "done")]);
+    await deleteReference(ctx.home, gone.id);
+
+    await ctx.service.approve(item.id, "build");
+    const spec = (ctx.runner.of("dispatch").at(-1)?.args[0] as DispatchRequest).specText;
+    expect(spec).toContain(`Screenshot: ${ctx.home.resolve("references", "files", page.id, "thumb.png")}`);
+    expect(spec).toContain(`File: ${ctx.home.resolve("references", "files", upload.id, "mock.png")}`);
+    expect(spec).toContain("Pricing page");
+    expect(spec).toContain("Dashboard mock");
+    expect(spec).not.toContain("Gone page");
+    expect(spec).toContain("Lost screenshot page");
+    expect(spec).not.toContain(lost.id);
+    expect(statuses(await ctx.service.get(item.id)).build).toBe("running");
+  });
+
   it("stays approved and waiting when the worker cannot start, so approving again retries", async () => {
     const ctx = await setup();
     const item = await toBuild(ctx);
@@ -285,7 +315,7 @@ describe("Gate, PR and CI, Merge", () => {
     await service.handleRecords([status(task, "resolved", " done", "nm-RUN-review")]);
     expect(statuses(await service.get(item.id)).gate).toBe("running");
 
-    // The worker hands off the PR; the factory registers it once.
+    // The worker hands off the PR, and the factory registers it once.
     await service.handleRecords([status(task, "done", ` PR ${PR} checks green`)]);
     expect(runner.of("prCheck")).toEqual([{ op: "prCheck", args: [task, PR] }]);
     await service.handleRecords([rec({ event: "task.pr_ready", task, pr: PR })]);

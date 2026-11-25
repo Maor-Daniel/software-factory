@@ -60,7 +60,7 @@ export async function runDoctor(home?: FactoryHome): Promise<CheckResult[]> {
 
   const gh = await findOnPath("gh");
   if (!gh) {
-    results.push({ id: "gh", status: "warn", detail: "gh not found; GitHub activity needs it" });
+    results.push({ id: "gh", status: "warn", detail: "gh not found, and GitHub activity needs it" });
   } else {
     results.push({ id: "gh", status: "pass", detail: (await run("gh", ["--version"])).out.split("\n")[0] ?? "gh found" });
     // Exit code only: the output of `gh auth status` names the account and is deliberately discarded.
@@ -80,9 +80,18 @@ export async function runDoctor(home?: FactoryHome): Promise<CheckResult[]> {
     results.push({
       id,
       status: found ? "pass" : "warn",
-      detail: found ? `${bin} found` : `${bin} not found; needed for ${needed}`,
+      detail: found ? `${bin} found` : `${bin} not found, and it is needed for ${needed}`,
     });
   }
+
+  // Loaded here, because the browser lookup itself uses findOnPath from this file.
+  const { findChrome } = await import("./references/thumbnail");
+  const chrome = await findChrome(process.env);
+  results.push({
+    id: "chrome",
+    status: chrome ? "pass" : "warn",
+    detail: chrome ? `${path.basename(chrome)} found, for reference screenshots` : "No Chrome, Chromium or Edge found, so a reference cannot get a screenshot of its page. Install one, set FACTORY_CHROME, or upload a screenshot instead",
+  });
 
   if (home) {
     let hasFirstmate = false;

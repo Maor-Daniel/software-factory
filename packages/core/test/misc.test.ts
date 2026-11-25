@@ -150,7 +150,7 @@ describe("secrets and doctor", () => {
     const home = await newHome();
     const results = await runDoctor(home);
     const ids = results.map((r) => r.id);
-    expect(ids).toEqual(expect.arrayContaining(["node", "git", "no-mistakes", "agent-claude", "firstmate"]));
+    expect(ids).toEqual(expect.arrayContaining(["node", "git", "no-mistakes", "agent-claude", "chrome", "firstmate"]));
     expect(results.find((r) => r.id === "node")?.status).toBe("pass");
     expect(results.find((r) => r.id === "firstmate")?.status).toBe("warn");
     for (const r of results) expect(["pass", "warn", "fail"]).toContain(r.status);

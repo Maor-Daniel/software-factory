@@ -6,10 +6,13 @@ export interface BriefSkill {
   description: string | null;
 }
 
+/** A reference with where its files are on this machine, so a worker can open them. */
+export type BriefReference = Reference & { file_path?: string | null; thumb_path?: string | null };
+
 export interface BriefInput {
   item: WorkItem;
   role: "plan" | "build";
-  references: Reference[];
+  references: BriefReference[];
   skills: BriefSkill[];
   /** The approved plan (the scout's report), for the build worker. */
   plan: string | null;
@@ -51,14 +54,23 @@ const MAX_NOTE_CHARS = 300;
 
 const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max)}...` : text);
 
-function referencesSection(refs: Reference[]): string {
+/** One line of text, with no line break that could start a heading and cut the brief's sections. */
+const oneLine = (text: string, max: number): string =>
+  clip(
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are exactly what is being removed
+    text.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim(),
+    max,
+  );
+
+function referencesSection(refs: BriefReference[]): string {
   if (refs.length === 0) return "";
   const lines = refs.map((r) => {
-    const where = r.url ?? (r.file ? `uploaded file ${r.file}` : "");
-    const note = r.note.trim() === "" ? "" : `: ${clip(r.note.replace(/\s+/g, " ").trim(), MAX_NOTE_CHARS)}`;
-    return `- ${r.title} (${r.kind}) ${where}${note}`;
+    const where = r.url ?? (r.file ? "uploaded file" : "");
+    const note = r.note.trim() === "" ? "" : `: ${oneLine(r.note, MAX_NOTE_CHARS)}`;
+    const extra = [r.thumb_path ? `  Screenshot: ${oneLine(r.thumb_path, 400)}` : "", r.file_path ? `  File: ${oneLine(r.file_path, 400)}` : ""].filter(Boolean);
+    return [`- ${oneLine(r.title, 120)} (${r.kind}) ${where}${note}`, ...extra].join("\n");
   });
-  return `### Design references\nThe captain likes these. Use them as inspiration for look and feel, not as something to copy.\n${lines.join("\n")}\n`;
+  return `### Design references\nThe captain likes these. Use them as inspiration for look and feel, not as something to copy.\nScreenshots and files named below are on this machine, and you can open them.\n${lines.join("\n")}\n`;
 }
 
 function skillsSection(skills: BriefSkill[]): string {

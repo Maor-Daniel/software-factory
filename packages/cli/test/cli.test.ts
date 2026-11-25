@@ -320,6 +320,83 @@ exit 2
     });
   });
 
+  describe("references", () => {
+    const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("pixels")]);
+
+    async function setup() {
+      const home = path.join(base, "home");
+      await cli(["init", "--home", home]);
+      // A stand-in browser that writes a PNG where it is told to.
+      const bin = path.join(base, "bin");
+      await mkdir(bin, { recursive: true });
+      const chrome = path.join(bin, "fake-chrome");
+      await writeFile(chrome, '#!/bin/bash\nfor a in "$@"; do case "$a" in --screenshot=*) printf \'\\211PNG\\r\\n\\032\\nshot\' > "${a#--screenshot=}";; esac; done\n');
+      await chmod(chrome, 0o755);
+      return { home, env: { FACTORY_CHROME: chrome, PATH: "/usr/bin:/bin" }, args: (...a: string[]) => [...a, "--home", home] };
+    }
+
+    it("keeps a web page with a screenshot, an image, and lists them with their tags", async () => {
+      const { env, args } = await setup();
+      const png = path.join(base, "Hero Shot.png");
+      await writeFile(png, PNG);
+
+      const page = await cli(args("refs", "add", "https://93.184.216.34/pricing", "--title", "Pricing page", "--tag", "Landing, Pricing", "--note", "Clear tiers"), env);
+      expect(page.code).toBe(0);
+      expect(page.out).toMatch(/^Kept r-[0-9a-f]{8}: Pricing page\nTook a screenshot$/);
+      const image = await cli(args("refs", "add", png, "--tag", "design"), env);
+      expect(image.out).toMatch(/^Kept r-[0-9a-f]{8}: Hero Shot \(image\)$/);
+
+      const all = await cli(args("refs", "list"), env);
+      expect(all.out).toMatch(/r-[0-9a-f]{8}  site\s+ Pricing page  \[landing, pricing\]  https:\/\/93\.184\.216\.34\/pricing  \(screenshot\)/);
+      expect(all.out).toMatch(/image\s+ Hero Shot  \[design\]  r-[0-9a-f]{8}\/Hero-Shot\.png/);
+      expect((await cli(args("refs", "list", "--tag", "design"), env)).out).not.toContain("Pricing page");
+      expect((await cli(args("refs", "list", "--tag", "nothing"), env)).out).toContain("No references yet");
+    });
+
+    it("keeps the reference even when no screenshot can be taken, and says why", async () => {
+      const { env, args } = await setup();
+      const noBrowser = await cli(args("refs", "add", "https://93.184.216.34/"), { PATH: "/usr/bin:/bin", FACTORY_CHROME: "/nowhere" });
+      expect(noBrowser.code).toBe(0);
+      expect(noBrowser.out).toMatch(/Kept r-[0-9a-f]{8}: 93\.184\.216\.34\nNo screenshot: FACTORY_CHROME does not point at a browser/);
+      const local = await cli(args("refs", "add", "http://localhost:3000/", "--title", "My dev server"), env);
+      expect(local.out).toContain("No screenshot: A screenshot is only taken of pages on the public internet");
+      const skipped = await cli(args("refs", "add", "https://93.184.216.34/x", "--no-thumb"), env);
+      expect(skipped.out).not.toContain("screenshot");
+      expect((await cli(args("refs", "list"), env)).out.match(/r-[0-9a-f]{8}/g)).toHaveLength(3);
+    });
+
+    it("refuses what it cannot keep", async () => {
+      const { env, args } = await setup();
+      const svg = path.join(base, "logo.svg");
+      await writeFile(svg, "<svg/>");
+      expect((await cli(args("refs", "add", svg), env)).code).toBe(1);
+      expect((await cli(args("refs", "add", path.join(base, "missing.png")), env)).err).toContain("neither a web address nor a file");
+      expect((await cli(args("refs", "add", "javascript:alert(1)"), env)).code).toBe(1);
+      expect((await cli(args("refs", "add", "https://93.184.216.34/", "--kind", "weird", "--no-thumb"), env)).code).toBe(1);
+      expect((await cli(args("refs", "list"), env)).out).toContain("No references yet");
+    });
+
+    it("deletes a reference, but asks first when an item uses it", async () => {
+      const { home, env, args } = await setup();
+      const added = await cli(args("refs", "add", "https://93.184.216.34/", "--no-thumb"), env);
+      const id = /r-[0-9a-f]{8}/.exec(added.out)?.[0] as string;
+      const opened = await FactoryHome.open(home);
+      await saveProject(opened, { name: "acme-web", remote: "git@github.com:acme/web.git" });
+      await createItem(opened, { project: "acme-web", title: "Add login", idea: "Sign in.", references: [id] });
+
+      const refused = await cli(args("refs", "rm", id), env);
+      expect(refused.code).toBe(1);
+      expect(refused.err).toContain("one item uses this reference: Add login");
+      expect((await cli(args("refs", "rm", id, "--force"), env)).out).toBe(`Deleted ${id}`);
+      expect((await cli(args("refs", "rm", id), env)).code).toBe(1); // already gone
+    });
+
+    it("reports a bad command with the right usage", async () => {
+      const { env, args } = await setup();
+      for (const bad of [["refs"], ["refs", "add"], ["refs", "rm"], ["refs", "wipe"]]) expect((await cli(args(...bad), env)).code, bad.join(" ")).toBe(2);
+    });
+  });
+
   describe("activity", () => {
     const RUNS_FILE = fileURLToPath(new URL("../../../fixtures/gh-run-list.with-titles.json", import.meta.url));
 

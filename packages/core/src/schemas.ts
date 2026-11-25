@@ -1,7 +1,7 @@
 import path from "node:path";
 import { z } from "zod";
 
-/** Bump when the on-disk layout of FACTORY_HOME changes; add a migration at the same time. */
+/** Bump when the on-disk layout of FACTORY_HOME changes, and add a migration at the same time. */
 export const SCHEMA_VERSION = 1;
 
 /** True for a relative, normalised, forward-slash path that cannot climb out of its base. */
@@ -41,7 +41,7 @@ export const AGENTS = ["claude", "codex", "opencode", "cursor", "other"] as cons
 export const MissionsSettingsSchema = z.object({
   /**
    * The coding agent firstmate launches in each worker. A value with a space is a raw launch command
-   * (an escape hatch for stand-in workers; the worker finds its task id in $FM_TASK_ID).
+   * (an escape hatch for stand-in workers, where the worker finds its task id in $FM_TASK_ID).
    * It can only be set by editing this file, never over the API.
    */
   harness: z.string().min(1).default("claude"),
@@ -86,7 +86,7 @@ export const StagesConfigSchema = z.object({
 });
 export type StagesConfig = z.infer<typeof StagesConfigSchema>;
 
-/** Default gates: approve the plan (entering Build) and the merge; everything else automatic. */
+/** Default gates: approve the plan (entering Build) and the merge, and everything else is automatic. */
 export const DEFAULT_STAGES: StagesConfig = {
   stages: [
     { id: "brief", title: "Brief", executor: "human", approval_to_enter: "auto" },
@@ -129,6 +129,11 @@ export const ReferenceSchema = z
     captured_at: z.string().min(1),
     /** Thumbnail path relative to references/files/. */
     thumb: safeRelativePath.optional(),
+    /** For an uploaded file: what the factory found it to be by looking at its content, never what the browser claimed. */
+    mime: z.string().optional(),
+    bytes: z.number().int().nonnegative().optional(),
+    /** The name the file had when it was uploaded. The stored name is a cleaned one. */
+    original_name: z.string().optional(),
   })
   .refine((r) => r.url !== undefined || r.file !== undefined, "a reference needs a url or a file");
 export type Reference = z.infer<typeof ReferenceSchema>;

@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,14 +14,20 @@ import {
   FirstmateRunner,
   GithubClient,
   type Inventory,
+  MAX_UPLOAD_BYTES,
   type SkillScope,
   type SkillsContext,
   accountOverview,
   adoptAccountItem,
   adoptSkill,
+  captureReferenceThumbnail,
   claudeConfigDir,
+  cleanTags,
+  createFileReference,
   createGate,
+  createUrlReference,
   defaultGlobalSkillsDir,
+  deleteReference,
   exportHome,
   firstmateRoot,
   getLocalPaths,
@@ -31,11 +38,13 @@ import {
   inventory,
   listItems,
   listProjects,
+  listReferences,
   pullAccountItem,
   readSettings,
   recordPlugins,
   readStageEvents,
   readStagesConfig,
+  referenceUsage,
   foldEvents,
   registerProject,
   reindex,
@@ -71,6 +80,9 @@ Commands:
   missions setup           Fetch firstmate into the factory (a deliberate step: it is third-party code the factory will run)
   missions enable-real-workers --yes
                            Allow real coding agents to run as workers (read the warning it prints first)
+  refs list [--tag T]      List the design references
+  refs add <url|file>      Keep a web page (with a screenshot) or an image, PDF or video: --title, --tag a,b, --note, --kind, --no-thumb
+  refs rm <id>             Delete a reference (--force when an item uses it)
   activity [--project N]   Show GitHub Actions runs and factory events in one timeline (--source ci|factory, --limit N)
   activity refresh         Ask GitHub for the latest runs now
   claude status            Show the Claude login, what the account holds and what the factory carries from it
@@ -132,6 +144,11 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
         project: { type: "string" },
         source: { type: "string" },
         limit: { type: "string" },
+        title: { type: "string" },
+        tag: { type: "string" },
+        note: { type: "string" },
+        kind: { type: "string" },
+        "no-thumb": { type: "boolean" },
         name: { type: "string" },
         overwrite: { type: "boolean" },
         force: { type: "boolean" },
@@ -177,7 +194,7 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
           globalSkillsDir: defaultGlobalSkillsDir(env),
         });
         io.out(`Factory running. Open: ${server.url}`);
-        io.out("The part after # is your API token; keep it private. Press Ctrl+C to stop.");
+        io.out("The part after # is your API token, so keep it private. Press Ctrl+C to stop.");
         await new Promise<void>((resolve) => {
           process.once("SIGINT", resolve);
           process.once("SIGTERM", resolve);
@@ -345,6 +362,63 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
         }
 
         io.err("error: use `missions status`, `missions setup` or `missions enable-real-workers --yes`");
+        return 2;
+      }
+
+      case "refs": {
+        const [sub, arg] = rest;
+        const home = await FactoryHome.open(homeDir);
+
+        if (sub === "list") {
+          const wanted = values.tag ? cleanTags(values.tag) : [];
+          const refs = (await listReferences(home)).filter((r) => wanted.every((t) => r.tags.includes(t)));
+          if (refs.length === 0) io.out("No references yet. Add one with `refs add <url|file>` or in the web UI.");
+          for (const r of refs) io.out(`${r.id}  ${r.kind.padEnd(6)} ${r.title}${r.tags.length > 0 ? `  [${r.tags.join(", ")}]` : ""}  ${r.url ?? r.file ?? ""}${r.thumb ? "  (screenshot)" : ""}`);
+          return 0;
+        }
+
+        if (sub === "add" && arg) {
+          const common = { title: values.title, kind: values.kind, tags: values.tag, note: values.note };
+          if (/^https?:\/\//i.test(arg)) {
+            let ref = await createUrlReference(home, { url: arg, ...common });
+            io.out(`Kept ${ref.id}: ${ref.title}`);
+            if (!values["no-thumb"]) {
+              try {
+                ref = await captureReferenceThumbnail(home, ref.id, { env });
+                io.out("Took a screenshot");
+              } catch (err) {
+                if (!(err instanceof FactoryError)) throw err;
+                io.out(`No screenshot: ${err.message}`);
+              }
+            }
+            return 0;
+          }
+          const info = await stat(arg).catch(() => null);
+          if (!info?.isFile()) {
+            io.err(`error: ${arg} is neither a web address nor a file`);
+            return 1;
+          }
+          if (info.size > MAX_UPLOAD_BYTES) {
+            io.err("error: that file is larger than the library keeps");
+            return 1;
+          }
+          const ref = await createFileReference(home, { name: path.basename(arg), data: await readFile(arg), ...common });
+          io.out(`Kept ${ref.id}: ${ref.title} (${ref.kind})`);
+          return 0;
+        }
+
+        if (sub === "rm" && arg) {
+          const used = (await referenceUsage(home))[arg] ?? [];
+          if (used.length > 0 && !values.force) {
+            io.err(`error: ${used.length === 1 ? "one item uses" : `${used.length} items use`} this reference: ${used.map((u) => u.title).join(", ")}. Use --force to delete it anyway.`);
+            return 1;
+          }
+          await deleteReference(home, arg);
+          io.out(`Deleted ${arg}`);
+          return 0;
+        }
+
+        io.err("error: use `refs list`, `refs add <url|file>` or `refs rm <id>`");
         return 2;
       }
 

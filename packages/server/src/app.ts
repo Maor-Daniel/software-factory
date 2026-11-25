@@ -35,7 +35,6 @@ import {
   installSkill,
   inventory,
   listProjects,
-  listReferences,
   listUnmappedProjects,
   planInstall,
   projectCloneDir,
@@ -55,6 +54,7 @@ import { streamSSE } from "hono/streaming";
 import { ZodError, z } from "zod";
 import { EventHub } from "./events";
 import { bearerAuth, hostOriginGuard } from "./guard";
+import { registerReferenceRoutes } from "./references";
 import { serveWeb } from "./static";
 
 export interface AppOptions {
@@ -72,6 +72,8 @@ export interface AppOptions {
   pipeline?: PipelineService;
   /** Reads the review gate and sends decisions to the worker. Defaults to one that uses the no-mistakes on the PATH. */
   gate?: GateService;
+  /** Takes a screenshot of a web address for a reference. Defaults to the Chrome on this machine. */
+  captureScreenshot?: (url: string) => Promise<Buffer>;
   /** The merged timeline of GitHub Actions runs and factory events. Defaults to one that uses the gh on the PATH. */
   activity?: ActivityService;
   /** The Claude account the factory carries files from. Defaults to this machine's own (CLAUDE_CONFIG_DIR, else ~/.claude). */
@@ -85,6 +87,9 @@ const STATUS: Partial<Record<ErrorCode, 404 | 409 | 502 | 503>> = {
   "skill-not-found": 404,
   "item-not-found": 404,
   "home-missing": 404,
+  "reference-not-found": 404,
+  "reference-conflict": 409,
+  "reference-unavailable": 503,
   "account-not-found": 404,
   "account-exists": 409,
   "account-conflict": 409,
@@ -192,7 +197,7 @@ export function createApp(opts: AppOptions): Hono {
     return c.json(await checkGateReadiness(project, checkout, { checkout: "user-checkout" }));
   });
 
-  app.get("/api/references", async (c) => c.json({ references: await listReferences(home) }));
+  registerReferenceRoutes(app, { home, capture: opts.captureScreenshot });
 
   // ---- skills ---------------------------------------------------------------
   const scopeOf = (c: Context): SkillScope => {
