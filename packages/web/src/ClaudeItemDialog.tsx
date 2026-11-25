@@ -1,7 +1,7 @@
 import type { AccountDetail } from "@factory/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, send } from "./api";
-import { KIND_LABEL, itemUrl } from "./claude-ui";
+import { KIND_LABEL, itemUrl, patchLines } from "./claude-ui";
 import { STATE, errorMessage, formatBytes } from "./skills-ui";
 
 interface Props {
@@ -248,7 +248,7 @@ export function ClaudeItemDialog({ id, onClose, onChanged, notify }: Props) {
 
 /** A unified diff from the account's file to the factory's copy, with each side in its own colour. */
 function Patch({ patch }: { patch: string }) {
-  const lines = patch.split("\n").filter((l) => !/^=+$/.test(l) && !l.startsWith("--- ") && !l.startsWith("+++ ") && l !== "");
+  const lines = patchLines(patch);
   return (
     <div className="space-y-2">
       <p className="text-xs opacity-70">
@@ -256,8 +256,8 @@ function Patch({ patch }: { patch: string }) {
       </p>
       <pre className="overflow-auto whitespace-pre-wrap break-words rounded-box bg-base-200 p-3 text-xs">
         {lines.map((l, i) => (
-          <div key={i} className={l.startsWith("+") ? "text-success" : l.startsWith("-") ? "text-error" : l.startsWith("@@") ? "opacity-50" : undefined}>
-            {l || " "}
+          <div key={i} className={l.kind === "add" ? "text-success" : l.kind === "del" ? "text-error" : l.kind === "hunk" ? "opacity-50" : undefined}>
+            {l.text || " "}
           </div>
         ))}
       </pre>

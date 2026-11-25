@@ -1,6 +1,6 @@
 import type { AccountRow } from "@factory/core";
 import { describe, expect, it } from "vitest";
-import { itemUrl, loginExpiry, needsAttention, rowAction } from "../src/claude-ui";
+import { itemUrl, loginExpiry, needsAttention, patchLines, rowAction } from "../src/claude-ui";
 
 const row = (over: Partial<AccountRow>): AccountRow => ({
   id: "agent:a",
@@ -53,5 +53,45 @@ describe("helpers", () => {
 
   it("encodes ids for a URL, because they contain a colon and a slash", () => {
     expect(itemUrl("command:frontend/test")).toBe("/api/claude/item?id=command%3Afrontend%2Ftest");
+  });
+});
+
+describe("patchLines", () => {
+  const HEAD = "===================================================================\n--- account/commands/ship.md\n+++ factory/commands/ship.md\n";
+
+  it("drops the file headers and keeps every line of every hunk, coloured by its first character", () => {
+    const patch = `${HEAD}@@ -1,3 +1,3 @@\n keep\n-old line\n+new line\n tail\n`;
+    expect(patchLines(patch)).toEqual([
+      { text: "@@ -1,3 +1,3 @@", kind: "hunk" },
+      { text: " keep", kind: "context" },
+      { text: "-old line", kind: "del" },
+      { text: "+new line", kind: "add" },
+      { text: " tail", kind: "context" },
+    ]);
+  });
+
+  it("keeps a removed line that starts with '-- ' and an added line that starts with '++ ', which look like file headers", () => {
+    // A SQL or Lua comment removed from the account's file, and a line that begins with "++ " added in the factory's copy.
+    const patch = `${HEAD}@@ -1,2 +1,2 @@\n----- note about the schema\n--- a markdown rule\n+++ added with plus signs\n+++++ banner\n context\n`;
+    const lines = patchLines(patch);
+    expect(lines.map((l) => [l.text, l.kind])).toEqual([
+      ["@@ -1,2 +1,2 @@", "hunk"],
+      ["----- note about the schema", "del"],
+      ["--- a markdown rule", "del"],
+      ["+++ added with plus signs", "add"],
+      ["+++++ banner", "add"],
+      [" context", "context"],
+    ]);
+  });
+
+  it("keeps several hunks, a blank context line and the no-newline marker", () => {
+    const patch = `${HEAD}@@ -1,2 +1,2 @@\n-a\n+b\n \n@@ -9,2 +9,2 @@\n-x\n+y\n\\ No newline at end of file\n`;
+    expect(patchLines(patch).map((l) => l.kind)).toEqual(["hunk", "del", "add", "context", "hunk", "del", "add", "context"]);
+    expect(patchLines(patch).at(-1)?.text).toBe("\\ No newline at end of file");
+  });
+
+  it("shows nothing for a diff with no hunk", () => {
+    expect(patchLines("")).toEqual([]);
+    expect(patchLines(HEAD)).toEqual([]);
   });
 });
