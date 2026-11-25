@@ -82,6 +82,14 @@ recommendation in [section 6](#6-recommendation-headless-vs-agent-driven-firstma
    is ever read by the factory). The `ci` step also needs registered checks (`no-mistakes ci-workflow`) or
    `no_ci: true` on the default branch. With both in place a real run reached `outcome: checks-passed` with a PR
    URL in `run.pr` in about a minute.
+10. **The pipeline needs a git committer identity.** On a machine with no `user.name`/`user.email` anywhere (this
+    one), the first run on a fresh repo failed at the **`rebase` step** (`outcome: failed`, exit 1, `error: "step
+    rebase failed: ... Committer identity unknown"`, 0.3 s, before any agent ran). The earlier toy runs only worked
+    because each throwaway clone had a local identity. The factory must check for an identity (`git config user.email`
+    in the project, or the gate repo) in `factory doctor`/project registration; the spike fixed it by setting
+    `user.name`/`user.email` **in the gate repo** (`git -C <gate repo> config ...`, under `$NM_HOME/repos/`), which
+    leaves the user's repo and global config alone. A failed rebase leaves `branch_sync.state: user_owned`, so a fresh
+    `axi run` can start immediately.
 
 ---
 
@@ -336,6 +344,45 @@ What it adds to the contract:
   incl. install) and then an agent step "gather live evidence" (`baseline tests passed, asking agent to gather live
   evidence...`); `lint` ran `npm run typecheck`. Both come from `.no-mistakes.yaml` on the default branch.
 - Outcome `passed-with-skips` again (local origin); the fix commits and the original commit were pushed to the local origin.
+
+### 2.8c Gating the real repo (branch `fix/m1-review-gate`, commit `d5895ef`)
+
+What it took, as a recipe the factory's "run the gate" button has to reproduce:
+
+1. **A clean feature branch in its own worktree.** `axi run` refuses a dirty tree, and the real checkout held the other
+   session's uncommitted work, so the change was committed on a new branch in `git worktree add -b <branch> <dir> <base>`
+   and `axi run` was executed in that worktree. `no-mistakes init` was run in the main checkout; linked worktrees
+   resolve to the same registered repo.
+2. **An `origin` that is absolute and already has the default branch**, with `.no-mistakes.yaml` on it (section 0.8).
+   Here `origin` was a local bare repo whose `main` = the base commit `ef04bf5` plus one commit holding the gate config,
+   built in a scratch clone so nothing was added to the real repo's history.
+3. **A committer identity** (section 0.10), otherwise the run fails at `rebase`.
+4. Result (run `01M896AQRECHF5QCYGGJ4MKYJR`): **0 findings**, one review round, no coverage gap, test 10 files / 89 tests,
+   lint ok, outcome `passed-with-skips`. The pipeline pushed a rebased commit `e381a17`; its tree is identical to
+   `d5895ef` apart from `.no-mistakes.yaml`. The first attempt (before the identity fix) failed at `rebase` in 0.3 s.
+5. **Tear-down is three commands**: `no-mistakes eject` (removes the `no-mistakes` remote, the gate repo and the run
+   records, so the run's `axi rounds` data is gone afterwards; export it first if the factory needs it),
+   `git remote remove origin`, `git worktree remove`. `eject` leaves any other remote alone.
+
+### 2.8d Cancelling a parked run, automatic coverage passes, and unstable findings (from two gate runs on M3)
+
+- **`no-mistakes axi abort`** (run in the checkout of the branch; no `--run` flag): exit 0, stdout `aborted: true`, `run: "<id>"`,
+  `branch`, `run_status: cancelled`, a `branch_sync` object, then `outcome: cancelled` (fixture `nm-axi-abort.cancelled.toon`).
+  It cancels a run that is parked at a gate; afterwards `axi status --run <id>` shows `status: cancelled` and the daemon keeps running,
+  so the next run needs no restart. The aborted branch stays `branch_sync.state: pipeline_owned`. Gating a **different branch** straight
+  afterwards worked with no recovery step; re-gating the *same* branch was not tried (use `axi sync --recover` per section 0.8).
+- **Coverage can finish inside one `axi run`.** The review log shows `review coverage incomplete; running one focused review pass over N
+  unverified file(s): ...` and the gate runs that second pass itself (N was 94 on a 100-file diff that included docs and fixtures).
+  Only when files are still unverified afterwards does it park with `review coverage is incomplete; parking for approval ...` and offer
+  `complete-coverage` (section 2.8b). So "is `complete-coverage` offered in `help[]`" is the signal, not the presence of the first message.
+- **Passing the user's decision to a gate:** `axi respond --run <id> --action fix --findings <id> --instructions-file <path>` worked; the
+  response echoes `recorded: fixed[1]: <id>, ignored[0]:, kept[0]:`. The instructions are recorded as the *driver's* guidance, not as the
+  user's decision. Every finding on the gate must still be listed in `--findings` or `--ignore`, so a decision about one finding cannot be
+  sent while another, undecided finding is on the same gate. The factory must therefore collect decisions for **all** findings of a gate
+  before sending one `respond`.
+- **Findings are not stable across re-reviews.** The same defect (an `rm -rf` of a user-supplied directory on a failed clone) came back in a
+  later run as `warning` and then as `error`, under a different finding id each time (ids restart per round: `review-1`, `review-2`).
+  Key a finding by `(run, step, round, id)` and never by severity or description, and expect a fix round to surface new findings.
 
 ### 2.9 Concurrency (no-mistakes side, E6)
 
@@ -689,6 +736,18 @@ against this document. Re-run section 8's open items before relying on the worke
   a new `packages/core/test/reindex-failure.test.ts`. Each was shown to fail without its own fix and pass with it
   (original code: exactly those 6 test cases fail, 37 others pass; reverting one fix at a time fails only its own tests).
   Typecheck passes and the full suite passed (14 files, 151 tests).
+  **Finally, on the user's request, the real repo was gated** (section 2.8c): a commit `d5895ef` ("Fix four defects found
+  by the review gate and add regression tests", only the 8 files above, +180/-5) was made on a **new branch
+  `fix/m1-review-gate`** from `ef04bf5` in a linked worktree outside the repo, so the other session's branch and
+  uncommitted work were not touched. For the gate run the real repo temporarily got two remotes (`origin` -> a local
+  bare repo in the spike folder, and `no-mistakes`) and a linked worktree; **all three were removed afterwards**
+  (`no-mistakes eject`, `git remote remove origin`, `git worktree remove`). What remains in the real repo: the branch
+  `fix/m1-review-gate`, plus unreachable objects and a `.git/FETCH_HEAD` from one `git fetch` of the spike origin.
+  No git config was changed and no remote remains. When this was written, the 8 files were also modified (uncommitted,
+  identical content) in the working tree of `feat/m3-pipeline`; whoever commits that tree should drop those duplicates in
+  favour of branch `fix/m1-review-gate` (merges cleanly), so they are not committed twice.
+  Later gate runs on the M3 commits (`806c432`, `ea1e7b3`) were done only in a disposable clone with a local bare origin; nothing in
+  the real repo was changed for them, and nothing went to GitHub. Their findings are in the shared notes folder, not in this doc.
 - npm: `npm install --ignore-scripts @toon-format/toon@4.4.0` in `~/sw-factory-spike` only (adds `package.json`,
   `package-lock.json`, `node_modules/` there). Nothing was installed anywhere else with npm.
 - **GitHub (one private repo, created with the user's confirmation):** `Maordaniel1/sf-m0-spike-20261125` holds

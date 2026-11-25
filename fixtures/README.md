@@ -36,6 +36,7 @@ invoked by hand (not by a live worker). `derived` = trimmed or reformatted from 
 | `nm-axi-run.outcome-root-commit-rebased.toon` | real | root commit on a feature branch gated against an orphan `main` base: `passed-with-skips`, head differs from local head |
 | `nm-axi-run.outcome-checks-passed.toon` | real (GitHub) | `axi run` on a real private repo: `run.pr` URL, `outcome: checks-passed`, `active_steps` while `ci` monitors |
 | `nm-axi-status.checks-passed.toon`, `nm-axi-logs.pr.toon`, `nm-axi-logs.ci.toon`, `nm-axi-rounds.ci.json` | real (GitHub) | status/logs/rounds for the same run's `pr` and `ci` steps |
+| `nm-axi-abort.cancelled.toon` | real | `axi abort` on a run parked at a `fix_review` gate: `aborted: true`, `run_status: cancelled`, `outcome: cancelled` |
 | `nm-axi-handoff.toon` | real (GitHub) | `axi handoff`: `handed_off: true`, `status: handed_off`, `outcome: handed-off`, PR still open |
 | `gh-pr-view.json`, `gh-pr-body.md`, `gh-run-list.json` | real (GitHub) | `gh pr view` / the pipeline-written PR body / the M5 `gh run list` command's JSON |
 | `toon-decode.result.txt` | real | output of decoding every `nm-axi-*.toon` with `@toon-format/toon` 4.4.0 (14/14 ok; rounds TOON deep-equals JSON) |

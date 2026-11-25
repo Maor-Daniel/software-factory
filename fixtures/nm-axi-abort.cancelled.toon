@@ -1,0 +1,47 @@
+aborted: true
+run: "01M896H1EZRVC8FME4E744WT18"
+branch: review/m3
+run_status: cancelled
+branch_sync:
+  state: pipeline_owned
+  changed: false
+  local:
+    branch: review/m3
+    head: f3dadbb5245f76129fdd01a11327ab2cdb1a8821
+    clean: true
+  pipeline:
+    run: "01M896H1EZRVC8FME4E744WT18"
+    status: cancelled
+    phase: pre_push
+    submitted_head: f3dadbb5245f76129fdd01a11327ab2cdb1a8821
+    current_head: a9f6dc2072ac37c7c24ec5b9200a2b0bc82c343d
+    pushed_head: ""
+    pushed_at: 0
+    push_generation: 0
+  target:
+    kind: ""
+    remote: origin
+    url: <HOME>/sw-factory-spike/origin-m3.git
+    ref: ""
+  remote:
+    observed_head: ""
+    freshness: pipeline_push
+    observed_at: 0
+  relation: unknown
+  safety: blocked_pipeline_owned_recoverable
+  pr_state: none
+  recovery:
+    source: pinned_head
+    repository: 9abc88f9543d
+    run: "01M896H1EZRVC8FME4E744WT18"
+    branch: review/m3
+    required_head: f3dadbb5245f76129fdd01a11327ab2cdb1a8821
+    preserved_head: a9f6dc2072ac37c7c24ec5b9200a2b0bc82c343d
+    archive_ref: ""
+    keep_local: true
+    proof: verified
+  note: the run finished cancelled; its pipeline commits stay at refs/no-mistakes/recover/01M896H1EZRVC8FME4E744WT18 and are not on the branch
+  next_action:
+    code: recover_custody
+    command: no-mistakes axi sync --recover --keep-local
+help[2]: Run `no-mistakes axi sync --recover --keep-local`,"Before a post-pipeline local commit or fresh run, follow the exact structured `branch_sync.next_action.command`. A `sync` action may be a strict fast-forward or a content-equivalent diverged advance that anchors the pre-sync head before moving the branch with reset semantics. A `recover_custody` action may be ordinary `no-mistakes axi sync --recover` when unpublished pipeline commits are preserved in the local gate, or exact `no-mistakes axi sync --recover --keep-local` when a bound archive preserves a divergent later head while custody returns at the reported required head, or when that preserved head is unavailable and you are explicitly discarding the missing commits; never substitute one recovery command for the other. A `recover_remote_rewritten` action is exact `no-mistakes axi sync --recover` after a terminal run whose push target was force-rewritten outside the pipeline: it anchors the superseded pipeline head and rebinds only the recorded push binding to the re-verified live head, and refuses anything it cannot verify. An `adopt_published` action is exact `no-mistakes axi sync --adopt-published`: it verifies the configured push target already has the exact rebased local head, then updates only the stale gate lane. A `user_owned` state means cancellation released the branch before changing the submitted head: the exact branch and head are yours, immediately usable, and no sync action is needed. Process blocked or pipeline-owned states instead of improvising reset, stash, merge, rebase, force, or branch replacement."
