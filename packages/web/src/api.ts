@@ -1,19 +1,22 @@
 import { SseParser, type SseMessage } from "./sse";
+import { browserStores, forgetToken, readToken, saveToken, tokenFromHash } from "./token";
 
-const TOKEN_KEY = "factory.token";
+/** Said on the window when the server turns the token down, so the app can ask for a new one instead of showing errors. */
+export const UNAUTHORIZED_EVENT = "factory:unauthorized";
 
 /**
- * `factory serve` prints a URL like http://127.0.0.1:4400/#token=... . Fragments are never sent to the
- * server, so the token stays out of server logs and Referer headers. Move it to sessionStorage and
- * remove it from the address bar.
+ * `factory serve` and `factory open` give a URL like http://127.0.0.1:4400/#token=... . Fragments are never sent to the
+ * server, so the token stays out of server logs and Referer headers. It is kept in the browser, so the plain address works
+ * afterwards, and it is removed from the address bar.
  */
 export function captureToken(): string | null {
-  const match = /(?:^|[#&])token=([^&]+)/.exec(window.location.hash);
-  if (match?.[1]) {
-    sessionStorage.setItem(TOKEN_KEY, decodeURIComponent(match[1]));
+  const stores = browserStores();
+  const fresh = tokenFromHash(window.location.hash);
+  if (fresh) {
+    saveToken(fresh, stores);
     history.replaceState(null, "", window.location.pathname + window.location.search);
   }
-  return sessionStorage.getItem(TOKEN_KEY);
+  return readToken(stores);
 }
 
 export class ApiError extends Error {
@@ -28,11 +31,16 @@ export class ApiError extends Error {
 }
 
 function authHeaders(): Record<string, string> {
-  const token = sessionStorage.getItem(TOKEN_KEY);
+  const token = readToken(browserStores());
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
 async function parse<T>(res: Response): Promise<T> {
+  if (res.status === 401) {
+    // The token this page has is not the server's. It was changed, or this is another factory's address, so it is no use to keep.
+    forgetToken(browserStores());
+    window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+  }
   if (!res.ok) {
     let message = res.statusText;
     let code: string | undefined;
@@ -89,6 +97,12 @@ export function subscribe(
     while (!signal.aborted) {
       try {
         const res = await fetch("/api/events", { headers: authHeaders(), signal });
+        if (res.status === 401) {
+          // Retrying with a token the server has turned down would only repeat it.
+          forgetToken(browserStores());
+          window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+          return;
+        }
         if (!res.ok || !res.body) throw new ApiError(res.status, res.statusText);
         onStatus(true);
         delay = 1000;

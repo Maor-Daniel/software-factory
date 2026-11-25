@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { FactoryHome, addReference, createItem, saveProject } from "@factory/core";
+import { FactoryHome, addReference, createItem, saveProject, updateSettings } from "@factory/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { VERSION, findWebRoot, run } from "../src/cli";
+import { startServer } from "@factory/server";
+import { VERSION, findWebRoot, openBrowser, run } from "../src/cli";
 
 const sh = promisify(execFile);
 
@@ -182,6 +183,136 @@ describe("factory CLI", () => {
     });
     it("needs an index.html in the folder, not just the folder", () => {
       expect(findWebRoot("/pkg/dist", have("/pkg/dist/web/other.html"))).toBeUndefined();
+    });
+  });
+
+  describe("open", () => {
+    async function running() {
+      const home = await FactoryHome.init(path.join(base, "home"));
+      const server = await startServer({ home, port: 0, supervise: false, globalSkillsDir: path.join(base, "skills") });
+      return { home, server };
+    }
+    const withBrowser = async (args: string[], env: NodeJS.ProcessEnv = {}) => {
+      const opened: string[] = [];
+      const out: string[] = [];
+      const err: string[] = [];
+      const code = await run(args, { out: (l) => out.push(l), err: (l) => err.push(l) }, env, { openBrowser: async (url) => void opened.push(url) });
+      return { code, opened, out: out.join("\n"), err: err.join("\n") };
+    };
+
+    it("opens the running factory signed in, with the token of this home in the address", async () => {
+      const { home, server } = await running();
+      try {
+        const res = await withBrowser(["open", "--home", home.root, "--port", String(server.port)]);
+        expect(res).toMatchObject({ code: 0, opened: [`http://127.0.0.1:${server.port}/#token=${server.token}`], out: `Opened the factory on port ${server.port} in your browser.`, err: "" });
+        expect(res.out).not.toContain(server.token); // what it says never shows the token
+      } finally {
+        await server.close();
+      }
+    });
+
+    it("takes the port from the settings when none is given", async () => {
+      const { home, server } = await running();
+      try {
+        await updateSettings(home, { port: server.port });
+        expect((await withBrowser(["open", "--home", home.root])).opened).toEqual([`http://127.0.0.1:${server.port}/#token=${server.token}`]);
+      } finally {
+        await server.close();
+      }
+    });
+
+    it("prints the address instead of opening it with --print", async () => {
+      const { home, server } = await running();
+      try {
+        const res = await withBrowser(["open", "--print", "--home", home.root, "--port", String(server.port)]);
+        expect(res).toMatchObject({ code: 0, opened: [], out: `http://127.0.0.1:${server.port}/#token=${server.token}` });
+      } finally {
+        await server.close();
+      }
+    });
+
+    it("says the factory is not running, and opens nothing, when nothing answers", async () => {
+      const { home, server } = await running();
+      const port = server.port;
+      await server.close();
+      const res = await withBrowser(["open", "--home", home.root, "--port", String(port)]);
+      expect(res.code).toBe(1);
+      expect(res.opened).toEqual([]);
+      expect(res.err).toContain(`not running on port ${port}`);
+      expect(res.err).toContain("factory serve");
+    });
+
+    it("opens nothing when the port is answered by another factory, whose token is not this home's", async () => {
+      const mine = await FactoryHome.init(path.join(base, "mine"));
+      const otherHome = await FactoryHome.init(path.join(base, "other"));
+      const other = await startServer({ home: otherHome, port: 0, supervise: false, globalSkillsDir: path.join(base, "skills") });
+      try {
+        const res = await withBrowser(["open", "--home", mine.root, "--port", String(other.port)]);
+        expect(res.code).toBe(1);
+        expect(res.opened).toEqual([]);
+        expect(res.err).toContain("does not accept this home's token");
+        expect(res.err).not.toContain(other.token);
+      } finally {
+        await other.close();
+      }
+    });
+
+    it("says what to do when the browser cannot be started", async () => {
+      const { home, server } = await running();
+      try {
+        const err: string[] = [];
+        const code = await run(["open", "--home", home.root, "--port", String(server.port)], { out: () => undefined, err: (l) => err.push(l) }, {}, { openBrowser: async () => Promise.reject(new Error("Could not start open: ENOENT")) });
+        expect(code).toBe(1);
+        expect(err.join("\n")).toContain("Could not start open");
+        expect(err.join("\n")).toContain("factory open --print");
+      } finally {
+        await server.close();
+      }
+    });
+
+    it("rejects a port that is not one, and a home that is not there", async () => {
+      const home = await FactoryHome.init(path.join(base, "home"));
+      for (const port of ["0", "70000", "abc", "-1"]) expect((await withBrowser(["open", "--home", home.root, "--port", port])).code, port).toBe(2);
+      expect((await withBrowser(["open", "--home", path.join(base, "nowhere")])).err).toContain("factory init");
+    });
+
+    describe("openBrowser", () => {
+      async function standIn(name: string) {
+        const bin = path.join(base, `bin-${name}`);
+        const log = path.join(base, `${name}.args`);
+        await mkdir(bin, { recursive: true });
+        await writeFile(path.join(bin, name), `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a"; done > "${log}"\n`);
+        await chmod(path.join(bin, name), 0o755);
+        return { bin, log };
+      }
+      const withPath = async (bin: string, work: () => Promise<void>) => {
+        const before = process.env.PATH;
+        process.env.PATH = bin;
+        try {
+          await work();
+        } finally {
+          process.env.PATH = before;
+        }
+      };
+      const url = "http://127.0.0.1:4400/#token=a-b_c&x=1 2";
+
+      it("hands the address to the system's opener as one argument, with no shell to split it", async () => {
+        for (const [platform, name, expected] of [
+          ["darwin", "open", [url]],
+          ["linux", "xdg-open", [url]],
+          ["win32", "cmd", ["/c", "start", "", url]],
+        ] as const) {
+          const { bin, log } = await standIn(name);
+          await withPath(bin, () => openBrowser(url, platform));
+          expect((await readFile(log, "utf8")).replace(/\n$/, "").split("\n"), platform).toEqual(expected);
+        }
+      });
+
+      it("fails with a message that names the opener when it is not there", async () => {
+        await withPath(path.join(base, "empty"), async () => {
+          await expect(openBrowser(url, "linux")).rejects.toThrow(/Could not start xdg-open/);
+        });
+      });
     });
   });
 

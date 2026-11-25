@@ -16,11 +16,18 @@ npm run build                      # builds the web UI into packages/web/dist
 npm run factory -- init            # creates ~/.software-factory (or use --home DIR or $FACTORY_HOME)
 npm run factory -- doctor          # checks git, gh, no-mistakes, claude, firstmate
 npm run factory -- serve           # prints a URL ending in #token=... so open that exact URL
+npm run factory -- open            # in another terminal: opens the running factory in your browser, already signed in
 ```
 
 `serve` binds to `127.0.0.1` only.
 The token after `#` authorises the browser.
 It is stored in `FACTORY_HOME/.secret/token` (mode 0600) and is never exported.
+
+- The page keeps the token in the browser after the first visit, so the plain address works afterwards, in any tab and after a restart.
+- `factory open` finds the port, checks that it is this home's factory that answers, and opens the address with the token for you.
+  `factory open --print` prints the address instead.
+- If the server turns the token down, because it was changed or the address belongs to another factory, the page forgets it and says how to get a new one.
+- To change the token, delete `FACTORY_HOME/.secret/token` and start the factory again.
 
 ## Skills
 

@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -57,7 +58,21 @@ import {
   uninstallSkill,
   updateMissionsSettings,
 } from "@factory/core";
-import { startServer } from "@factory/server";
+import { loadOrCreateToken, startServer } from "@factory/server";
+
+/** What the command line needs from the machine around it. Tests replace these. */
+export interface Deps {
+  /** Open an address in the person's own browser. */
+  openBrowser?: (url: string) => Promise<void>;
+}
+
+/** Hand an address to the browser the person normally uses, with no shell in between. */
+export function openBrowser(url: string, platform: NodeJS.Platform = process.platform): Promise<void> {
+  const [cmd, args]: [string, string[]] = platform === "darwin" ? ["open", [url]] : platform === "win32" ? ["cmd", ["/c", "start", "", url]] : ["xdg-open", [url]];
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, { windowsHide: true }, (err) => (err ? reject(new Error(`Could not start ${cmd}: ${err.message}`)) : resolve()));
+  });
+}
 
 export interface IO {
   out(line: string): void;
@@ -69,6 +84,7 @@ const USAGE = `factory <command> [options]
 Commands:
   init                     Create a new factory home
   serve [--port N]         Start the local web UI (binds to 127.0.0.1 only)
+  open [--port N]          Open the running factory in your browser, already signed in (--print shows the address instead)
   export [--out FILE]      Write a portable bundle (.tar.gz) of the home
          [--dry-run]       Show what the bundle would hold and what the secret scan says, and write nothing
          [--allow-secrets] Export even if the secret scan finds something
@@ -149,7 +165,7 @@ export function findWebRoot(moduleDir: string, exists: (file: string) => boolean
 const defaultWebRoot = () => findWebRoot(path.dirname(fileURLToPath(import.meta.url)));
 
 /** Run a command and return the process exit code. `serve` resolves only after SIGINT/SIGTERM. */
-export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = process.env): Promise<number> {
+export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = process.env, deps: Deps = {}): Promise<number> {
   let parsed;
   try {
     parsed = parseArgs({
@@ -174,6 +190,7 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
         yes: { type: "boolean" },
         "allow-secrets": { type: "boolean" },
         "dry-run": { type: "boolean" },
+        print: { type: "boolean" },
         help: { type: "boolean", short: "h" },
         version: { type: "boolean", short: "v" },
       },
@@ -201,6 +218,42 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
       case "init": {
         const home = await FactoryHome.init(homeDir);
         io.out(`Created factory ${home.manifest.id} at ${home.root}`);
+        return 0;
+      }
+
+      case "open": {
+        const home = await FactoryHome.open(homeDir);
+        const port = values.port === undefined ? (await readSettings(home)).port : Number(values.port);
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+          io.err(`error: invalid port: ${values.port}`);
+          return 2;
+        }
+        const token = await loadOrCreateToken(home);
+        // Ask the server with this home's own token, so a page is only opened when it is this factory that answers.
+        const status = await fetch(`http://127.0.0.1:${port}/api/health`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(3000) }).then(
+          (res) => res.status,
+          () => null,
+        );
+        if (status === null) {
+          io.err(`error: the factory is not running on port ${port}. Start it with \`factory serve\`, or give the port with --port.`);
+          return 1;
+        }
+        if (status !== 200) {
+          io.err(`error: port ${port} answers, but it does not accept this home's token. It is another factory or another program. Give the right port with --port.`);
+          return 1;
+        }
+        const url = `http://127.0.0.1:${port}/#token=${token}`;
+        if (values.print) {
+          io.out(url);
+          return 0;
+        }
+        try {
+          await (deps.openBrowser ?? openBrowser)(url);
+        } catch (err) {
+          io.err(`error: ${(err as Error).message}. \`factory open --print\` shows the address to open yourself.`);
+          return 1;
+        }
+        io.out(`Opened the factory on port ${port} in your browser.`);
         return 0;
       }
 
