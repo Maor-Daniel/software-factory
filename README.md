@@ -126,6 +126,7 @@ Deciding at a gate:
   Approving then needs you to say that you accept an incomplete review.
 - The run id is kept in the item's `gate.json`, so the gate stays readable after the worker's checkout is gone.
   The run data itself lives in `.local` and is not exported.
+- When a run ends and the worker pushes again, the tab follows the item to its newest run.
 
 ## Moving to another machine
 
