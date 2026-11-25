@@ -1,12 +1,10 @@
-import { randomBytes } from "node:crypto";
-import { lstat, mkdir, readFile, rename, rm, stat } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { createTwoFilesPatch } from "diff";
 import { FactoryError } from "../errors";
 import { atomicWrite } from "../fsx";
-import { listProjects } from "../projects";
-import { scanFile } from "../secrets";
 import { APP_MANAGED, type SkillRow, type SyncState, TOOL_MANAGED, readSkillMeta, scopeInventory, syncState } from "./inventory";
+import { assertProject, copyIntoStore, lstatOrNull, suffix } from "./internal";
 import { clearLock, lockKey, readLock, setLock } from "./lock";
 import { MAX_SKILL_MD_BYTES, parseSkillMd } from "./skill-md";
 import { type SkillScope, type SkillsContext, assertSkillName, storeDirFor, targetDirFor } from "./scope";
@@ -25,7 +23,7 @@ export interface InstallPlan {
 export interface FilePatch {
   path: string;
   change: FileChange["change"];
-  /** Unified diff from the installed copy to the factory copy; null for binary or very large files. */
+  /** Unified diff from the installed copy to the factory copy, or null for binary or very large files. */
   patch: string | null;
 }
 
@@ -35,23 +33,6 @@ export interface SkillDetail {
   files: TreeFile[];
   plan: InstallPlan | null;
   diffs: FilePatch[];
-}
-
-const suffix = () => randomBytes(4).toString("hex");
-
-async function lstatOrNull(p: string) {
-  try {
-    return await lstat(p);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw err;
-  }
-}
-
-async function assertProject(ctx: SkillsContext, scope: SkillScope): Promise<void> {
-  if (scope.kind === "global") return;
-  const known = (await listProjects(ctx.home)).some((p) => p.name === scope.project);
-  if (!known) throw new FactoryError("project-invalid", `Unknown project: ${scope.project}`);
 }
 
 /** The factory's copy of a skill, validated and hashed. */
@@ -240,45 +221,19 @@ export async function adoptSkill(
   }
   if (!info.isDirectory()) throw new FactoryError("skill-blocked", `${name} is not a folder`);
 
-  const storeRoot = storeDirFor(ctx, scope);
-  const storePath = path.join(storeRoot, name);
+  const storePath = path.join(storeDirFor(ctx, scope), name);
   if (await lstatOrNull(storePath)) throw new FactoryError("skill-exists", `The factory already has a skill named ${name}`);
 
   const meta = await readSkillMeta(sourcePath, name);
   if (meta === null) throw new FactoryError("skill-invalid", `${name} has no SKILL.md`);
   if (meta.problems.length > 0) throw new FactoryError("skill-invalid", `${name}: ${meta.problems.join("; ")}`);
 
-  const files = await listTree(sourcePath);
-  const hash = hashFiles(files);
-
-  // A secret copied into the factory would make every later export fail, so refuse it here.
-  const findings: string[] = [];
-  for (const f of files) {
-    for (const hit of await scanFile(path.join(sourcePath, ...f.path.split("/")))) {
-      findings.push(`${f.path}:${hit.line} (${hit.rule})`);
-    }
-  }
-  if (findings.length > 0) {
-    throw new FactoryError("skill-invalid", `${name} appears to contain secrets: ${findings.join(", ")}. Remove them first`);
-  }
-
-  await mkdir(storeRoot, { recursive: true });
-  const staging = path.join(storeRoot, `.${name}.adopt-${suffix()}`);
-  try {
-    await copyTree(sourcePath, staging, files);
-    if (hashFiles(await listTree(staging)) !== hash) {
-      throw new FactoryError("skill-unsafe", `${name} changed while it was being copied. Try again`);
-    }
-    await rename(staging, storePath);
-  } catch (err) {
-    await rm(staging, { recursive: true, force: true });
-    throw err;
-  }
+  const { hash } = await copyIntoStore(ctx, scope, name, sourcePath);
   await setLock(ctx.home, scope, name, hash);
   return { name, sha256: hash };
 }
 
-/** Delete the factory's copy of a skill. Refused while it is installed; uninstall it first. */
+/** Delete the factory's copy of a skill. Refused while it is installed, so uninstall it first. */
 export async function deleteSkill(ctx: SkillsContext, scope: SkillScope, name: string): Promise<void> {
   assertSkillName(name);
   await assertProject(ctx, scope);

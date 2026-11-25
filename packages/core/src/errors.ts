@@ -15,6 +15,7 @@ export type ErrorCode =
   | "skill-unsafe"
   | "skill-blocked"
   | "skill-conflict"
+  | "skill-unavailable"
   | "project-invalid"
   | "item-not-found"
   | "pipeline-invalid"

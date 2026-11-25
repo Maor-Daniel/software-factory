@@ -1,3 +1,4 @@
+export * from "./author";
 export * from "./inventory";
 export * from "./lock";
 export * from "./ops";

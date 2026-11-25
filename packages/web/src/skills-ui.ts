@@ -59,3 +59,59 @@ export function formatBytes(n: number): string {
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`;
   return `${(n / 1024 / 1024).toFixed(1)} MiB`;
 }
+
+/** The rule the factory applies to a skill's name. The form says so before anything is sent. */
+export const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+
+/** What is wrong with a name for a new skill, in words, or null when it is fine. An empty box says nothing, because nothing has been typed yet. */
+export function skillNameProblem(name: string): string | null {
+  if (name === "") return null;
+  if (name.length > 100) return "A name can be at most 100 characters";
+  if (/\s/.test(name)) return "A name cannot have spaces. Use dashes, like write-tests";
+  if (!/^[A-Za-z0-9]/.test(name)) return "A name has to start with a letter or a digit";
+  if (!SKILL_NAME.test(name)) return "Use only letters, digits, dots, dashes and underscores";
+  return null;
+}
+
+/** A name from a few words, the way a person would write it: lowercase, joined with dashes. */
+export function suggestSkillName(words: string): string {
+  return words
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^[^a-z0-9]+/, "")
+    .replace(/-{2,}/g, "-")
+    .replace(/-+$/, "")
+    .slice(0, 100);
+}
+
+/** What a new skill starts with, so the person has a shape to fill in instead of a blank page. */
+export const STARTER_BODY = `# Title
+
+Say what this skill is for, and when it applies.
+
+## Steps
+
+1. First do this.
+2. Then this.
+
+## Notes
+
+Anything the agent should keep in mind.
+`;
+
+/** One line about a skill found in a repository, for the list the person chooses from. */
+export function foundDetail(f: { files: number; bytes: number; path: string }): string {
+  return `${f.files} ${f.files === 1 ? "file" : "files"}, ${formatBytes(f.bytes)}, in ${f.path === "." ? "the top folder" : f.path}`;
+}
+
+/** Whether a skill that was found can be chosen: it has to be a valid skill, and not one the factory already has. */
+export function canImportFound(f: { problems: string[]; exists: boolean }): boolean {
+  return f.problems.length === 0 && !f.exists;
+}
+
+/** What an import did, as one sentence for the page behind the dialog. */
+export function importSummary(res: { imported: string[]; skipped: { name: string; reason: string }[] }): string {
+  const done = res.imported.length === 0 ? "" : `Imported ${res.imported.join(", ")}.`;
+  const skipped = res.skipped.length === 0 ? "" : `Skipped ${res.skipped.map((s) => `${s.name} (${s.reason})`).join(", ")}.`;
+  return [done, skipped].filter(Boolean).join(" ") || "Nothing was imported.";
+}

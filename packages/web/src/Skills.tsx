@@ -1,6 +1,8 @@
 import type { Inventory, SkillRow, SkillScope } from "@factory/core";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, send } from "./api";
+import { ImportSkillDialog } from "./ImportSkillDialog";
+import { NewSkillDialog } from "./NewSkillDialog";
 import { SkillDialog } from "./SkillDialog";
 import { SOURCE, STATE, errorMessage, primaryAction, sameScope, scopeId, scopeLabel, skillUrl } from "./skills-ui";
 
@@ -17,6 +19,8 @@ export function Skills() {
   const [open, setOpen] = useState<{ scope: SkillScope; name: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
+  const [making, setMaking] = useState(false);
+  const [importing, setImporting] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -33,7 +37,7 @@ export function Skills() {
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 5000);
+    const t = setTimeout(() => setToast(null), 8000);
     return () => clearTimeout(t);
   }, [toast]);
 
@@ -74,9 +78,17 @@ export function Skills() {
             The factory keeps one copy of each skill and installs it into the agent&apos;s skill folders.
           </p>
         </div>
-        <button type="button" className="btn btn-sm" onClick={() => void load()}>
-          Refresh
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" className="btn btn-sm btn-primary" disabled={!inv} onClick={() => setMaking(true)}>
+            New skill
+          </button>
+          <button type="button" className="btn btn-sm" disabled={!inv} onClick={() => setImporting(true)}>
+            Add skills
+          </button>
+          <button type="button" className="btn btn-sm btn-ghost" onClick={() => void load()}>
+            Refresh
+          </button>
+        </div>
       </header>
 
       {loadError ? (
@@ -214,10 +226,33 @@ export function Skills() {
         />
       ) : null}
 
+      {making ? (
+        <NewSkillDialog
+          scope={scope}
+          onClose={() => setMaking(false)}
+          onCreated={(name) => {
+            setToast({ kind: "success", text: `Made ${name}. Install it when it is ready.` });
+            void load();
+            setOpen({ scope, name });
+          }}
+        />
+      ) : null}
+
+      {importing ? (
+        <ImportSkillDialog
+          scope={scope}
+          onClose={() => setImporting(false)}
+          onImported={(summary) => {
+            setToast({ kind: "success", text: summary });
+            void load();
+          }}
+        />
+      ) : null}
+
       {toast ? (
         <div className="toast toast-end z-50">
           <div role="status" className={`alert ${toast.kind === "success" ? "alert-success" : "alert-error"}`}>
-            <span>{toast.text}</span>
+            <span className="min-w-0 break-words">{toast.text}</span>
           </div>
         </div>
       ) : null}

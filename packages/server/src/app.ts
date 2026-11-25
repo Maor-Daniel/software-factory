@@ -6,6 +6,7 @@ import {
   ActivityService,
   ClaudeLoginReader,
   DecisionSchema,
+  type CloneFn,
   type DetectOptions,
   type ErrorCode,
   FactoryError,
@@ -22,6 +23,7 @@ import {
   type PipelineEvent,
   PipelineService,
   STAGE_IDS,
+  SkillScopeSchema,
   type SkillScope,
   type SkillsContext,
   type SupervisorStatus,
@@ -30,13 +32,20 @@ import {
   adoptSkill,
   checkGateReadiness,
   claudeConfigDir,
+  createSkill,
   defaultGlobalSkillsDir,
   deleteAccountItem,
+  deleteSkillFile,
+  discoverGithubSkills,
   firstmateRoot,
   deleteSkill,
   getAccountItemDetail,
   getLocalPaths,
   getSkillDetail,
+  importGithubSkills,
+  importSkillFolder,
+  parseGithubSource,
+  readSkillFile,
   installAccountItem,
   installFirstmate,
   installSkill,
@@ -55,6 +64,7 @@ import {
   uninstallAccountItem,
   uninstallSkill,
   updateMissionsSettings,
+  writeSkillFile,
 } from "@factory/core";
 import { Hono } from "hono";
 import type { Context } from "hono";
@@ -93,6 +103,8 @@ export interface AppOptions {
   version?: string;
   /** Where to look for the outside tools whose versions are pinned. Tests point it at stand-ins. */
   tools?: DetectOptions;
+  /** Puts a GitHub repository's files in a folder, for importing skills. Defaults to a shallow git clone. Tests replace it, so none of them touches the network. */
+  cloneSkills?: CloneFn;
   /** Fetches firstmate into the factory. Defaults to cloning it from GitHub. Tests replace it, so none of them touches the network. */
   installFirstmate?: () => Promise<FirstmateInstallResult>;
 }
@@ -110,6 +122,7 @@ const STATUS: Partial<Record<ErrorCode, 404 | 409 | 502 | 503>> = {
   "account-conflict": 409,
   "account-blocked": 409,
   "skill-conflict": 409,
+  "skill-unavailable": 502,
   "skill-exists": 409,
   "pipeline-invalid": 409,
   "missions-not-confirmed": 409,
@@ -149,18 +162,25 @@ const AccountIdBody = z.object({ id: z.string().min(1).max(300) }).strict();
 const AccountOverwriteBody = z.object({ id: z.string().min(1).max(300), overwrite: z.boolean().optional() }).strict();
 const AccountForceBody = z.object({ id: z.string().min(1).max(300), force: z.boolean().optional() }).strict();
 const AccountSaveBody = z.object({ id: z.string().min(1).max(300), content: z.string() }).strict();
+const SkillFileBody = z.object({ path: z.string().min(1).max(300), content: z.string() }).strict();
+const NewSkillBody = z.object({ scope: SkillScopeSchema, name: z.string().max(100), description: z.string().max(2000), body: z.string().max(300_000) }).strict();
+const ImportFolderBody = z.object({ scope: SkillScopeSchema, path: z.string().min(1).max(4096) }).strict();
+const GithubDiscoverBody = z.object({ scope: SkillScopeSchema, source: z.string().min(1).max(300) }).strict();
+const GithubImportBody = z.object({ scope: SkillScopeSchema, source: z.string().min(1).max(300), names: z.array(z.string().max(100)).min(1).max(100) }).strict();
 const NewProjectBody = z.object({ path: z.string().min(1).max(4096), name: z.string().max(100).optional() }).strict();
 const SetupMissionsBody = z.object({ acknowledge: z.literal(true) }).strict();
 const ConfirmBody = z.object({ acknowledge: z.literal(true), permission_mode: z.enum(["auto", "skip-permissions"]).optional() }).strict();
 
-/** A checkout's folder as typed into a form: a full path, or one that starts with ~. Anything else would be read against wherever the server was started. */
-export function checkoutPath(text: string, home: string = homedir()): string {
+/** A folder as typed into a form: a full path, or one that starts with ~. Anything else would be read against wherever the server was started. */
+export function localPath(text: string, what: string, home: string = homedir()): string {
   const t = text.trim();
   if (t === "~") return home;
   if (t.startsWith("~/")) return path.join(home, t.slice(2));
-  if (!path.isAbsolute(t)) throw new FactoryError("project-invalid", "Give the full path of the checkout, starting with / or ~");
+  if (!path.isAbsolute(t)) throw new FactoryError("project-invalid", `Give the full path of the ${what}, starting with / or ~`);
   return t;
 }
+
+export const checkoutPath = (text: string, home?: string): string => localPath(text, "checkout", home);
 
 async function body<S extends z.ZodType>(c: Context, schema: S): Promise<z.output<S>> {
   const raw = await c.req.text();
@@ -271,7 +291,37 @@ export function createApp(opts: AppOptions): Hono {
     });
 
     app.post(`${base}/adopt`, async (c) => c.json(await adoptSkill(ctx, scopeOf(c), nameOf(c))));
+
+    // The files of a skill other than SKILL.md. Only the factory's own copy can be changed.
+    app.get(`${base}/file`, async (c) => c.json(await readSkillFile(ctx, scopeOf(c), nameOf(c), c.req.query("path") ?? "")));
+    app.put(`${base}/file`, async (c) => {
+      const { path: rel, content } = await body(c, SkillFileBody);
+      return c.json(await writeSkillFile(ctx, scopeOf(c), nameOf(c), rel, content));
+    });
+    app.delete(`${base}/file`, async (c) => {
+      await deleteSkillFile(ctx, scopeOf(c), nameOf(c), c.req.query("path") ?? "");
+      return c.json({ ok: true });
+    });
   }
+
+  // New skills: written from scratch, copied from a folder on this machine, or taken from a public GitHub repository.
+  // None of them installs anything. They put the skill in the factory, and installing it is its own step.
+  app.post("/api/skills", async (c) => {
+    const { scope, name, description, body: text } = await body(c, NewSkillBody);
+    return c.json(await createSkill(ctx, scope, { name, description, body: text }), 201);
+  });
+  app.post("/api/skills/import-folder", async (c) => {
+    const { scope, path: given } = await body(c, ImportFolderBody);
+    return c.json(await importSkillFolder(ctx, scope, localPath(given, "skill folder")), 201);
+  });
+  app.post("/api/skills/github/discover", async (c) => {
+    const { scope, source } = await body(c, GithubDiscoverBody);
+    return c.json({ source: parseGithubSource(source), found: await discoverGithubSkills(ctx, scope, parseGithubSource(source), opts.cloneSkills) });
+  });
+  app.post("/api/skills/github/import", async (c) => {
+    const { scope, source, names } = await body(c, GithubImportBody);
+    return c.json(await importGithubSkills(ctx, scope, parseGithubSource(source), names, opts.cloneSkills));
+  });
 
   // Server-Sent Events. EventSource cannot send an Authorization header, so the UI reads this with
   // fetch() and a streaming body instead.

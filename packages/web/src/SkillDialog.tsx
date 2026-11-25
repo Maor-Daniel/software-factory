@@ -1,7 +1,9 @@
 import type { SkillDetail, SkillScope } from "@factory/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, send } from "./api";
-import { SOURCE, STATE, errorMessage, formatBytes, scopeLabel, skillUrl } from "./skills-ui";
+import { MarkdownEditor } from "./MarkdownView";
+import { SkillFiles } from "./SkillFiles";
+import { SOURCE, STATE, errorMessage, scopeLabel, skillUrl } from "./skills-ui";
 
 type Tab = "md" | "files" | "changes";
 type Confirm = "overwrite" | "uninstall" | "uninstall-force" | "delete";
@@ -26,19 +28,24 @@ export function SkillDialog({ target, onClose, onChanged, notify }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [fileDirty, setFileDirty] = useState(false);
 
   const url = skillUrl(target.scope, target.name);
 
-  const reload = useCallback(async () => {
-    try {
-      const d = await api<SkillDetail>(url);
-      setDetail(d);
-      setDraft(d.skillMd ?? "");
-      setLoadError(null);
-    } catch (err) {
-      setLoadError(errorMessage(err));
-    }
-  }, [url]);
+  // `keepEdits` is for when something other than SKILL.md changed, so what has been typed into SKILL.md is not thrown away by looking again.
+  const reload = useCallback(
+    async (keepEdits = false) => {
+      try {
+        const d = await api<SkillDetail>(url);
+        setDetail(d);
+        if (!keepEdits) setDraft(d.skillMd ?? "");
+        setLoadError(null);
+      } catch (err) {
+        setLoadError(errorMessage(err));
+      }
+    },
+    [url],
+  );
 
   useEffect(() => {
     void reload();
@@ -60,7 +67,7 @@ export function SkillDialog({ target, onClose, onChanged, notify }: Props) {
   const canEdit = row?.actions.includes("edit") ?? false;
   const dirty = canEdit && detail !== null && draft !== (detail.skillMd ?? "");
   const changeCount = detail?.diffs.length ?? 0;
-  // The Changes tab disappears once the installed copy matches again; never leave an empty pane selected.
+  // The Changes tab disappears once the installed copy matches again, and an empty pane is never left selected.
   const activeTab: Tab = tab === "changes" && changeCount === 0 ? "md" : tab;
 
   async function run(label: string, work: () => Promise<unknown>, closeAfter = false) {
@@ -147,7 +154,7 @@ export function SkillDialog({ target, onClose, onChanged, notify }: Props) {
                 SKILL.md{dirty ? " *" : ""}
               </TabButton>
               <TabButton id="files" tab={activeTab} setTab={setTab}>
-                Files <span className="badge badge-sm badge-ghost ml-2">{detail.files.length}</span>
+                Files{fileDirty ? " *" : ""} <span className="badge badge-sm badge-ghost ml-2">{detail.files.length}</span>
               </TabButton>
               {changeCount > 0 ? (
                 <TabButton id="changes" tab={activeTab} setTab={setTab}>
@@ -160,43 +167,24 @@ export function SkillDialog({ target, onClose, onChanged, notify }: Props) {
               {activeTab === "md" ? (
                 detail.skillMd === null ? (
                   <p className="py-6 text-center text-sm opacity-60">No SKILL.md to show.</p>
-                ) : canEdit ? (
-                  <textarea
-                    className="textarea textarea-bordered h-80 w-full font-mono text-xs leading-relaxed"
-                    spellCheck={false}
-                    aria-label="SKILL.md"
-                    value={draft}
-                    onChange={(e) => setDraft(e.target.value)}
-                  />
                 ) : (
-                  <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-box bg-base-200 p-3 text-xs">{detail.skillMd}</pre>
+                  <MarkdownEditor value={canEdit ? draft : detail.skillMd} onChange={canEdit ? setDraft : undefined} label="SKILL.md" />
                 )
               ) : null}
 
               {activeTab === "files" ? (
-                detail.files.length === 0 ? (
-                  <p className="py-6 text-center text-sm opacity-60">No files to list.</p>
-                ) : (
-                  <table className="table table-sm">
-                    <thead>
-                      <tr>
-                        <th>File</th>
-                        <th className="text-right">Size</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {detail.files.map((f) => (
-                        <tr key={f.path}>
-                          <td className="font-mono text-xs">
-                            {f.path}
-                            {f.executable ? <span className="badge badge-xs badge-ghost ml-2">executable</span> : null}
-                          </td>
-                          <td className="text-right text-xs opacity-70">{formatBytes(f.size)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )
+                <SkillFiles
+                  url={url}
+                  files={detail.files}
+                  canEdit={canEdit}
+                  onDirty={setFileDirty}
+                  onOpenSkillMd={() => setTab("md")}
+                  notify={(kind, text) => (kind === "success" ? setNotice(text) : setError(text))}
+                  onChanged={async () => {
+                    onChanged();
+                    await reload(true);
+                  }}
+                />
               ) : null}
 
               {activeTab === "changes" ? (
@@ -288,15 +276,15 @@ export function SkillDialog({ target, onClose, onChanged, notify }: Props) {
                     <button
                       type="button"
                       className="btn btn-sm btn-primary"
-                      disabled={busy || dirty}
-                      title={dirty ? "Save your edits first" : undefined}
+                      disabled={busy || dirty || fileDirty}
+                      title={dirty || fileDirty ? "Save your edits first" : undefined}
                       onClick={() => void run(`Installed ${target.name}`, () => send("POST", `${url}/install`, {}))}
                     >
                       {row.state === "outdated" ? "Update installed copy" : row.state === "in-sync" ? "Track install" : "Install"}
                     </button>
                   ) : null}
                   {row.actions.includes("overwrite") ? (
-                    <button type="button" className="btn btn-sm btn-warning" disabled={busy || dirty} onClick={() => setConfirm("overwrite")}>
+                    <button type="button" className="btn btn-sm btn-warning" disabled={busy || dirty || fileDirty} onClick={() => setConfirm("overwrite")}>
                       Replace installed copy...
                     </button>
                   ) : null}

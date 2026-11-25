@@ -43,7 +43,31 @@ npm run factory -- skills install lavish          # copy a factory skill into a 
 ```
 
 Add `--project NAME` to work with a project's skills instead of the global ones.
-The Skills screen in the web UI does the same, plus editing `SKILL.md` and showing diffs.
+The Skills screen in the web UI does the same, plus showing diffs, and the things below.
+
+Reading and editing:
+
+- `SKILL.md` and any other Markdown file can be read as it will look (Preview) or as text.
+  The reader draws a tree of plain data, so nothing in a file can add markup or run a script.
+  HTML in a file is shown as the text it is, a link is only followed if it is http, https or mailto, and a picture is shown as its description, because the page never fetches an address a file names.
+- The Files tab lists every file of a skill.
+  Click one to read it.
+  In the factory's own copy a text file can be changed, a new file can be added (folders are made as needed), and a file can be deleted.
+  A skill that only sits in a skill folder is shown read only, and is adopted first to be changed.
+- Edits stay in the factory until you install them, and a skill with unsaved edits cannot be installed.
+- File names are plain (letters, digits, dots, dashes and underscores, no hidden names, at most six folders deep), a file is at most 256 KiB of text, and a skill at most 500 files and 5 MiB.
+  Text with a secret in it is refused, because a secret kept in the factory would stop every export.
+
+Adding skills:
+
+- New skill writes one from scratch: a name, when the agent should use it, and the instructions.
+  It is made in the factory, for the tab you are on (global, or a project), and it is not installed until you install it.
+- Add skills, from a folder, copies a skill folder on this machine into the factory.
+  Its name comes from its `SKILL.md`, and the folder itself is never changed.
+- Add skills, from GitHub, takes a public repository as `owner/name` or a github.com address, with a branch and folder if you give a `/tree/<branch>/<folder>` address.
+  It looks for folders with a `SKILL.md`, lists them with what they say they are, and imports the ones you choose after you tick that they are instructions written by someone else.
+  It uses a shallow `git clone` over https only, with no password prompt and no repository hook, into a temporary folder that is removed afterwards.
+  Only github.com is accepted, nothing is installed or run, and a skill that already exists, has no valid `SKILL.md`, has a link inside it or has a secret in it is skipped with the reason.
 
 How the factory treats what it finds in a skill folder:
 
