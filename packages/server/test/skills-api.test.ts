@@ -136,6 +136,16 @@ describe("skills API", () => {
     expect((await call("DELETE", "/api/skills/global/ok")).json).toEqual({ ok: true });
   });
 
+  it("serves the detail of a stray file in the skills folder instead of a 500", async () => {
+    await writeFile(path.join(globalDir, "README.md"), "just a note, not a skill\n");
+
+    const res = await call("GET", "/api/skills/global/README.md");
+    expect(res.status).toBe(200);
+    expect(res.json.row.name).toBe("README.md");
+    expect(res.json.files).toEqual([]);
+    expect(res.json.skillMd).toBeNull();
+  });
+
   it("serves project skills under /api/projects/:project/skills", async () => {
     const checkout = path.join(base, "code", "acme-web");
     await mkdir(checkout, { recursive: true });

@@ -446,6 +446,18 @@ describe("saveSkillMd and detail", () => {
     expect((await getSkillDetail(ctx, GLOBAL, "linked")).skillMd).toContain("name: linked");
     await expect(getSkillDetail(ctx, GLOBAL, "absent")).rejects.toMatchObject({ code: "skill-not-found" });
   });
+
+  it("shows an empty detail, not an error, for a stray regular file in the skills folder", async () => {
+    const { ctx, globalDir } = await setup();
+    // People keep notes next to their skills, for example ~/.claude/skills/README.md.
+    await writeFile(path.join(globalDir, "README.md"), "just a note, not a skill\n");
+
+    const detail = await getSkillDetail(ctx, GLOBAL, "README.md");
+    expect(detail.row.name).toBe("README.md");
+    expect(detail.files).toEqual([]);
+    expect(detail.skillMd).toBeNull();
+    expect(detail).toMatchObject({ plan: null, diffs: [] });
+  });
 });
 
 describe("export and import", () => {
