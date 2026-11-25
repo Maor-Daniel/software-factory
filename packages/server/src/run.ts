@@ -1,0 +1,61 @@
+import type { FactoryHome } from "@factory/core";
+import { serve } from "@hono/node-server";
+import { loadOrCreateToken } from "./auth";
+import { createApp } from "./app";
+import { EventHub } from "./events";
+
+export interface RunningServer {
+  /** Where the UI is, with the API token in the fragment (fragments are never sent to a server). */
+  url: string;
+  port: number;
+  token: string;
+  hub: EventHub;
+  close(): Promise<void>;
+}
+
+export interface StartOptions {
+  home: FactoryHome;
+  /** 0 picks a free port. */
+  port: number;
+  webRoot?: string;
+  /** Override the global skill folder (default: ~/.claude/skills). */
+  globalSkillsDir?: string;
+}
+
+/** Start the factory server. It binds to 127.0.0.1 only; there is deliberately no option to change that. */
+export async function startServer(opts: StartOptions): Promise<RunningServer> {
+  const token = await loadOrCreateToken(opts.home);
+  const allowedHosts: string[] = [];
+  const hub = new EventHub();
+  const app = createApp({
+    home: opts.home,
+    token,
+    allowedHosts,
+    hub,
+    webRoot: opts.webRoot,
+    globalSkillsDir: opts.globalSkillsDir,
+  });
+
+  const server = await new Promise<ReturnType<typeof serve>>((resolve, reject) => {
+    const s = serve({ fetch: app.fetch, port: opts.port, hostname: "127.0.0.1" }, (info) => {
+      for (const name of ["127.0.0.1", "localhost", "[::1]"]) allowedHosts.push(`${name}:${info.port}`);
+      resolve(s);
+    });
+    s.once("error", reject);
+  });
+
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : opts.port;
+  return {
+    url: `http://127.0.0.1:${port}/#token=${token}`,
+    port,
+    token,
+    hub,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        // Open SSE streams would keep close() waiting forever.
+        (server as { closeAllConnections?: () => void }).closeAllConnections?.();
+      }),
+  };
+}

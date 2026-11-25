@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+*.log
+.DS_Store
+
+# Secrets and machine-local state must never be committed
+.env
+.env.*
+.secret/
+.local/
+
+# A local FACTORY_HOME used while developing
+.factory-home/

@@ -1,0 +1,9 @@
+@import "tailwindcss";
+@plugin "daisyui" {
+  themes: light --default, dark --prefersdark;
+}
+
+/* Badges are short labels; they must never wrap onto two lines inside a table cell. */
+.badge {
+  white-space: nowrap;
+}

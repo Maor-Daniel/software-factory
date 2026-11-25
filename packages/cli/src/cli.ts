@@ -1,0 +1,285 @@
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import {
+  ExportBlockedError,
+  FactoryError,
+  FactoryHome,
+  type Inventory,
+  type SkillScope,
+  type SkillsContext,
+  adoptSkill,
+  defaultGlobalSkillsDir,
+  exportHome,
+  getLocalPaths,
+  importBundle,
+  installSkill,
+  inventory,
+  listProjects,
+  readSettings,
+  registerProject,
+  reindex,
+  runDoctor,
+  uninstallSkill,
+} from "@factory/core";
+import { startServer } from "@factory/server";
+
+export interface IO {
+  out(line: string): void;
+  err(line: string): void;
+}
+
+const USAGE = `factory <command> [options]
+
+Commands:
+  init                     Create a new factory home
+  serve [--port N]         Start the local web UI (binds to 127.0.0.1 only)
+  export [--out FILE]      Write a portable bundle (.tar.gz) of the home
+         [--allow-secrets] Export even if the secret scan finds something
+  import <bundle>          Restore a bundle into an empty --home
+  doctor [--json]          Check this machine for the tools the factory uses
+  reindex                  Rebuild the SQLite index from the files
+  project add <path>       Register a git checkout as a project (--name NAME to override)
+  project list             List registered projects
+  skills list              Show every skill in the global and project skill folders
+  skills adopt <name>      Copy an existing skill into the factory
+  skills install <name>    Copy a factory skill into its skill folder (--overwrite to replace edits)
+  skills uninstall <name>  Remove an installed skill (--force to discard edits)
+
+Options:
+  --home DIR               Factory home (default: $FACTORY_HOME or ~/.software-factory)
+  --project NAME           Use a project's skills instead of the global ones
+  -h, --help               Show this help
+`;
+
+function formatInventory(inv: Inventory, only: SkillScope): string[] {
+  const lines: string[] = [];
+  const key = JSON.stringify(only);
+  for (const info of inv.scopes.filter((s) => JSON.stringify(s.scope) === key)) {
+    const title = info.scope.kind === "global" ? "global" : info.scope.project;
+    lines.push(`${title}  (${info.targetDir ?? "no checkout on this machine"})`);
+    const rows = inv.rows.filter((r) => JSON.stringify(r.scope) === key);
+    if (rows.length === 0) lines.push("  (no skills)");
+    for (const r of rows) {
+      const state = r.state ?? "-";
+      const text = r.description ?? r.problems[0] ?? r.note ?? "";
+      const short = text.length > 60 ? `${text.slice(0, 57)}...` : text;
+      lines.push(`  ${r.name.padEnd(24)} ${r.source.padEnd(13)} ${state.padEnd(13)} ${short}`);
+    }
+  }
+  return lines;
+}
+
+export function resolveHome(flag: string | undefined, env: NodeJS.ProcessEnv): string {
+  return path.resolve(flag ?? env.FACTORY_HOME ?? path.join(homedir(), ".software-factory"));
+}
+
+/** Built web UI, when it exists. `packages/web/dist` relative to this package. */
+function defaultWebRoot(): string | undefined {
+  const dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../web/dist");
+  return existsSync(path.join(dist, "index.html")) ? dist : undefined;
+}
+
+/** Run a command and return the process exit code. `serve` resolves only after SIGINT/SIGTERM. */
+export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = process.env): Promise<number> {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: argv,
+      allowPositionals: true,
+      options: {
+        home: { type: "string" },
+        out: { type: "string" },
+        port: { type: "string" },
+        json: { type: "boolean" },
+        project: { type: "string" },
+        name: { type: "string" },
+        overwrite: { type: "boolean" },
+        force: { type: "boolean" },
+        "allow-secrets": { type: "boolean" },
+        help: { type: "boolean", short: "h" },
+      },
+    });
+  } catch (err) {
+    io.err(`error: ${(err as Error).message}`);
+    io.err(USAGE);
+    return 2;
+  }
+
+  const [command, ...rest] = parsed.positionals;
+  const { values } = parsed;
+  if (values.help || command === undefined || command === "help") {
+    io.out(USAGE);
+    return command === undefined && !values.help ? 2 : 0;
+  }
+  const homeDir = resolveHome(values.home, env);
+
+  try {
+    switch (command) {
+      case "init": {
+        const home = await FactoryHome.init(homeDir);
+        io.out(`Created factory ${home.manifest.id} at ${home.root}`);
+        return 0;
+      }
+
+      case "serve": {
+        const home = await FactoryHome.open(homeDir);
+        const settings = await readSettings(home);
+        const port = values.port === undefined ? settings.port : Number(values.port);
+        if (!Number.isInteger(port) || port < 0 || port > 65535) {
+          io.err(`error: invalid port: ${values.port}`);
+          return 2;
+        }
+        const server = await startServer({
+          home,
+          port,
+          webRoot: defaultWebRoot(),
+          globalSkillsDir: defaultGlobalSkillsDir(env),
+        });
+        io.out(`Factory running. Open: ${server.url}`);
+        io.out("The part after # is your API token; keep it private. Press Ctrl+C to stop.");
+        await new Promise<void>((resolve) => {
+          process.once("SIGINT", resolve);
+          process.once("SIGTERM", resolve);
+        });
+        await server.close();
+        return 0;
+      }
+
+      case "export": {
+        const home = await FactoryHome.open(homeDir);
+        const stamp = new Date().toISOString().slice(0, 10).replaceAll("-", "");
+        const result = await exportHome(home, {
+          out: values.out ?? path.resolve(`factory-export-${stamp}.tar.gz`),
+          allowSecrets: values["allow-secrets"] === true,
+        });
+        io.out(`Exported ${result.files} files (${result.bytes} bytes) to ${result.out}`);
+        return 0;
+      }
+
+      case "import": {
+        const bundle = rest[0];
+        if (!bundle) {
+          io.err("error: import needs a bundle path");
+          return 2;
+        }
+        const result = await importBundle(bundle, { target: homeDir });
+        io.out(`Imported ${result.files} files into ${result.home.root}`);
+        if (result.unmapped.length > 0) {
+          io.out(`These projects need a local checkout on this machine: ${result.unmapped.join(", ")}`);
+        }
+        io.out("Run `factory doctor` to check this machine.");
+        return 0;
+      }
+
+      case "doctor": {
+        let home: FactoryHome | undefined;
+        try {
+          home = await FactoryHome.open(homeDir);
+        } catch (err) {
+          if (!(err instanceof FactoryError && err.code === "home-missing")) throw err;
+        }
+        const results = await runDoctor(home);
+        if (values.json) {
+          io.out(JSON.stringify(results, null, 2));
+        } else {
+          const mark = { pass: "ok  ", warn: "warn", fail: "FAIL" } as const;
+          for (const r of results) io.out(`${mark[r.status]}  ${r.id.padEnd(13)} ${r.detail}`);
+        }
+        return results.some((r) => r.status === "fail") ? 1 : 0;
+      }
+
+      case "reindex": {
+        const home = await FactoryHome.open(homeDir);
+        const r = await reindex(home);
+        io.out(`Indexed ${r.projects} projects, ${r.references} references, ${r.events} events`);
+        return 0;
+      }
+
+      case "project": {
+        const [sub, target] = rest;
+        const home = await FactoryHome.open(homeDir);
+        if (sub === "add") {
+          if (!target) {
+            io.err("error: project add needs the path of a git checkout");
+            return 2;
+          }
+          const project = await registerProject(home, target, { name: values.name });
+          io.out(`Registered ${project.name} (${project.remote}, default branch ${project.default_branch})`);
+          return 0;
+        }
+        if (sub === "list") {
+          const [projects, paths] = await Promise.all([listProjects(home), getLocalPaths(home)]);
+          if (projects.length === 0) io.out("No projects yet. Add one with `factory project add <path>`");
+          for (const p of projects) io.out(`${p.name.padEnd(24)} ${p.remote}  ${paths[p.name] ?? "(no checkout on this machine)"}`);
+          return 0;
+        }
+        io.err("error: use `project add <path>` or `project list`");
+        return 2;
+      }
+
+      case "skills": {
+        const [sub, skill] = rest;
+        const home = await FactoryHome.open(homeDir);
+        const ctx: SkillsContext = { home, globalDir: defaultGlobalSkillsDir(env) };
+        const scope: SkillScope = values.project ? { kind: "project", project: values.project } : { kind: "global" };
+
+        if (sub === "list") {
+          const inv = await inventory(ctx);
+          for (const line of formatInventory(inv, scope)) io.out(line);
+          return 0;
+        }
+        if (sub === "adopt" || sub === "install" || sub === "uninstall") {
+          if (!skill) {
+            io.err(`error: skills ${sub} needs a skill name`);
+            return 2;
+          }
+          try {
+            if (sub === "adopt") {
+              await adoptSkill(ctx, scope, skill);
+              io.out(`Adopted ${skill} into the factory`);
+            } else if (sub === "install") {
+              const result = await installSkill(ctx, scope, skill, { overwrite: values.overwrite === true });
+              io.out(
+                result.written
+                  ? `Installed ${skill} into ${result.plan.targetPath}`
+                  : `${skill} is already up to date in ${result.plan.targetPath}`,
+              );
+            } else {
+              const result = await uninstallSkill(ctx, scope, skill, { force: values.force === true });
+              io.out(result.removed ? `Removed ${skill} from its skill folder` : `${skill} was not installed`);
+            }
+            return 0;
+          } catch (err) {
+            if (err instanceof FactoryError && err.code === "skill-conflict") {
+              io.err(`error: ${err.message}`);
+              io.err(sub === "install" ? "Re-run with --overwrite to replace it." : "Re-run with --force to discard the changes.");
+              return 1;
+            }
+            throw err;
+          }
+        }
+        io.err("error: use `skills list`, `skills adopt <name>`, `skills install <name>` or `skills uninstall <name>`");
+        return 2;
+      }
+
+      default:
+        io.err(`error: unknown command: ${command}`);
+        io.err(USAGE);
+        return 2;
+    }
+  } catch (err) {
+    if (err instanceof ExportBlockedError) {
+      io.err(`error: ${err.message}`);
+      io.err("Remove the secret, or re-run with --allow-secrets if you are sure.");
+      return 1;
+    }
+    if (err instanceof FactoryError) {
+      io.err(`error: ${err.message}`);
+      return 1;
+    }
+    throw err;
+  }
+}

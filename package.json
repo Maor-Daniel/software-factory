@@ -1,0 +1,25 @@
+{
+  "name": "software-factory",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Local web app for managing agent skills, running coding missions (firstmate) and gating changes (no-mistakes).",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "factory": "tsx packages/cli/src/main.ts",
+    "test": "vitest run",
+    "build": "npm run build -w @factory/web",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p packages/web"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.10",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.1"
+  }
+}
