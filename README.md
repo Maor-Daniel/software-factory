@@ -3,8 +3,8 @@
 A local web app that manages agent skills, runs coding missions through [firstmate](https://github.com/kunchenguid/firstmate), and gates changes through [no-mistakes](https://github.com/kunchenguid/no-mistakes).
 It also shows per-repo activity, keeps a library of design references, and keeps everything in one folder you can export to another machine.
 
-**Status:** milestones M1 (skeleton, export/import, doctor, web shell), M2 (skills manager), M3 (projects, pipeline, missions), M4 (the no-mistakes gate view) and M5 (the Claude account).
-Activity and references are later milestones.
+**Status:** milestones M1 (skeleton, export/import, doctor, web shell), M2 (skills manager), M3 (projects, pipeline, missions), M4 (the no-mistakes gate view), M5 (the Claude account) and M6 (activity).
+The references library is a later milestone.
 The adapters follow `docs/adapter-contracts.md`, which comes from the M0 spike and its real captured output in `fixtures/`.
 
 ## Quick start
@@ -177,6 +177,37 @@ What it only shows:
 - Settings (`settings.json` and `settings.local.json`) are shown as a shape: the keys, their kinds, the names of environment variables and hook events.
   No value is ever shown, and the factory never writes or exports them.
   It warns about `apiKeyHelper` and about API variables set in `env`, because they can move runs off the subscription.
+
+## Activity
+
+The Activity page shows what GitHub Actions ran and what the factory did, in one timeline per repository.
+Filter chips show everything, only GitHub Actions, or only the factory.
+
+```bash
+npm run factory -- activity                                   # every project
+npm run factory -- activity --project acme-web --source ci --limit 20
+npm run factory -- activity refresh                           # ask GitHub now
+```
+
+Where it comes from:
+
+- Runs are read with `gh run list --repo OWNER/NAME`, so the factory uses your existing GitHub sign-in and never sees a token.
+  A project is matched to its repository by its remote URL, and only repositories on github.com are read.
+- The factory's side is each item's own stage log: when it was created, when a stage started, finished or needed you, approvals and rejections, and the notes the factory wrote, such as a gate decision it sent.
+  It only holds text the factory wrote itself.
+- Links to a run or a pull request are built by the factory from the id, and only for the project's own repository.
+  What GitHub wrote, such as a workflow name or a commit title, is shown as text.
+
+How often GitHub is asked:
+
+- The page opens at once from a cache in `.cache/activity.sqlite`, which is never exported and can be deleted.
+- Looking at the page, or running `factory activity`, starts a refresh in the background when the cache is more than two minutes old.
+  The page updates when the refresh finishes.
+- Nothing runs on a timer, so GitHub is not asked while nobody is looking.
+- A repository is asked at most once every 30 seconds, and only the Refresh button overrides that.
+- When GitHub says its rate limit is reached, the factory asks `gh api rate_limit` when it ends and waits until then, even if you press Refresh.
+  The timeline keeps showing what was read before.
+- Each repository shows whether it is up to date, rate limited, not readable because `gh` is signed out or missing, not found, or not on GitHub.
 
 ## Moving to another machine
 

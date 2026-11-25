@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Activity } from "./Activity";
 import { captureToken } from "./api";
 import { Claude } from "./Claude";
 import { Dashboard } from "./Dashboard";
@@ -6,7 +7,7 @@ import { Pipeline } from "./Pipeline";
 import { Projects } from "./Projects";
 import { Skills } from "./Skills";
 
-type PageId = "dashboard" | "projects" | "pipeline" | "skills" | "claude";
+type PageId = "dashboard" | "projects" | "pipeline" | "skills" | "claude" | "activity";
 
 interface NavItem {
   label: string;
@@ -21,12 +22,12 @@ const NAV: NavItem[] = [
   { label: "Pipeline", page: "pipeline" },
   { label: "Skills", page: "skills" },
   { label: "Claude account", page: "claude" },
-  { label: "Activity", milestone: "M6" },
+  { label: "Activity", page: "activity" },
   { label: "References", milestone: "M7" },
   { label: "Export & settings", milestone: "M8" },
 ];
 
-const HASH: Record<PageId, string> = { dashboard: "#/", projects: "#/projects", pipeline: "#/pipeline", skills: "#/skills", claude: "#/claude" };
+const HASH: Record<PageId, string> = { dashboard: "#/", projects: "#/projects", pipeline: "#/pipeline", skills: "#/skills", claude: "#/claude", activity: "#/activity" };
 
 function pageFromHash(): PageId {
   return (Object.keys(HASH) as PageId[]).find((p) => HASH[p] === window.location.hash) ?? "dashboard";
@@ -57,7 +58,7 @@ export function App() {
           <span className="font-semibold">Software Factory</span>
         </div>
         <main className="mx-auto w-full max-w-6xl p-4 lg:p-8">
-          {!ready ? null : !token ? <MissingToken /> : page === "skills" ? <Skills /> : page === "claude" ? <Claude /> : page === "projects" ? <Projects /> : page === "pipeline" ? <Pipeline /> : <Dashboard />}
+          {!ready ? null : !token ? <MissingToken /> : page === "skills" ? <Skills /> : page === "claude" ? <Claude /> : page === "activity" ? <Activity /> : page === "projects" ? <Projects /> : page === "pipeline" ? <Pipeline /> : <Dashboard />}
         </main>
       </div>
       <div className="drawer-side">
