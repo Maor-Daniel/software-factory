@@ -25,6 +25,8 @@ export const SnapshotTaskSchema = z
       .object({
         status_log: z.object({ last_event: LastEvent.nullable().optional() }).passthrough().nullable().optional(),
         report: z.object({ path: z.string().nullable().optional(), present: z.boolean().optional() }).passthrough().nullable().optional(),
+        /** The worker's checkout. The newest no-mistakes run of its branch can be found by asking from inside it. */
+        worktree: z.object({ path: z.string().nullable().optional(), present: z.boolean().optional() }).passthrough().nullable().optional(),
       })
       .passthrough()
       .nullable()

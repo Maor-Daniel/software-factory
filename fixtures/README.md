@@ -42,6 +42,7 @@ invoked by hand (not by a live worker). `derived` = trimmed or reformatted from 
 | `toon-decode.result.txt` | real | output of decoding every `nm-axi-*.toon` with `@toon-format/toon` 4.4.0 (14/14 ok; rounds TOON deep-equals JSON) |
 | `nm-axi-run.outcome-passed-clean.toon` | real | clean run, no findings, straight to `outcome: passed-with-skips` |
 | `nm-axi-status.outcome-passed-with-skips.toon` | real | `axi status --run <id>` after completion |
+| `nm-axi-status.other-branch-run.toon` | derived | the toy run above as `axi status --run <id>` prints it from inside a git repo on another branch: `current_branch:` and the run nested under `other_branch_run:`. The shape was confirmed on a live run on 2026-11-25. The capture itself is not kept, because it came from a real project |
 | `nm-axi-rounds.review.final.json`, `nm-axi-rounds.test.final.json` | real | rounds after the fix: `selection_source` `user` / `user_declined`, `fix_summary` |
 | `nm-axi-logs.test.toon` | real | `axi logs --step test` |
 | `nm-runs.txt`, `nm-runs.concurrent.txt`, `nm-status.txt` | real | human-text `runs` / `status` (no machine format) |

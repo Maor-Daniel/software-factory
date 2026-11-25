@@ -13,6 +13,8 @@ const CHECK_LABEL = {
   "origin-absolute": "Origin remote",
   "default-branch-on-origin": "Default branch on origin",
   "trusted-config": "Trusted config",
+  "committer-identity": "Git identity",
+  "push-credentials": "Push credentials",
   "gate-installed": "no-mistakes set up",
 } as const;
 

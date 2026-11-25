@@ -7,6 +7,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@toon-format/toon": "4.4.0",
     "diff": "^9.0.0",
     "tar": "^7.5.23",
     "yaml": "^2.9.1",

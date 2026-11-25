@@ -26,6 +26,17 @@ export interface DispatchResult {
   worktree: string | null;
 }
 
+/**
+ * What a runner needs before it starts a build for a project that goes through a review gate: the gate's daemon running and the
+ * runner's own clone registered with it. Kept apart from the runner so the runner does not need to know how the gate works.
+ */
+export interface GatePrep {
+  /** Throws when a build for this project could not get through the gate. Does nothing for projects that do not use it. */
+  ensure(project: Project, projectDir: string): Promise<void>;
+  /** Extra things for the preflight list. None of them block a mission. */
+  preflight(): Promise<PreflightCheck[]>;
+}
+
 /** What the pipeline needs from a mission runner. firstmate (headless) is the implementation. */
 export interface MissionRunner {
   preflight(): Promise<PreflightCheck[]>;

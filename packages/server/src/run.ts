@@ -3,8 +3,10 @@ import {
   type FactoryHome,
   FirstmateRunner,
   FleetLedgerTail,
+  GateService,
   MissionSupervisor,
   PipelineService,
+  createGate,
   defaultGlobalSkillsDir,
   firstmateHome,
 } from "@factory/core";
@@ -39,13 +41,17 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
   const allowedHosts: string[] = [];
   const hub = new EventHub();
   const globalSkillsDir = opts.globalSkillsDir ?? defaultGlobalSkillsDir();
-  const runner = new FirstmateRunner({ home: opts.home });
+  // The gate: one no-mistakes home and daemon of the factory's own, started before the first gated build (see nomistakes/daemon.ts).
+  const { client: noMistakes, setup: gateSetup } = createGate(opts.home, { skillsDir: globalSkillsDir });
+  const runner = new FirstmateRunner({ home: opts.home, gate: gateSetup });
   const pipeline = new PipelineService({
     home: opts.home,
     runner,
     globalSkillsDir,
     publish: (e) => hub.publish({ type: e.type, data: e.data }),
   });
+
+  const gate = new GateService({ home: opts.home, client: noMistakes, pipeline, runner });
 
   // Whether firstmate has any task in flight, so the watcher is only armed when there is something to watch.
   let active = false;
@@ -60,6 +66,8 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
     },
     onReconcile: async () => {
       active = (await pipeline.reconcile()).tasks > 0;
+      // While a worker's checkout exists, note which no-mistakes run it is in, so the gate stays readable after teardown.
+      await gate.discoverAll();
     },
     watcher: { script: runner.scripts.script("fm-watch-arm.sh"), env: runner.scripts.env },
     shouldWatch: () => active,
@@ -75,6 +83,7 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
     globalSkillsDir,
     runner,
     pipeline,
+    gate,
     supervisorStatus: () => supervisor.status(),
   });
 

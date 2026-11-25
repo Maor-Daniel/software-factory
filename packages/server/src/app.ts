@@ -1,10 +1,15 @@
+import { stat } from "node:fs/promises";
+import path from "node:path";
 import {
   type ErrorCode,
   FactoryError,
   type FactoryHome,
+  DecisionSchema,
   FirstmateRunner,
   GLOBAL_SCOPE,
+  GateService,
   type MissionRunner,
+  NoMistakesClient,
   type PipelineEvent,
   PipelineService,
   STAGE_IDS,
@@ -23,6 +28,7 @@ import {
   listReferences,
   listUnmappedProjects,
   planInstall,
+  projectCloneDir,
   readSettings,
   runDoctor,
   saveSkillMd,
@@ -50,6 +56,8 @@ export interface AppOptions {
   /** Runs missions. Defaults to firstmate driven headless from FACTORY_HOME. */
   runner?: MissionRunner;
   pipeline?: PipelineService;
+  /** Reads the review gate and sends decisions to the worker. Defaults to one that uses the no-mistakes on the PATH. */
+  gate?: GateService;
   /** Reports the state of the background loop that follows firstmate. */
   supervisorStatus?: () => SupervisorStatus | null;
   version?: string;
@@ -65,7 +73,9 @@ const STATUS: Partial<Record<ErrorCode, 404 | 409 | 502 | 503>> = {
   "missions-not-confirmed": 409,
   "mission-deferred": 409,
   "missions-unavailable": 503,
+  "gate-unavailable": 503,
   "mission-failed": 502,
+  "gate-failed": 502,
 };
 
 const SaveBody = z.object({ content: z.string() }).strict();
@@ -107,6 +117,7 @@ export function createApp(opts: AppOptions): Hono {
       globalSkillsDir: ctx.globalDir,
       publish: (e: PipelineEvent) => hub.publish({ type: e.type, data: e.data }),
     });
+  const gate = opts.gate ?? new GateService({ home, client: new NoMistakesClient({ home }), pipeline, runner });
   const app = new Hono();
 
   app.use("*", hostOriginGuard(() => opts.allowedHosts));
@@ -131,14 +142,19 @@ export function createApp(opts: AppOptions): Hono {
     }),
   );
 
-  // Read-only checks of whether a checkout can go through the no-mistakes gate. This talks to the remote, so it is on demand.
+  // Read-only checks of whether a project can go through the no-mistakes gate. They look at the factory's own clone when it exists,
+  // because that is where the gate is set up, and at the user's checkout before that. This talks to the remote, so it is on demand.
   app.get("/api/projects/:name/gate", async (c) => {
     const name = c.req.param("name");
     const project = (await listProjects(home)).find((p) => p.name === name);
     if (!project) throw new FactoryError("project-invalid", `Unknown project: ${name}`);
+    const clone = projectCloneDir(home, name);
+    if (await stat(path.join(clone, ".git")).then(() => true, () => false)) {
+      return c.json(await checkGateReadiness(project, clone, { checkout: "factory-clone" }));
+    }
     const checkout = (await getLocalPaths(home))[name];
     if (!checkout) throw new FactoryError("project-invalid", `${name} has no checkout on this machine`);
-    return c.json(await checkGateReadiness(project, checkout));
+    return c.json(await checkGateReadiness(project, checkout, { checkout: "user-checkout" }));
   });
 
   app.get("/api/references", async (c) => c.json({ references: await listReferences(home) }));
@@ -239,6 +255,13 @@ export function createApp(opts: AppOptions): Hono {
     await pipeline.control(c.req.param("id"), action);
     return c.json({ ok: true });
   });
+
+  // The no-mistakes gate of an item: its run, findings and rounds, read from the tool. Never an error just because the tool is down:
+  // the answer says it is not available, and why.
+  app.get("/api/items/:id/gate", async (c) => c.json(await gate.view(c.req.param("id"))));
+
+  // A person's decision at the gate. It goes to the worker holding the decision, as an exact command, after being checked against the run.
+  app.post("/api/items/:id/gate/decision", async (c) => c.json(await gate.decide(c.req.param("id"), await body(c, DecisionSchema))));
 
   // ---- missions -------------------------------------------------------------
   app.get("/api/missions", async (c) => {

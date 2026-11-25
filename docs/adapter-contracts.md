@@ -384,6 +384,30 @@ What it took, as a recipe the factory's "run the gate" button has to reproduce:
   later run as `warning` and then as `error`, under a different finding id each time (ids restart per round: `review-1`, `review-2`).
   Key a finding by `(run, step, round, id)` and never by severity or description, and expect a fix round to surface new findings.
 
+### 2.8e What the M4 adapter found against the live tool (2026-11-25)
+
+These came from running the factory's own client read-only against the M0 spike's real daemon.
+The M0 fixtures were all captured from `/tmp`, so none of them showed the first point.
+
+- **`axi status` answers in terms of the checked out branch of the folder it is run from.**
+  Asked from inside a git repo, `axi status --run <id>` prints `current_branch: <branch>` and nests the run under `other_branch_run:` when the run belongs to another branch.
+  The nested object has the same fields as `run:`, and `outcome`, `error`, `gate` and `help` stay at the top level.
+  The factory therefore runs every id-based call from a neutral folder, and reads `other_branch_run` for the run it asked for by id.
+  Fixture: `nm-axi-status.other-branch-run.toon` (derived, see `fixtures/README.md`).
+- **Asked by checkout, `other_branch_run` means "this branch has no run".**
+  The factory finds a worker's run by running `axi status` inside the worker's worktree, and treats a nested run as no run, so another branch's run is never taken for the item's own.
+- **Failed and cancelled runs still print their run.**
+  A cancelled run prints `outcome: cancelled` and `error: "cancelled: aborted by user"`, and its steps keep their last status (the review step shows `failed`).
+  A failed run before any step can print `steps[0]:`.
+- **A finished run's log can still hold an old "unverified" count.**
+  After coverage was completed, the tail of the review log still ended with the earlier `N reviewable file(s) unverified` line.
+  The count is only used while a gate is parked.
+- **The daemon socket is `<NM_HOME>/socket`.**
+  macOS refuses socket paths of 104 bytes or more, so the factory checks the length of its own `NM_HOME` (inside `FACTORY_HOME/.local`) before it starts the daemon.
+- **`axi respond --run <id> --step <step> --action ...` is documented to answer only that run.**
+  The factory still does not call it.
+  It sends a person's decision to the worker that owns the run, as an exact command, with the decision key (section 6).
+
 ### 2.9 Concurrency (no-mistakes side, E6)
 
 Two runs on two branches (`feature/multiply` in the main checkout, `feature/negate` in a linked git worktree)

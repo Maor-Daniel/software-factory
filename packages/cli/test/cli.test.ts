@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -251,6 +251,71 @@ describe("factory CLI", () => {
       expect(res.out).toMatch(new RegExp(`${item.id}\\s+acme-web\\s+plan: pending\\s+Add OAuth login`));
       expect((await cli(["items", "list", "--project", "other", "--home", home])).out).toContain("No items yet");
       expect((await cli(["items", "show", "--home", home])).code).toBe(2);
+    });
+  });
+
+  describe("gate daemon", () => {
+    // A stand-in no-mistakes that only knows the daemon commands: it is "up" while $NM_HOME/up exists.
+    const SCRIPT = `#!/bin/bash
+F="$NM_HOME/up"
+mkdir -p "$NM_HOME"
+case "$1 $2" in
+  "daemon status") if [ -e "$F" ]; then echo "daemon running (pid 1)"; exit 0; else echo "daemon not running"; exit 1; fi ;;
+  "daemon run") touch "$F"; n=0; while [ -e "$F" ] && [ $n -lt 150 ]; do sleep 0.2; n=$((n+1)); done; exit 0 ;;
+  "daemon stop") if [ -e "$NM_HOME/busy" ] && [ "$3" != "--force" ]; then echo "runs are active" >&2; exit 1; fi; rm -f "$F"; echo "daemon stopped"; exit 0 ;;
+esac
+exit 2
+`;
+
+    async function setup() {
+      const home = path.join(base, "home");
+      await cli(["init", "--home", home]);
+      const bin = path.join(base, "bin");
+      await mkdir(bin, { recursive: true });
+      await writeFile(path.join(bin, "no-mistakes"), SCRIPT);
+      await chmod(path.join(bin, "no-mistakes"), 0o755);
+      return { home, env: { PATH: `${bin}:/usr/bin:/bin` }, nmHome: path.join(home, ".local", "nm-home") };
+    }
+
+    it("starts, checks and stops the daemon the factory owns", async () => {
+      const { home, env } = await setup();
+      const args = (...a: string[]) => [...a, "--home", home];
+
+      expect((await cli(args("gate", "daemon", "status"), env)).code).toBe(1);
+      const started = await cli(args("gate", "daemon", "start"), env);
+      try {
+        expect(started.code).toBe(0);
+        expect(started.out).toContain(path.join(home, ".local", "logs", "no-mistakes-daemon.log"));
+        const status = await cli(args("gate", "daemon", "status"), env);
+        expect(status).toMatchObject({ code: 0, out: "The no-mistakes daemon is running" });
+      } finally {
+        await cli(args("gate", "daemon", "stop"), env);
+      }
+      const after = await cli(args("gate", "daemon", "status"), env);
+      expect(after).toMatchObject({ code: 1, out: "The no-mistakes daemon is not running" });
+    });
+
+    it("says how to stop a daemon that refuses because runs are active", async () => {
+      const { home, env, nmHome } = await setup();
+      const args = (...a: string[]) => [...a, "--home", home];
+      await cli(args("gate", "daemon", "start"), env);
+      await writeFile(path.join(nmHome, "busy"), "");
+
+      const refused = await cli(args("gate", "daemon", "stop"), env);
+      expect(refused.code).toBe(1);
+      expect(refused.err).toContain("runs are active");
+      expect(refused.err).toContain("--force");
+      expect((await cli(args("gate", "daemon", "stop", "--force"), env)).code).toBe(0);
+    });
+
+    it("reports a missing tool, and a bad command with the right usage", async () => {
+      const { home } = await setup();
+      const missing = await cli(["gate", "daemon", "start", "--home", home], { PATH: "/usr/bin:/bin" });
+      expect(missing.code).toBe(1);
+      expect(missing.err).toContain("not installed");
+      for (const bad of [["gate"], ["gate", "daemon"], ["gate", "daemon", "restart"], ["gate", "runs"]]) {
+        expect((await cli([...bad, "--home", home])).code, bad.join(" ")).toBe(2);
+      }
     });
   });
 

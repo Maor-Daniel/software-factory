@@ -5,16 +5,20 @@ import path from "node:path";
 import { promisify } from "node:util";
 import {
   type DispatchRequest,
+  FactoryError,
   FactoryHome,
   type FleetSnapshot,
+  type GateService,
+  type GateView,
   type LedgerRecord,
   type MissionRunner,
   PipelineService,
   parseLedgerRecord,
+  projectCloneDir,
   saveProject,
   setLocalPath,
 } from "@factory/core";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src";
 
 const sh = promisify(execFile);
@@ -109,6 +113,8 @@ describe("items API", () => {
       ["POST", "/api/items/w-00000000/approve"],
       ["POST", "/api/items/w-00000000/steer"],
       ["GET", "/api/items/w-00000000/peek"],
+      ["GET", "/api/items/w-00000000/gate"],
+      ["POST", "/api/items/w-00000000/gate/decision"],
       ["GET", "/api/missions"],
       ["POST", "/api/missions/confirm"],
       ["GET", "/api/projects/acme-web/gate"],
@@ -253,6 +259,20 @@ describe("missions API", () => {
 });
 
 describe("gate readiness API", () => {
+  // Git's settings come from a file the test controls, so the checks do not depend on the machine running them.
+  async function gitconfig(text: string) {
+    const file = path.join(base, "gitconfig");
+    await writeFile(file, text);
+    vi.stubEnv("GIT_CONFIG_GLOBAL", file);
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+  }
+  const IDENTITY = "[user]\n\tname = Test\n\temail = test@example.invalid\n";
+
+  beforeEach(() => gitconfig(IDENTITY));
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   async function repo(origin: string | null, push = true) {
     const checkout = path.join(base, "checkout");
     await mkdir(checkout, { recursive: true });
@@ -276,7 +296,53 @@ describe("gate readiness API", () => {
     expect(res.status).toBe(200);
     expect(res.json.ready).toBe(true);
     const byId = Object.fromEntries(res.json.checks.map((c: any) => [c.id, c.status]));
-    expect(byId).toEqual({ "origin-absolute": "pass", "default-branch-on-origin": "pass", "trusted-config": "warn", "gate-installed": "warn" });
+    expect(byId).toEqual({
+      "origin-absolute": "pass",
+      "default-branch-on-origin": "pass",
+      "trusted-config": "warn",
+      "committer-identity": "pass",
+      "push-credentials": "pass",
+      "gate-installed": "warn",
+    });
+    // In the user's own checkout the gate is not expected to be installed: the factory does that in its own clone.
+    expect(res.json.checks.find((c: any) => c.id === "gate-installed").detail).toContain("its own clone");
+  });
+
+  it("fails when git has no committer identity, because the gate's rebase step needs one", async () => {
+    const bare = path.join(base, "origin.git");
+    await sh("git", ["init", "-q", "--bare", "-b", "main", bare]);
+    await repo(bare);
+    await gitconfig("");
+    const res = await call("GET", "/api/projects/acme-web/gate");
+    expect(res.json.ready).toBe(false);
+    expect(res.json.checks.find((c: any) => c.id === "committer-identity")).toMatchObject({ status: "fail", detail: expect.stringContaining("committer name and email") });
+  });
+
+  it("warns, without blocking, when an https origin has no credential helper", async () => {
+    const checkout = await repo(null);
+    await sh("git", ["-C", checkout, "remote", "add", "origin", "https://127.0.0.1:1/acme/web.git"]); // refuses connections at once
+    let res = await call("GET", "/api/projects/acme-web/gate");
+    expect(res.json.checks.find((c: any) => c.id === "push-credentials")).toMatchObject({ status: "warn", detail: expect.stringContaining("no credential helper") });
+    expect(res.json.checks.find((c: any) => c.id === "origin-absolute").status).toBe("pass");
+
+    await gitconfig(`${IDENTITY}[credential "https://127.0.0.1:1"]\n\thelper = !true\n`);
+    res = await call("GET", "/api/projects/acme-web/gate");
+    expect(res.json.checks.find((c: any) => c.id === "push-credentials").status).toBe("pass");
+  });
+
+  it("looks at the factory's own clone once it exists, which is where the gate is set up", async () => {
+    const bare = path.join(base, "origin.git");
+    await sh("git", ["init", "-q", "--bare", "-b", "main", bare]);
+    await repo(bare);
+    const clone = projectCloneDir(home, "acme-web");
+    await mkdir(path.dirname(clone), { recursive: true });
+    await sh("git", ["clone", "-q", bare, clone]);
+
+    let res = await call("GET", "/api/projects/acme-web/gate");
+    expect(res.json.checks.find((c: any) => c.id === "gate-installed").detail).toContain("has not set the gate up in its clone");
+    await sh("git", ["-C", clone, "remote", "add", "no-mistakes", path.join(base, "gate.git")]);
+    res = await call("GET", "/api/projects/acme-web/gate");
+    expect(res.json.checks.find((c: any) => c.id === "gate-installed").status).toBe("pass");
   });
 
   it("fails, saying why, when origin is relative or has no default branch", async () => {
@@ -310,3 +376,70 @@ describe("gate readiness API", () => {
   });
 });
 
+describe("gate API", () => {
+  const VIEW = { available: false, reason: "stand-in view", run: null, rounds: [], rounds_step: null, log: null, decision: null } satisfies GateView;
+
+  function withGate(gate: Partial<GateService>) {
+    return createApp({ home, token: TOKEN, allowedHosts: [HOST], runner, pipeline, gate: gate as GateService, supervisorStatus: () => null });
+  }
+
+  it("returns the item's gate view", async () => {
+    const seen: string[] = [];
+    const gateApp = withGate({
+      async view(id: string) {
+        seen.push(id);
+        return VIEW;
+      },
+    });
+    const res = await call("GET", "/api/items/w-0a1b2c3d/gate", undefined, true, gateApp);
+    expect(res.status).toBe(200);
+    expect(res.json).toEqual(VIEW);
+    expect(seen).toEqual(["w-0a1b2c3d"]);
+  });
+
+  it("answers an item whose gate has not started with a reason, not an error", async () => {
+    const item = (await call("POST", "/api/items", NEW)).json.item;
+    const res = await call("GET", `/api/items/${item.id}/gate`);
+    expect(res.status).toBe(200);
+    expect(res.json).toMatchObject({ available: false, reason: "The gate has not started yet", run: null, decision: null });
+    expect((await call("GET", "/api/items/w-00000000/gate")).status).toBe(404);
+  });
+
+  it("passes a valid decision on and refuses a malformed one before it reaches the service", async () => {
+    const decisions: unknown[] = [];
+    const gateApp = withGate({
+      async decide(id: string, input: unknown) {
+        decisions.push([id, input]);
+        return VIEW;
+      },
+    });
+    const post = (b: unknown) => call("POST", "/api/items/w-0a1b2c3d/gate/decision", b, true, gateApp);
+
+    expect((await post({ action: "approve" })).status).toBe(200);
+    expect((await post({ action: "fix", findings: ["a"], ignore: ["b"] })).status).toBe(200);
+    expect(decisions).toEqual([
+      ["w-0a1b2c3d", { action: "approve" }],
+      ["w-0a1b2c3d", { action: "fix", findings: ["a"], ignore: ["b"] }],
+    ]);
+
+    for (const bad of [{ action: "skip" }, { action: "fix", findings: [] }, { action: "approve", accept_unreviewed: "yes" }, { findings: ["a"] }]) {
+      expect((await post(bad)).status, JSON.stringify(bad)).toBe(400);
+    }
+    expect(decisions).toHaveLength(2);
+  });
+
+  it("maps the gate's errors to statuses a client can act on", async () => {
+    const failing = (err: Error) => withGate({ decide: (async () => Promise.reject(err)) as GateService["decide"], view: (async () => Promise.reject(err)) as GateService["view"] });
+    const url = "/api/items/w-0a1b2c3d/gate/decision";
+    const cases: [FactoryError, number][] = [
+      [new FactoryError("pipeline-invalid", "No gate decision is waiting"), 409],
+      [new FactoryError("gate-unavailable", "The no-mistakes daemon is not running"), 503],
+      [new FactoryError("gate-failed", "no-mistakes printed nothing"), 502],
+    ];
+    for (const [err, status] of cases) {
+      const res = await call("POST", url, { action: "approve" }, true, failing(err));
+      expect(res.status, err.code).toBe(status);
+      expect(res.json).toMatchObject({ code: err.code, error: err.message });
+    }
+  });
+});

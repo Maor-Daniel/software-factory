@@ -13,6 +13,7 @@ import {
   type SkillScope,
   type SkillsContext,
   adoptSkill,
+  createGate,
   defaultGlobalSkillsDir,
   exportHome,
   firstmateRoot,
@@ -60,6 +61,8 @@ Commands:
   missions setup           Fetch firstmate into the factory (a deliberate step: it is third-party code the factory will run)
   missions enable-real-workers --yes
                            Allow real coding agents to run as workers (read the warning it prints first)
+  gate daemon start|stop|status
+                           Run, stop or check the no-mistakes daemon the factory owns (stop --force ends runs in progress)
   items list [--project N] Show work items and where they are in the pipeline
 
 Options:
@@ -283,7 +286,7 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
       case "missions": {
         const [sub] = rest;
         const home = await FactoryHome.open(homeDir);
-        const runner = new FirstmateRunner({ home, env });
+        const runner = new FirstmateRunner({ home, env, gate: createGate(home, { env, skillsDir: defaultGlobalSkillsDir() }).setup });
 
         if (sub === "status") {
           const checks = await runner.preflight();
@@ -323,6 +326,34 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
 
         io.err("error: use `missions status`, `missions setup` or `missions enable-real-workers --yes`");
         return 2;
+      }
+
+      case "gate": {
+        const [sub, action] = rest;
+        if (sub !== "daemon" || (action !== "start" && action !== "stop" && action !== "status")) {
+          io.err("error: use `gate daemon start`, `gate daemon stop` or `gate daemon status`");
+          return 2;
+        }
+        const home = await FactoryHome.open(homeDir);
+        const { daemon } = createGate(home, { env, skillsDir: defaultGlobalSkillsDir() });
+        if (action === "status") {
+          const up = await daemon.running();
+          io.out(up ? "The no-mistakes daemon is running" : "The no-mistakes daemon is not running");
+          return up ? 0 : 1;
+        }
+        if (action === "start") {
+          await daemon.ensure();
+          io.out(`The no-mistakes daemon is running. Its log is ${daemon.logFile}`);
+          return 0;
+        }
+        const res = await daemon.stop(values.force);
+        if (res.stopped) {
+          io.out(res.message || "The no-mistakes daemon was stopped");
+          return 0;
+        }
+        io.err(`error: ${res.message || "the daemon did not stop"}`);
+        if (!values.force) io.err("It refuses while runs are active. Use --force to stop it anyway, which ends those runs.");
+        return 1;
       }
 
       case "items": {

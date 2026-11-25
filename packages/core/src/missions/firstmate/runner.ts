@@ -8,7 +8,8 @@ import { getLocalPaths } from "../../projects";
 import { serial } from "../../queue";
 import type { Project } from "../../schemas";
 import { readSettings } from "../../settings";
-import type { DispatchRequest, DispatchResult, MissionRunner, PreflightCheck } from "../types";
+import { gateEnv } from "../../nomistakes/client";
+import type { DispatchRequest, DispatchResult, GatePrep, MissionRunner, PreflightCheck } from "../types";
 import { type ExecFn, FirstmateScripts, nodeExec } from "./scripts";
 import type { FleetSnapshot } from "./snapshot";
 
@@ -31,6 +32,11 @@ export function firstmateHome(home: FactoryHome): string {
   return home.resolve(".local", "fm-home");
 }
 
+/** The clone workers branch from. Machine-local, and never the user's own checkout. */
+export function projectCloneDir(home: FactoryHome, project: string): string {
+  return path.join(firstmateHome(home), "projects", project);
+}
+
 /** Short on purpose: tmux socket paths are limited to about 100 bytes. */
 export function tmuxDir(home: FactoryHome): string {
   return path.join("/tmp", `sf-tmux-${createHash("sha256").update(home.root).digest("hex").slice(0, 8)}`);
@@ -41,12 +47,11 @@ export function tmuxDir(home: FactoryHome): string {
  * It gets its own FM_HOME and its own tmux server, and never inherits $TMUX, so it cannot attach to the user's own tmux.
  */
 export function missionEnv(home: FactoryHome, base: NodeJS.ProcessEnv = process.env, tmux: string = tmuxDir(home)): NodeJS.ProcessEnv {
+  // Workers inherit this, so the no-mistakes they run uses the factory's own home and daemon (see nomistakes/client.ts).
   const env: NodeJS.ProcessEnv = {
-    ...base,
+    ...gateEnv(home, base),
     FM_HOME: firstmateHome(home),
     TMUX_TMPDIR: tmux,
-    NO_MISTAKES_TELEMETRY: "off",
-    NO_MISTAKES_NO_UPDATE_CHECK: "1",
   };
   delete env.TMUX;
   delete env.TMUX_PANE;
@@ -89,6 +94,8 @@ export interface RunnerOptions {
   /** The firstmate commit the contract was verified against. Defaults to FIRSTMATE_PINNED. */
   pinned?: string;
   sleep?: (ms: number) => Promise<void>;
+  /** Gets the review gate ready before a build starts. Without it, builds start with no gate preparation. */
+  gate?: GatePrep;
 }
 
 /** Runs missions by acting as firstmate's "first mate": the factory calls its helper scripts itself, with no primary agent. */
@@ -101,6 +108,7 @@ export class FirstmateRunner implements MissionRunner {
   private readonly tmux: string;
   private readonly pinned: string;
   private readonly home: FactoryHome;
+  private readonly gate: GatePrep | undefined;
 
   constructor(opts: RunnerOptions) {
     this.home = opts.home;
@@ -109,6 +117,7 @@ export class FirstmateRunner implements MissionRunner {
     this.exec = opts.exec ?? nodeExec;
     this.tmux = opts.tmuxDir ?? tmuxDir(opts.home);
     this.pinned = opts.pinned ?? FIRSTMATE_PINNED;
+    this.gate = opts.gate;
     this.env = missionEnv(opts.home, opts.env, this.tmux);
     this.scripts = new FirstmateScripts(this.root, this.env, this.exec, opts.sleep);
   }
@@ -170,6 +179,7 @@ export class FirstmateRunner implements MissionRunner {
           : "Real workers are not enabled yet. They edit trust entries in ~/.claude.json and run unattended, so they need your explicit OK",
       });
     }
+    if (this.gate) checks.push(...(await this.gate.preflight()));
     return checks;
   }
 
@@ -192,7 +202,7 @@ export class FirstmateRunner implements MissionRunner {
     return serial(`${this.fmHome}\0clone\0${project.name}`, async () => {
       const checkout = (await getLocalPaths(this.home))[project.name];
       if (!checkout) throw new FactoryError("project-invalid", `${project.name} has no checkout on this machine`);
-      const dest = path.join(this.fmHome, "projects", project.name);
+      const dest = projectCloneDir(this.home, project.name);
       if (await stat(path.join(dest, ".git")).then(() => true, () => false)) return dest;
 
       // Only ever remove what this call created. Something already at `dest` that is not a git checkout is left alone.
@@ -245,6 +255,7 @@ export class FirstmateRunner implements MissionRunner {
 
     await this.prepareHome(settings.missions.permission_mode);
     const projectDir = await this.ensureProjectClone(req.project);
+    if (req.role === "build") await this.gate?.ensure(req.project, projectDir);
     const base = ["--base-branch", req.project.default_branch];
 
     // Noted before fm-brief scaffolds the folder, so a failed spawn only clears a folder this call made.

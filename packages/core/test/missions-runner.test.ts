@@ -4,14 +4,19 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import {
+  FactoryError,
   FactoryHome,
   FirstmateRunner,
   FirstmateScripts,
+  type GatePrep,
+  type PreflightCheck,
   type Project,
   cleanOutput,
   fillBrief,
   firstmateHome,
   missionEnv,
+  nmHome,
+  projectCloneDir,
   saveProject,
   setLocalPath,
   tmuxDir,
@@ -75,6 +80,9 @@ describe("mission environment", () => {
     expect(env.TMUX).toBeUndefined();
     expect(env.TMUX_PANE).toBeUndefined();
     expect(env.NO_MISTAKES_TELEMETRY).toBe("off");
+    // Workers inherit this, so their no-mistakes runs use the factory's own home and daemon, not the user's.
+    expect(env.NM_HOME).toBe(nmHome(home));
+    expect(env.NM_HOME).toBe(home.resolve(".local", "nm-home"));
     expect(env.PATH).toBe("/bin");
     expect(env.HOME).toBe("/h");
   });
@@ -422,3 +430,61 @@ describe("steering and reading", () => {
 
 // Keep the type visible to editors that jump to it from the tests above.
 export type { FakeFirstmate };
+
+describe("gate preparation", () => {
+  class RecordingGate implements GatePrep {
+    calls: { project: string; dir: string; firstmateCallsSoFar: number }[] = [];
+    failWith: Error | null = null;
+    constructor(private readonly seen: () => Promise<number>) {}
+    async ensure(project: Project, dir: string) {
+      this.calls.push({ project: project.name, dir, firstmateCallsSoFar: await this.seen() });
+      if (this.failWith) throw this.failWith;
+    }
+    async preflight(): Promise<PreflightCheck[]> {
+      return [{ id: "gate-extra", ok: false, required: false, detail: "from the gate" }];
+    }
+  }
+
+  async function withGate() {
+    const ctx = await setup();
+    const fmHome = firstmateHome(ctx.home);
+    const gate = new RecordingGate(async () => (await ctx.fake.calls(fmHome)).length);
+    const runner = new FirstmateRunner({
+      home: ctx.home,
+      root: ctx.fake.root,
+      env: { PATH: testPath(ctx.fake.bin), HOME: ctx.base },
+      tmuxDir: path.join(ctx.base, "tmux"),
+      sleep: noSleep,
+      gate,
+    });
+    return { ...ctx, runner, gate, fmHome };
+  }
+
+  it("gets the gate ready in the project's clone before a build starts, and before firstmate is called", async () => {
+    const { runner, project, gate, home } = await withGate();
+    await runner.dispatch(req(project));
+    expect(gate.calls).toEqual([{ project: "acme-web", dir: projectCloneDir(home, "acme-web"), firstmateCallsSoFar: 0 }]);
+  });
+
+  it("does not prepare the gate for a scout, which never goes through it", async () => {
+    const { runner, project, gate } = await withGate();
+    await runner.dispatch(req(project, { role: "plan", task: "w-0a1b2c3d-plan" }));
+    expect(gate.calls).toEqual([]);
+  });
+
+  it("starts nothing when the gate cannot be made ready, and keeps the clone for the next try", async () => {
+    const { runner, project, gate, fake, fmHome, home } = await withGate();
+    gate.failWith = new FactoryError("mission-failed", "acme-web cannot go through the no-mistakes gate yet");
+    await expect(runner.dispatch(req(project))).rejects.toMatchObject({ code: "mission-failed", message: expect.stringContaining("cannot go through") });
+    expect(await fake.calls(fmHome)).toEqual([]); // no brief, no spawn
+    expect((await stat(path.join(projectCloneDir(home, "acme-web"), ".git"))).isDirectory()).toBe(true);
+
+    gate.failWith = null;
+    await expect(runner.dispatch(req(project))).resolves.toMatchObject({ window: expect.any(String) });
+  });
+
+  it("adds the gate's checks to the preflight list", async () => {
+    const { runner } = await withGate();
+    expect((await runner.preflight()).find((c) => c.id === "gate-extra")).toEqual({ id: "gate-extra", ok: false, required: false, detail: "from the gate" });
+  });
+});

@@ -200,6 +200,13 @@ export class PipelineService {
     });
   }
 
+  /** Record something the factory did, in words the factory wrote, so the item's timeline shows it. */
+  async note(id: string, text: string): Promise<void> {
+    const item = await this.load(id);
+    await serial(itemQueueKey(this.home, id), () => appendStageEvents(this.home, item, [{ type: "note", text: text.slice(0, 500) }]));
+    this.publish(item);
+  }
+
   /** Send the worker a message. With `answersGate`, it is delivered as the answer to the open gate decision. */
   async steer(id: string, text: string, opts: { answersGate?: boolean } = {}): Promise<void> {
     const { task, state } = await this.activeTask(id);

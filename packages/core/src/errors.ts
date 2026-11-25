@@ -21,7 +21,9 @@ export type ErrorCode =
   | "missions-unavailable"
   | "missions-not-confirmed"
   | "mission-failed"
-  | "mission-deferred";
+  | "mission-deferred"
+  | "gate-unavailable"
+  | "gate-failed";
 
 /** Every error the core raises on purpose carries a stable code so the CLI and API can map it. */
 export class FactoryError extends Error {
