@@ -68,9 +68,18 @@ npm run factory -- missions enable-real-workers --yes   # read the warning it pr
 npm run factory -- items list
 ```
 
+Everything above can also be done from the UI.
+The Projects page has an Add project button, which registers a git checkout the same way as `factory project add`.
+The Pipeline page always shows its stages, even with no projects, and says what is missing.
+When firstmate is not installed it has a Set up firstmate button.
+
 Things to know:
 
 - `missions setup` is a deliberate step, because firstmate is third-party code that the factory will run.
+  The button asks first, and shows where it downloads from, which commit and into which folder.
+  It only downloads after you tick that you understand, and two clicks at once start one download.
+- Adding a project needs the full path of the checkout, or one that starts with `~/`, and the checkout needs an `origin` remote.
+  A password in a remote address is dropped, and the checkout itself is never edited.
 - Install `tmux`, `treehouse` and `jq` yourself (`missions status` prints the exact commands).
 - Real workers are coding agents such as Claude Code that run unattended.
 - Starting one edits trust entries in `~/.claude.json`, so the factory refuses to start any until you say yes.

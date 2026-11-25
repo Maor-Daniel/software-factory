@@ -3,12 +3,16 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, send } from "./api";
 import { ItemDialog } from "./ItemDialog";
 import { NewItemDialog } from "./NewItemDialog";
+import { ProjectDialog } from "./ProjectDialog";
+import { SetupMissionsDialog } from "./SetupMissionsDialog";
 import { BOARD_STAGES, STAGE_TITLE, STATUS, onItemEvents, safePrUrl } from "./pipeline-ui";
 import { errorMessage } from "./skills-ui";
 
 interface MissionsInfo {
   checks: PreflightCheck[];
   settings: MissionsSettings;
+  /** What setting missions up would download. */
+  firstmate?: { repo: string; commit: string; root: string };
 }
 
 export function Pipeline() {
@@ -20,6 +24,9 @@ export function Pipeline() {
   const [openId, setOpenId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [enabling, setEnabling] = useState(false);
+  const [addingProject, setAddingProject] = useState(false);
+  const [settingUp, setSettingUp] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -37,11 +44,15 @@ export function Pipeline() {
     void load();
   }, [load]);
 
-  useEffect(() => {
+  const loadProjects = useCallback(() => {
     api<{ projects: Project[] }>("/api/projects")
       .then((r) => setProjects(r.projects))
       .catch(() => undefined);
   }, []);
+
+  useEffect(() => {
+    loadProjects();
+  }, [loadProjects]);
 
   // Refresh when the server says something moved. Several events in a row collapse into one reload.
   const reload = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -77,7 +88,13 @@ export function Pipeline() {
               </option>
             ))}
           </select>
-          <button type="button" className="btn btn-sm btn-primary" disabled={projects.length === 0} onClick={() => setCreating(true)}>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            disabled={projects.length === 0}
+            title={projects.length === 0 ? "Add a project first. Work items are built in a project." : undefined}
+            onClick={() => setCreating(true)}
+          >
             New item
           </button>
         </div>
@@ -97,6 +114,17 @@ export function Pipeline() {
               <li key={c.id}>{c.detail}</li>
             ))}
           </ul>
+          {blocking.some((c) => c.id === "firstmate") && missions?.firstmate ? (
+            <button type="button" className="btn btn-sm" onClick={() => setSettingUp(true)}>
+              Set up firstmate
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {notice ? (
+        <div role="status" className="alert alert-success alert-soft text-sm">
+          {notice}
         </div>
       ) : null}
 
@@ -110,10 +138,15 @@ export function Pipeline() {
       ) : null}
 
       {projects.length === 0 && items !== null ? (
-        <div className="rounded-box bg-base-100 p-10 text-center text-sm opacity-70 shadow">
-          Register a project first with <code>factory project add &lt;path&gt;</code>, then create items here.
+        <div role="status" className="alert alert-info alert-soft items-start text-sm sm:items-center">
+          <span className="min-w-0 flex-1">There are no projects yet. Work items are built in a project, so add one first. The stages below are where items will move.</span>
+          <button type="button" className="btn btn-sm btn-primary" onClick={() => setAddingProject(true)}>
+            Add project
+          </button>
         </div>
-      ) : (
+      ) : null}
+
+      {items !== null ? (
         <div>
           <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(14rem,1fr))]">
             {BOARD_STAGES.map((stage) => {
@@ -135,7 +168,7 @@ export function Pipeline() {
             })}
           </div>
         </div>
-      )}
+      ) : null}
 
       {finished.length > 0 ? (
         <section aria-label="Finished">
@@ -165,6 +198,25 @@ export function Pipeline() {
         />
       ) : null}
       {openId ? <ItemDialog key={openId} id={openId} onClose={() => setOpenId(null)} onChanged={() => void load()} /> : null}
+      {addingProject ? (
+        <ProjectDialog
+          onClose={() => setAddingProject(false)}
+          onAdded={(added) => {
+            setNotice(`Added ${added.name}. Create the first item for it with New item.`);
+            loadProjects();
+          }}
+        />
+      ) : null}
+      {settingUp && missions?.firstmate ? (
+        <SetupMissionsDialog
+          firstmate={missions.firstmate}
+          onClose={() => setSettingUp(false)}
+          onDone={(res) => {
+            setNotice(res.installed ? `firstmate is installed at commit ${res.commit} in ${res.root}. It is third-party code, so you can read it there before you start a mission.` : `firstmate was already installed at commit ${res.commit} in ${res.root}.`);
+            void load();
+          }}
+        />
+      ) : null}
       {enabling ? (
         <EnableDialog
           onClose={() => setEnabling(false)}

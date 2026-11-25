@@ -1,4 +1,5 @@
 import { stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 import {
   type AccountContext,
@@ -9,6 +10,9 @@ import {
   type ErrorCode,
   FactoryError,
   type FactoryHome,
+  FIRSTMATE_PINNED,
+  FIRSTMATE_REPO,
+  type FirstmateInstallResult,
   FirstmateRunner,
   GLOBAL_SCOPE,
   GateService,
@@ -28,11 +32,13 @@ import {
   claudeConfigDir,
   defaultGlobalSkillsDir,
   deleteAccountItem,
+  firstmateRoot,
   deleteSkill,
   getAccountItemDetail,
   getLocalPaths,
   getSkillDetail,
   installAccountItem,
+  installFirstmate,
   installSkill,
   inventory,
   listProjects,
@@ -42,6 +48,7 @@ import {
   pullAccountItem,
   readSettings,
   recordPlugins,
+  registerProject,
   runDoctor,
   saveAccountItem,
   saveSkillMd,
@@ -86,6 +93,8 @@ export interface AppOptions {
   version?: string;
   /** Where to look for the outside tools whose versions are pinned. Tests point it at stand-ins. */
   tools?: DetectOptions;
+  /** Fetches firstmate into the factory. Defaults to cloning it from GitHub. Tests replace it, so none of them touches the network. */
+  installFirstmate?: () => Promise<FirstmateInstallResult>;
 }
 
 const STATUS: Partial<Record<ErrorCode, 404 | 409 | 502 | 503>> = {
@@ -140,7 +149,18 @@ const AccountIdBody = z.object({ id: z.string().min(1).max(300) }).strict();
 const AccountOverwriteBody = z.object({ id: z.string().min(1).max(300), overwrite: z.boolean().optional() }).strict();
 const AccountForceBody = z.object({ id: z.string().min(1).max(300), force: z.boolean().optional() }).strict();
 const AccountSaveBody = z.object({ id: z.string().min(1).max(300), content: z.string() }).strict();
+const NewProjectBody = z.object({ path: z.string().min(1).max(4096), name: z.string().max(100).optional() }).strict();
+const SetupMissionsBody = z.object({ acknowledge: z.literal(true) }).strict();
 const ConfirmBody = z.object({ acknowledge: z.literal(true), permission_mode: z.enum(["auto", "skip-permissions"]).optional() }).strict();
+
+/** A checkout's folder as typed into a form: a full path, or one that starts with ~. Anything else would be read against wherever the server was started. */
+export function checkoutPath(text: string, home: string = homedir()): string {
+  const t = text.trim();
+  if (t === "~") return home;
+  if (t.startsWith("~/")) return path.join(home, t.slice(2));
+  if (!path.isAbsolute(t)) throw new FactoryError("project-invalid", "Give the full path of the checkout, starting with / or ~");
+  return t;
+}
 
 async function body<S extends z.ZodType>(c: Context, schema: S): Promise<z.output<S>> {
   const raw = await c.req.text();
@@ -192,6 +212,13 @@ export function createApp(opts: AppOptions): Hono {
 
   // Read-only checks of whether a project can go through the no-mistakes gate. They look at the factory's own clone when it exists,
   // because that is where the gate is set up, and at the user's checkout before that. This talks to the remote, so it is on demand.
+  // Register a git checkout from the UI, the same as `factory project add`. It reads the checkout's remote and default branch with git.
+  app.post("/api/projects", async (c) => {
+    const { path: given, name } = await body(c, NewProjectBody);
+    const project = await registerProject(home, checkoutPath(given), name !== undefined && name.trim() !== "" ? { name: name.trim() } : {});
+    return c.json({ project, checkout: (await getLocalPaths(home))[project.name] ?? null }, 201);
+  });
+
   app.get("/api/projects/:name/gate", async (c) => {
     const name = c.req.param("name");
     const project = (await listProjects(home)).find((p) => p.name === name);
@@ -355,9 +382,22 @@ export function createApp(opts: AppOptions): Hono {
     const [checks, settings] = await Promise.all([runner.preflight(), readSettings(home)]);
     return c.json({
       checks,
+      // What `missions setup` would fetch, so the screen can say exactly what it is about to download.
+      firstmate: { repo: FIRSTMATE_REPO, commit: FIRSTMATE_PINNED, root: firstmateRoot(home) },
       settings: settings.missions,
       supervisor: opts.supervisorStatus?.() ?? null,
     });
+  });
+
+  // Fetch firstmate, the third-party code the factory runs missions with. Only on an explicit yes, and never twice at once.
+  let setupInFlight: Promise<FirstmateInstallResult> | null = null;
+  app.post("/api/missions/setup", async (c) => {
+    await body(c, SetupMissionsBody);
+    const install = opts.installFirstmate ?? (() => installFirstmate(home, { env: process.env }));
+    setupInFlight ??= install().finally(() => {
+      setupInFlight = null;
+    });
+    return c.json(await setupInFlight);
   });
 
   // Real workers edit trust entries in ~/.claude.json and run unattended. This is where the user says that is fine.

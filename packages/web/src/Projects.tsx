@@ -1,6 +1,7 @@
 import type { GateReadiness, Project } from "@factory/core";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
+import { ProjectDialog } from "./ProjectDialog";
 import { errorMessage } from "./skills-ui";
 
 interface ProjectsResponse {
@@ -24,6 +25,8 @@ export function Projects() {
   const [data, setData] = useState<ProjectsResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [gate, setGate] = useState<Record<string, GateReadiness | "loading" | { error: string }>>({});
+  const [adding, setAdding] = useState(false);
+  const [added, setAdded] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -50,12 +53,21 @@ export function Projects() {
 
   return (
     <div className="space-y-5">
-      <header>
-        <h1 className="text-2xl font-bold">Projects</h1>
-        <p className="text-sm opacity-70">
-          Repositories the factory can build in. Add one with <code>factory project add &lt;path&gt;</code>.
-        </p>
+      <header className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold">Projects</h1>
+          <p className="text-sm opacity-70">Repositories the factory can build in.</p>
+        </div>
+        <button type="button" className="btn btn-sm btn-primary" onClick={() => setAdding(true)}>
+          Add project
+        </button>
       </header>
+
+      {added ? (
+        <div role="status" className="alert alert-success alert-soft text-sm">
+          Added {added}. Check that it is ready for the gate below, then create an item for it on the Pipeline page.
+        </div>
+      ) : null}
 
       {error ? (
         <div role="alert" className="alert alert-error">
@@ -64,8 +76,12 @@ export function Projects() {
       ) : null}
       {!data && !error ? <div className="py-10 text-center text-sm opacity-60">Loading projects...</div> : null}
       {data && data.projects.length === 0 ? (
-        <div className="rounded-box bg-base-100 p-10 text-center text-sm opacity-70 shadow">
-          No projects yet. Register a git checkout with <code>factory project add &lt;path&gt;</code>.
+        <div className="space-y-3 rounded-box bg-base-100 p-10 text-center shadow">
+          <p className="font-medium">No projects yet</p>
+          <p className="text-sm opacity-70">Add a git checkout that is on this machine, and the factory can build in it.</p>
+          <button type="button" className="btn btn-sm btn-primary" onClick={() => setAdding(true)}>
+            Add project
+          </button>
         </div>
       ) : null}
 
@@ -132,6 +148,16 @@ export function Projects() {
           );
         })}
       </div>
+
+      {adding ? (
+        <ProjectDialog
+          onClose={() => setAdding(false)}
+          onAdded={(project) => {
+            setAdded(project.name);
+            void load();
+          }}
+        />
+      ) : null}
     </div>
   );
 }

@@ -1,0 +1,108 @@
+import type { Project } from "@factory/core";
+import { useEffect, useRef, useState } from "react";
+import { send } from "./api";
+import { errorMessage } from "./skills-ui";
+
+interface Props {
+  onClose(): void;
+  /** The project was registered. */
+  onAdded(project: Project): void;
+}
+
+/** Register a git checkout that is on this machine, the same as `factory project add`. */
+export function ProjectDialog({ onClose, onAdded }: Props) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [path, setPath] = useState("");
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const d = ref.current;
+    d?.showModal();
+    return () => d?.close();
+  }, []);
+
+  async function add() {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await send<{ project: Project }>("POST", "/api/projects", { path: path.trim(), ...(name.trim() !== "" ? { name: name.trim() } : {}) });
+      onAdded(res.project);
+      ref.current?.close();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <dialog ref={ref} className="modal" aria-labelledby="project-dialog-title" onClose={onClose}>
+      <div className="modal-box flex w-11/12 max-w-xl flex-col gap-4">
+        <div className="flex items-start justify-between gap-4">
+          <h2 id="project-dialog-title" className="text-xl font-bold">
+            Add a project
+          </h2>
+          <form method="dialog">
+            <button type="submit" className="btn btn-sm btn-circle btn-ghost" aria-label="Close">
+              &#10005;
+            </button>
+          </form>
+        </div>
+
+        <p className="text-sm opacity-80">
+          A project is a git checkout on this machine. The factory records its <code>origin</code> address and its default branch, and where the checkout is, so work items can be built in a clone of it. Your own checkout is never edited.
+        </p>
+
+        <label className="flex w-full flex-col gap-1">
+          <span className="text-sm font-medium">Folder of the checkout</span>
+          <input
+            className="input w-full font-mono text-sm"
+            placeholder="/Users/you/code/my-app"
+            value={path}
+            maxLength={4096}
+            onChange={(e) => setPath(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && path.trim() !== "" && !busy) void add();
+            }}
+            autoFocus
+            spellCheck={false}
+          />
+          <span className="text-xs opacity-60">
+            The full path, or one that starts with <code>~/</code>. In a terminal, <code>pwd</code> inside the repository prints it.
+          </span>
+        </label>
+
+        <label className="flex w-full flex-col gap-1">
+          <span className="text-sm font-medium">Name</span>
+          <input className="input w-full" placeholder="Taken from the folder" value={name} maxLength={100} onChange={(e) => setName(e.target.value)} />
+          <span className="text-xs opacity-60">Letters, digits, dots, dashes and underscores. Leave it blank to use the folder&apos;s name.</span>
+        </label>
+
+        {error ? (
+          <div role="alert" className="alert alert-error text-sm">
+            {error}
+          </div>
+        ) : null}
+
+        <div className="modal-action mt-0">
+          <form method="dialog">
+            <button type="submit" className="btn btn-sm btn-ghost">
+              Cancel
+            </button>
+          </form>
+          <button type="button" className="btn btn-sm btn-primary" disabled={busy || path.trim() === ""} onClick={() => void add()}>
+            {busy ? <span className="loading loading-spinner loading-xs" /> : null}
+            Add project
+          </button>
+        </div>
+      </div>
+      <form method="dialog" className="modal-backdrop">
+        <button type="submit" aria-label="Close dialog">
+          close
+        </button>
+      </form>
+    </dialog>
+  );
+}
