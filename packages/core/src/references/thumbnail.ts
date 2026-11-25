@@ -7,7 +7,8 @@ import { FactoryError } from "../errors";
 import type { FactoryHome } from "../home";
 import type { ExecFn } from "../missions/firstmate/scripts";
 import type { Reference } from "../schemas";
-import { type Lookup, resolvePublicTarget } from "./net";
+import { startGuard } from "./guard";
+import { type IsPublic, type Lookup, resolvePublicTarget } from "./net";
 import { getReference, setReferenceThumbnail } from "./store";
 
 /** A browser that can take a screenshot from the command line. No library is needed, only Chrome, Chromium, Edge or Brave. */
@@ -76,19 +77,27 @@ export interface CaptureOptions {
   exec?: ExecFn;
   env?: NodeJS.ProcessEnv;
   lookup?: Lookup;
+  /** Whether an address counts as public. Only tests replace this, to let a stand-in server on this machine play the part of one. */
+  isPublic?: IsPublic;
   /** Which browser to use. Null says there is none. Left out, one is looked for. */
   chrome?: string | null;
   timeoutMs?: number;
 }
 
+/** A host from a page, made safe to show: plain printable characters only, and not long. */
+const shown = (host: string) => host.replace(/[^\x20-\x7e]/g, "?").slice(0, 80);
+
 /**
  * A screenshot of a public web page, as PNG bytes.
+ *
  * The page runs in a browser with an empty profile of its own that is thrown away afterwards, so it sees none of the user's cookies or logins.
- * The address is checked first (see resolvePublicTarget), and the browser is told which address the host has, so it cannot change in between.
+ * The address is checked first (see resolvePublicTarget), and then the browser can reach nothing except a proxy of ours (see guard.ts) that holds
+ * every request it makes to the same rule. That covers a redirect, a picture or a frame that points at this machine or the local network, which
+ * the first check alone would not. If the page tried, no screenshot is kept, because it would show whatever answered.
  */
 export async function captureScreenshot(url: string, opts: CaptureOptions = {}): Promise<Buffer> {
   const env = opts.env ?? process.env;
-  const target = await resolvePublicTarget(url, opts.lookup);
+  const target = await resolvePublicTarget(url, opts.lookup, opts.isPublic);
   const chrome = opts.chrome === undefined ? await findChrome(env) : opts.chrome;
   if (!chrome) {
     throw new FactoryError(
@@ -100,6 +109,7 @@ export async function captureScreenshot(url: string, opts: CaptureOptions = {}):
   }
 
   const dir = await mkdtemp(path.join(tmpdir(), "sf-thumb-"));
+  const guard = await startGuard({ lookup: opts.lookup, isPublic: opts.isPublic });
   try {
     const shot = path.join(dir, "shot.png");
     const args = [
@@ -114,13 +124,28 @@ export async function captureScreenshot(url: string, opts: CaptureOptions = {}):
       `--user-data-dir=${path.join(dir, "profile")}`,
       "--window-size=1280,800",
       "--virtual-time-budget=6000",
-      ...(target.literal ? [] : [`--host-resolver-rules=MAP ${target.host} ${target.address.includes(":") ? `[${target.address}]` : target.address}`]),
+      // Everything the browser asks for goes to the guard. Without the bypass rule it would skip the proxy for localhost and the like, which
+      // are exactly the addresses to refuse. The resolver rule is the second lock: the browser cannot look up a name on its own, so it has no
+      // way to connect directly even if something asked it to. Only the guard itself, on 127.0.0.1, is left out of that.
+      `--proxy-server=http://127.0.0.1:${guard.port}`,
+      "--proxy-bypass-list=<-loopback>",
+      "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+      "--disable-quic",
+      "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
       `--screenshot=${shot}`,
       target.href,
     ];
     // The browser gets only what it needs to start. Nothing of the factory's own environment goes with it.
     const minimal: NodeJS.ProcessEnv = { PATH: env.PATH, HOME: env.HOME, TMPDIR: env.TMPDIR, LANG: env.LANG };
     const res = await (opts.exec ?? runBrowser)(chrome, args, { env: minimal, cwd: dir, timeoutMs: opts.timeoutMs ?? 45_000 });
+
+    const first = guard.refused[0];
+    if (first) {
+      throw new FactoryError(
+        "reference-invalid",
+        `The page tried to load something from ${shown(first.host)}, which is not on the public internet, so no screenshot was kept. Upload a screenshot instead`,
+      );
+    }
     if (res.code === 124) throw new FactoryError("reference-unavailable", "The page took too long to load for a screenshot");
     if (res.code === 127) throw new FactoryError("reference-unavailable", "The browser could not be started");
 
@@ -135,6 +160,7 @@ export async function captureScreenshot(url: string, opts: CaptureOptions = {}):
     }
     return png;
   } finally {
+    await guard.close();
     await rm(dir, { recursive: true, force: true });
   }
 }

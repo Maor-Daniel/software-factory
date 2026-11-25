@@ -1,3 +1,5 @@
+import http from "node:http";
+import net from "node:net";
 import { chmod, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -30,21 +32,28 @@ function browser(write: Buffer | null = PNG, code = 0) {
 }
 
 describe("captureScreenshot", () => {
-  it("runs the browser headless in a profile of its own, pointed at the address the host resolved to", async () => {
+  it("runs the browser headless in a profile of its own, and lets it reach nothing but the guard", async () => {
     const { exec, seen } = browser();
     const png = await captureScreenshot("https://Example.com/pricing", { exec, lookup: PUBLIC, chrome: "/usr/bin/fake-chrome", env: { PATH: "/usr/bin", HOME: "/home/x" } });
     expect(png).toEqual(PNG);
 
     const run = seen[0] as Seen;
     expect(run.file).toBe("/usr/bin/fake-chrome");
-    expect(run.args).toEqual(
-      expect.arrayContaining(["--headless=new", "--disable-extensions", "--disable-background-networking", "--window-size=1280,800", "--host-resolver-rules=MAP example.com 93.184.216.34"]),
-    );
+    expect(run.args).toEqual(expect.arrayContaining(["--headless=new", "--disable-extensions", "--disable-background-networking", "--window-size=1280,800"]));
     expect(run.args.at(-1)).toBe("https://example.com/pricing"); // the address comes last, so it is never read as an option
     const profile = run.args.find((a) => a.startsWith("--user-data-dir=")) as string;
     expect(profile).toContain("sf-thumb-");
     expect(profile).not.toContain("/home/x"); // not the user's own profile, with its cookies and logins
     expect(run.timeoutMs).toBe(45_000);
+
+    // Everything goes to the proxy, including what a browser would skip it for, and the browser cannot look a name up by itself.
+    expect(run.args.find((a) => a.startsWith("--proxy-server="))).toMatch(/^--proxy-server=http:\/\/127\.0\.0\.1:\d+$/);
+    expect(run.args).toContain("--proxy-bypass-list=<-loopback>");
+    expect(run.args).toContain("--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1");
+    expect(run.args).toContain("--disable-quic");
+    expect(run.args).toContain("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
+    // The name is no longer pinned to an address for the browser. The guard connects to the address it checked.
+    expect(run.args.some((a) => a.startsWith("--host-resolver-rules=MAP example.com"))).toBe(false);
   });
 
   it("gives the browser only what it needs to start, never the factory's own environment", async () => {
@@ -65,13 +74,109 @@ describe("captureScreenshot", () => {
     await expect(stat(path.dirname(dir2))).rejects.toThrow();
   });
 
-  it("does not pin a host that is already an address", async () => {
-    const { exec, seen } = browser();
-    await captureScreenshot("https://93.184.216.34/", { exec, chrome: "/x/chrome" });
-    expect(seen[0]?.args.some((a) => a.startsWith("--host-resolver-rules"))).toBe(false);
-    const six = browser();
-    await captureScreenshot("https://example.com/", { exec: six.exec, lookup: async () => [{ address: "2606:4700::1111" }], chrome: "/x/chrome" });
-    expect(six.seen[0]?.args).toContain("--host-resolver-rules=MAP example.com [2606:4700::1111]");
+  it("starts the guard for the browser, keeps it up while the browser runs and takes it down afterwards, whatever happened", async () => {
+    const ports: number[] = [];
+    const listening = async (port: number) => new Promise<boolean>((resolve) => {
+      const s = net.connect(port, "127.0.0.1");
+      s.once("connect", () => (s.destroy(), resolve(true)));
+      s.once("error", () => resolve(false));
+    });
+    const during: boolean[] = [];
+    const exec: ExecFn = async (_file, args) => {
+      const port = Number(/--proxy-server=http:\/\/127\.0\.0\.1:(\d+)/.exec(args.join(" "))?.[1]);
+      ports.push(port);
+      during.push(await listening(port));
+      throw new Error("the browser fell over");
+    };
+    await expect(captureScreenshot("https://example.com/", { exec, lookup: PUBLIC, chrome: "/x/chrome" })).rejects.toThrow("fell over");
+    expect(during).toEqual([true]);
+    expect(await listening(ports[0] as number)).toBe(false);
+
+    const { exec: fine } = browser();
+    await captureScreenshot("https://example.com/", { exec: fine, lookup: PUBLIC, chrome: "/x/chrome" });
+  });
+
+  /** A stand-in browser that, like a real one, asks the proxy for what the page mentions: its own address and whatever else is on it. */
+  function pageThatAsksFor(...extra: ({ connect: string } | { get: string })[]) {
+    const answers: number[] = [];
+    const exec: ExecFn = async (_file, args) => {
+      const port = Number(/--proxy-server=http:\/\/127\.0\.0\.1:(\d+)/.exec(args.join(" "))?.[1]);
+      for (const ask of extra) {
+        answers.push(
+          await new Promise<number>((resolve) => {
+            const req = "connect" in ask ? http.request({ host: "127.0.0.1", port, method: "CONNECT", path: ask.connect }) : http.request({ host: "127.0.0.1", port, path: ask.get, headers: { host: new URL(ask.get).host } });
+            req.on("connect", (res, socket) => (socket.destroy(), resolve(res.statusCode ?? 0)));
+            req.on("response", (res) => (res.resume(), resolve(res.statusCode ?? 0)));
+            req.on("error", () => resolve(-1));
+            req.end();
+          }),
+        );
+      }
+      const target = args.find((a) => a.startsWith("--screenshot=")) as string;
+      await writeFile(target.slice("--screenshot=".length), PNG);
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    return { exec, answers };
+  }
+
+  it("keeps no screenshot of a page that reached for this machine or the local network, in a redirect, a picture or a frame", async () => {
+    for (const ask of [{ connect: "127.0.0.1:8080" }, { connect: "[::ffff:7f00:1]:443" }, { connect: "169.254.169.254:80" }, { get: "http://10.0.0.5/admin" }, { get: "http://localhost:4400/api/health" }, { connect: "printer.local:443" }] as const) {
+      const { exec, answers } = pageThatAsksFor(ask);
+      const err = await captureScreenshot("https://example.com/", { exec, lookup: PUBLIC, chrome: "/x/chrome" }).catch((e: unknown) => e);
+      expect(err, JSON.stringify(ask)).toMatchObject({ code: "reference-invalid", message: expect.stringContaining("no screenshot was kept") });
+      expect(answers, JSON.stringify(ask)).toEqual([expect.any(Number)]);
+      expect(answers[0]).toBe(403);
+    }
+  });
+
+  it("names the address the page reached for, in plain characters and not too many of them", async () => {
+    const { exec } = pageThatAsksFor({ connect: "10.1.2.3:443" });
+    await expect(captureScreenshot("https://example.com/", { exec, lookup: PUBLIC, chrome: "/x/chrome" })).rejects.toMatchObject({ message: expect.stringContaining("something from 10.1.2.3, which is not on the public internet") });
+
+    const long = `${"a".repeat(100)}.localhost`;
+    const err = (await captureScreenshot("https://example.com/", { exec: pageThatAsksFor({ connect: `${long}:443` }).exec, lookup: PUBLIC, chrome: "/x/chrome" }).catch((e: unknown) => e)) as Error;
+    expect(err.message).toContain(`something from ${"a".repeat(80)}, which`);
+    expect(err.message).not.toContain("a".repeat(81));
+  });
+
+  it("holds what the page asks for to the lookup and the rule it was given, not to the machine's own", async () => {
+    // A name that only this test's lookup knows, answered with an address that only this test's rule calls public.
+    const server = net.createServer((s) => s.end());
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const port = (server.address() as net.AddressInfo).port;
+    try {
+      const own: Lookup = async (host) => (host === "app.test" ? [{ address: "127.0.0.1" }] : [{ address: "93.184.216.34" }]);
+      const { exec, answers } = pageThatAsksFor({ connect: `app.test:${port}` });
+      await captureScreenshot("https://example.com/", { exec, lookup: own, isPublic: (ip) => ip === "127.0.0.1" || ip === "93.184.216.34", chrome: "/x/chrome" });
+      expect(answers).toEqual([200]);
+    } finally {
+      await new Promise((r) => server.close(r));
+    }
+  });
+
+  it("does not fail a page because it mentions a dead link", async () => {
+    const dead: Lookup = async (host) => {
+      if (host === "dead.example.org") throw new Error("ENOTFOUND");
+      return [{ address: "93.184.216.34" }];
+    };
+    const { exec, answers } = pageThatAsksFor({ connect: "dead.example.org:443" });
+    expect(await captureScreenshot("https://example.com/", { exec, lookup: dead, chrome: "/x/chrome" })).toEqual(PNG);
+    expect(answers).toEqual([502]);
+  });
+
+  it("says why before it says the page was slow, when a page that reached for something private also ran out of time", async () => {
+    const exec: ExecFn = async (_file, args) => {
+      const port = Number(/--proxy-server=http:\/\/127\.0\.0\.1:(\d+)/.exec(args.join(" "))?.[1]);
+      await new Promise<void>((resolve) => {
+        const req = http.request({ host: "127.0.0.1", port, method: "CONNECT", path: "127.0.0.1:80" });
+        req.on("response", () => resolve());
+        req.on("connect", () => resolve());
+        req.on("error", () => resolve());
+        req.end();
+      });
+      return { code: 124, stdout: "", stderr: "timed out" };
+    };
+    await expect(captureScreenshot("https://example.com/", { exec, lookup: PUBLIC, chrome: "/x/chrome" })).rejects.toMatchObject({ code: "reference-invalid" });
   });
 
   it("never starts a browser for an address on this machine or the local network", async () => {

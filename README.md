@@ -235,7 +235,14 @@ Screenshots of web pages:
   The page sees none of your cookies or logins, and no library is installed for this.
 - Only pages on the public internet are opened.
   An address on this machine or the local network is refused, and so is a name that resolves to one.
-  The browser is told which address the name resolved to, so the answer cannot change in between.
+  This holds for IPv6 too: an IPv4 address written inside an IPv6 one (`[::ffff:7f00:1]`) is the address it stands for, and only the range that is handed out to the public internet counts as public.
+- It also holds for everything the page asks for after that.
+  The browser can reach nothing except a small proxy that the factory starts for the length of one screenshot, listens on `127.0.0.1` only and refuses every host that is not public.
+  So a redirect, a picture or a frame that points at this machine, the local network or a cloud metadata address gets nothing, and neither does a name that answers differently the second time, because the proxy connects to the address it just checked.
+  The browser also cannot look a name up on its own.
+- A page that reaches for something private gets no screenshot at all, because the picture would show whatever answered.
+  The reason names the address it reached for.
+  A page that mentions a dead link is not refused, and pictures and fonts on other public hosts load as usual.
 - If no browser is found, or the page does not load, the reference is still kept and the reason is shown.
   Set `FACTORY_CHROME` to a browser's path to choose one.
   When it is set the factory uses it or nothing, and never quietly uses another.
