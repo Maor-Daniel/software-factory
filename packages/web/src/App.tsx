@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import { captureToken } from "./api";
+import { Claude } from "./Claude";
 import { Dashboard } from "./Dashboard";
 import { Pipeline } from "./Pipeline";
 import { Projects } from "./Projects";
 import { Skills } from "./Skills";
 
-type PageId = "dashboard" | "projects" | "pipeline" | "skills";
+type PageId = "dashboard" | "projects" | "pipeline" | "skills" | "claude";
 
 interface NavItem {
   label: string;
@@ -19,12 +20,13 @@ const NAV: NavItem[] = [
   { label: "Projects", page: "projects" },
   { label: "Pipeline", page: "pipeline" },
   { label: "Skills", page: "skills" },
-  { label: "Activity", milestone: "M5" },
-  { label: "References", milestone: "M6" },
-  { label: "Export & settings", milestone: "M7" },
+  { label: "Claude account", page: "claude" },
+  { label: "Activity", milestone: "M6" },
+  { label: "References", milestone: "M7" },
+  { label: "Export & settings", milestone: "M8" },
 ];
 
-const HASH: Record<PageId, string> = { dashboard: "#/", projects: "#/projects", pipeline: "#/pipeline", skills: "#/skills" };
+const HASH: Record<PageId, string> = { dashboard: "#/", projects: "#/projects", pipeline: "#/pipeline", skills: "#/skills", claude: "#/claude" };
 
 function pageFromHash(): PageId {
   return (Object.keys(HASH) as PageId[]).find((p) => HASH[p] === window.location.hash) ?? "dashboard";
@@ -55,7 +57,7 @@ export function App() {
           <span className="font-semibold">Software Factory</span>
         </div>
         <main className="mx-auto w-full max-w-6xl p-4 lg:p-8">
-          {!ready ? null : !token ? <MissingToken /> : page === "skills" ? <Skills /> : page === "projects" ? <Projects /> : page === "pipeline" ? <Pipeline /> : <Dashboard />}
+          {!ready ? null : !token ? <MissingToken /> : page === "skills" ? <Skills /> : page === "claude" ? <Claude /> : page === "projects" ? <Projects /> : page === "pipeline" ? <Pipeline /> : <Dashboard />}
         </main>
       </div>
       <div className="drawer-side">

@@ -3,7 +3,7 @@
 A local web app that manages agent skills, runs coding missions through [firstmate](https://github.com/kunchenguid/firstmate), and gates changes through [no-mistakes](https://github.com/kunchenguid/no-mistakes).
 It also shows per-repo activity, keeps a library of design references, and keeps everything in one folder you can export to another machine.
 
-**Status:** milestones M1 (skeleton, export/import, doctor, web shell), M2 (skills manager), M3 (projects, pipeline, missions) and M4 (the no-mistakes gate view).
+**Status:** milestones M1 (skeleton, export/import, doctor, web shell), M2 (skills manager), M3 (projects, pipeline, missions), M4 (the no-mistakes gate view) and M5 (the Claude account).
 Activity and references are later milestones.
 The adapters follow `docs/adapter-contracts.md`, which comes from the M0 spike and its real captured output in `fixtures/`.
 
@@ -127,6 +127,56 @@ Deciding at a gate:
 - The run id is kept in the item's `gate.json`, so the gate stays readable after the worker's checkout is gone.
   The run data itself lives in `.local` and is not exported.
 - When a run ends and the worker pushes again, the tab follows the item to its newest run.
+
+## The Claude account
+
+The base case is Claude Code on your claude.ai subscription.
+Every worker and every agent the gate runs uses it, and they use whatever your account holds, such as your global `CLAUDE.md` and skills.
+
+```bash
+npm run factory -- claude status                  # the sign-in, what the account holds, what the factory carries
+npm run factory -- claude adopt claude-md         # copy a file from the account into the factory
+npm run factory -- claude pull agent:reviewer     # take the account's edited file into the factory
+npm run factory -- claude install agent:reviewer  # write a factory file into the account
+npm run factory -- claude uninstall agent:reviewer
+npm run factory -- claude plugins record          # write down which plugins are installed
+```
+
+The Claude account page does the same, with a diff for every file.
+
+The sign-in:
+
+- The factory asks `claude auth status` who Claude Code is signed in as.
+  It never reads a credential file, and it never keeps your email or organisation.
+- A worker is only started when Claude Code is signed in.
+  A sign-in that is not the subscription is a warning, because it still works.
+- These variables move runs off the subscription: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and `CLAUDE_CODE_USE_FOUNDRY`.
+  The factory removes them from the environment of workers and of the gate, and the page names the ones that are set and never their values.
+  Set `FACTORY_KEEP_API_ENV=1` if you really do run the agents on an API key.
+
+What it carries:
+
+- The global `CLAUDE.md`, agents (`agents/NAME.md`) and slash commands (`commands/PATH.md`).
+  The factory keeps its copies in `FACTORY_HOME/claude`, which is exported, so they can be installed on a new machine.
+  Their ids are `claude-md`, `agent:NAME` and `command:PATH`.
+- Skills stay in the Skills screen.
+- On this machine the account stays the live source.
+  A file is in sync, outdated (the factory's copy changed), edited outside (the account's file changed), in conflict (both changed) or a different copy (the account has a file the factory did not write).
+- Pull takes the account's file into the factory, and install writes the factory's file into the account.
+  Replacing anything that the factory did not write, or that was edited, always asks first.
+  A copy of what is replaced is kept in `.local/backups/claude`, which is never exported.
+- The factory never writes through a symlink, so a `CLAUDE.md` linked into a dotfiles repo is left alone.
+  A file with a secret in it is not carried.
+- After an import every file shows as not installed, until you install it.
+
+What it only shows:
+
+- Plugins are listed from `plugins/installed_plugins.json` and from the `enabledPlugins` map in settings.
+  They belong to their marketplace, so the factory never copies them.
+  `claude plugins record` writes their names and versions into the export, so a new machine knows what to install.
+- Settings (`settings.json` and `settings.local.json`) are shown as a shape: the keys, their kinds, the names of environment variables and hook events.
+  No value is ever shown, and the factory never writes or exports them.
+  It warns about `apiKeyHelper` and about API variables set in `env`, because they can move runs off the subscription.
 
 ## Moving to another machine
 
