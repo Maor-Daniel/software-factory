@@ -1,0 +1,292 @@
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import {
+  type DispatchRequest,
+  FactoryHome,
+  type FleetSnapshot,
+  type LedgerRecord,
+  type MissionRunner,
+  PipelineService,
+  parseLedgerRecord,
+  saveProject,
+  setLocalPath,
+} from "@factory/core";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createApp } from "../src";
+
+const sh = promisify(execFile);
+const HOST = "127.0.0.1:4400";
+const TOKEN = "t".repeat(43);
+const PR = "https://github.com/acme/web/pull/7";
+
+class FakeRunner implements MissionRunner {
+  calls: { op: string; args: unknown[] }[] = [];
+  async preflight() {
+    return [{ id: "tmux", ok: false, required: true, detail: "tmux not found. Install it, for example `brew install tmux`" }];
+  }
+  async dispatch(req: DispatchRequest) {
+    this.calls.push({ op: "dispatch", args: [req] });
+    return { task: req.task, window: "w", worktree: "/tmp/w" };
+  }
+  async steer(task: string, text: string, opts?: { resolveKey?: string }) {
+    this.calls.push({ op: "steer", args: [task, text, opts?.resolveKey] });
+  }
+  async peek(task: string, lines?: number) {
+    this.calls.push({ op: "peek", args: [task, lines] });
+    return "line one\nline two";
+  }
+  async control(task: string, action: string) {
+    this.calls.push({ op: "control", args: [task, action] });
+  }
+  async teardown() {}
+  async prCheck() {}
+  async prMerge(task: string, pr: string) {
+    this.calls.push({ op: "prMerge", args: [task, pr] });
+  }
+  async readReport() {
+    return "# Plan\n\nDo the thing.";
+  }
+  async snapshot(): Promise<FleetSnapshot> {
+    return { schema: "fm-fleet-snapshot.v1", generated: "t", tasks: [] };
+  }
+  of(op: string) {
+    return this.calls.filter((c) => c.op === op);
+  }
+}
+
+let base: string;
+let home: FactoryHome;
+let runner: FakeRunner;
+let pipeline: PipelineService;
+let app: ReturnType<typeof createApp>;
+
+beforeEach(async () => {
+  base = await mkdtemp(path.join(tmpdir(), "sf-pipeline-api-"));
+  home = await FactoryHome.init(path.join(base, "home"));
+  await saveProject(home, { name: "acme-web", remote: "git@github.com:acme/web.git" });
+  await setLocalPath(home, "acme-web", path.join(base, "code"));
+  runner = new FakeRunner();
+  pipeline = new PipelineService({ home, runner, globalSkillsDir: path.join(base, "skills") });
+  app = createApp({ home, token: TOKEN, allowedHosts: [HOST], runner, pipeline, supervisorStatus: () => null });
+});
+
+afterEach(async () => {
+  await rm(base, { recursive: true, force: true });
+});
+
+async function call(method: string, url: string, json?: unknown, authed = true, theApp = app) {
+  const res = await theApp.request(url, {
+    method,
+    headers: {
+      host: HOST,
+      ...(authed ? { authorization: `Bearer ${TOKEN}` } : {}),
+      ...(json === undefined ? {} : { "content-type": "application/json" }),
+    },
+    body: json === undefined ? undefined : JSON.stringify(json),
+  });
+  return { status: res.status, json: (await res.json()) as any };
+}
+
+const NEW = { project: "acme-web", title: "Add OAuth login", idea: "Let people sign in with Google." };
+
+let ts = 1_795_600_000;
+const rec = (r: Record<string, unknown>): LedgerRecord => {
+  const parsed = parseLedgerRecord({ v: 1, ts: ts++, ...r });
+  if (!parsed) throw new Error("bad record");
+  return parsed;
+};
+
+describe("items API", () => {
+  it("needs the token on every route", async () => {
+    for (const [method, url] of [
+      ["GET", "/api/items"],
+      ["POST", "/api/items"],
+      ["GET", "/api/items/w-00000000"],
+      ["POST", "/api/items/w-00000000/start"],
+      ["POST", "/api/items/w-00000000/approve"],
+      ["POST", "/api/items/w-00000000/steer"],
+      ["GET", "/api/items/w-00000000/peek"],
+      ["GET", "/api/missions"],
+      ["POST", "/api/missions/confirm"],
+      ["GET", "/api/projects/acme-web/gate"],
+    ] as const) {
+      expect((await call(method, url, undefined, false)).status, `${method} ${url}`).toBe(401);
+    }
+  });
+
+  it("creates, lists and shows an item", async () => {
+    const created = await call("POST", "/api/items", NEW);
+    expect(created.status).toBe(201);
+    expect(created.json.item).toMatchObject({ project: "acme-web", title: "Add OAuth login" });
+    expect(created.json.state.current).toBe("plan");
+
+    const id = created.json.item.id as string;
+    const list = await call("GET", "/api/items");
+    expect(list.json.items).toHaveLength(1);
+    expect(list.json.items[0]).toMatchObject({ id, current: "plan" });
+    expect((await call("GET", "/api/items?project=other")).json.items).toEqual([]);
+
+    const one = await call("GET", `/api/items/${id}`);
+    expect(one.status).toBe(200);
+    expect(one.json.events[0]).toMatchObject({ type: "stage.status", stage: "brief", status: "done" });
+    expect((await call("GET", "/api/items/w-00000000")).status).toBe(404);
+  });
+
+  it("rejects bad input with a clear status", async () => {
+    expect((await call("POST", "/api/items", { ...NEW, extra: true })).status).toBe(400);
+    expect((await call("POST", "/api/items", { project: "acme-web" })).status).toBe(400);
+    expect((await call("POST", "/api/items", { ...NEW, title: "   " })).status).toBe(400);
+    expect((await call("POST", "/api/items", { ...NEW, project: "nope" })).json.code).toBe("project-invalid");
+    expect((await call("POST", "/api/items", { ...NEW, references: ["ref-nope"] })).status).toBe(409);
+  });
+
+  it("starts the plan, then refuses to start it again", async () => {
+    const id = (await call("POST", "/api/items", NEW)).json.item.id as string;
+    const started = await call("POST", `/api/items/${id}/start`);
+    expect(started.status).toBe(200);
+    expect(started.json.state.stages.plan.status).toBe("running");
+    expect(runner.of("dispatch")).toHaveLength(1);
+    expect((await call("POST", `/api/items/${id}/start`)).status).toBe(409);
+  });
+
+  it("walks approvals and rejections", async () => {
+    const id = (await call("POST", "/api/items", NEW)).json.item.id as string;
+    expect((await call("POST", `/api/items/${id}/approve`, { stage: "build" })).status).toBe(409); // nothing to approve yet
+    expect((await call("POST", `/api/items/${id}/approve`, { stage: "nonsense" })).status).toBe(400);
+
+    await call("POST", `/api/items/${id}/start`);
+    await pipeline.handleRecords([rec({ event: "task.status", task: `${id}-plan`, state: "done", key: null, text: " plan written" })]);
+    expect((await call("GET", `/api/items/${id}`)).json.plan).toBe("# Plan\n\nDo the thing.");
+
+    const approved = await call("POST", `/api/items/${id}/approve`, { stage: "build" });
+    expect(approved.status).toBe(200);
+    expect(approved.json.state.stages.build.status).toBe("running");
+    expect((runner.of("dispatch").at(-1)?.args[0] as DispatchRequest).role).toBe("build");
+
+    const other = (await call("POST", "/api/items", NEW)).json.item.id as string;
+    await call("POST", `/api/items/${other}/start`);
+    await pipeline.handleRecords([rec({ event: "task.status", task: `${other}-plan`, state: "done", key: null, text: " " })]);
+    const rejected = await call("POST", `/api/items/${other}/reject`, { stage: "build", reason: "not now" });
+    expect(rejected.json.state).toMatchObject({ stopped: true });
+    expect(rejected.json.state.stages.build.detail).toBe("Rejected: not now");
+  });
+
+  it("steers, peeks and controls the worker that is running", async () => {
+    const id = (await call("POST", "/api/items", NEW)).json.item.id as string;
+    expect((await call("POST", `/api/items/${id}/steer`, { text: "hi" })).status).toBe(409); // nothing running yet
+    await call("POST", `/api/items/${id}/start`);
+
+    expect((await call("POST", `/api/items/${id}/steer`, { text: "focus on the API" })).json).toEqual({ ok: true });
+    expect(runner.of("steer").at(-1)?.args).toEqual([`${id}-plan`, "focus on the API", undefined]);
+    expect((await call("POST", `/api/items/${id}/steer`, { text: "x", answers_gate: true })).status).toBe(409);
+    expect((await call("POST", `/api/items/${id}/steer`, { text: "" })).status).toBe(400);
+    expect((await call("POST", `/api/items/${id}/steer`, { text: "x".repeat(5000) })).status).toBe(400);
+
+    expect((await call("GET", `/api/items/${id}/peek?lines=5000`)).json).toEqual({ text: "line one\nline two" });
+    expect(runner.of("peek").at(-1)?.args).toEqual([`${id}-plan`, 200]); // clamped
+    await call("GET", `/api/items/${id}/peek?lines=abc`);
+    expect(runner.of("peek").at(-1)?.args).toEqual([`${id}-plan`, 40]);
+
+    expect((await call("POST", `/api/items/${id}/control`, { action: "interrupt" })).status).toBe(200);
+    expect(runner.of("control").at(-1)?.args).toEqual([`${id}-plan`, "interrupt"]);
+    expect((await call("POST", `/api/items/${id}/control`, { action: "rm -rf" })).status).toBe(400);
+  });
+
+  it("refuses to start a real worker until the user has said yes, through the real runner", async () => {
+    // No fake runner: the default firstmate runner, with the default harness (claude) and no consent given.
+    const real = createApp({ home, token: TOKEN, allowedHosts: [HOST], globalSkillsDir: path.join(base, "skills") });
+    const id = (await call("POST", "/api/items", NEW, true, real)).json.item.id as string;
+    const refused = await call("POST", `/api/items/${id}/start`, undefined, true, real);
+    expect(refused.status).toBe(409);
+    expect(refused.json.code).toBe("missions-not-confirmed");
+    expect((await call("GET", `/api/items/${id}`, undefined, true, real)).json.state.stages.plan.status).toBe("pending");
+  });
+});
+
+describe("missions API", () => {
+  it("reports preflight checks, settings and the supervisor", async () => {
+    const res = await call("GET", "/api/missions");
+    expect(res.status).toBe(200);
+    expect(res.json.checks[0]).toMatchObject({ id: "tmux", ok: false });
+    expect(res.json.settings).toEqual({ harness: "claude", real_workers_confirmed: false, permission_mode: "auto" });
+    expect(res.json.supervisor).toBeNull();
+  });
+
+  it("records the acknowledgement for real workers, and only for an explicit yes", async () => {
+    expect((await call("POST", "/api/missions/confirm", {})).status).toBe(400);
+    expect((await call("POST", "/api/missions/confirm", { acknowledge: false })).status).toBe(400);
+    expect((await call("POST", "/api/missions/confirm", { acknowledge: true, extra: 1 })).status).toBe(400);
+
+    const ok = await call("POST", "/api/missions/confirm", { acknowledge: true });
+    expect(ok.json.settings).toEqual({ harness: "claude", real_workers_confirmed: true, permission_mode: "auto" });
+    expect(await readFile(home.resolve("config", "settings.yaml"), "utf8")).toContain("real_workers_confirmed: true");
+
+    const risky = await call("POST", "/api/missions/confirm", { acknowledge: true, permission_mode: "skip-permissions" });
+    expect(risky.json.settings.permission_mode).toBe("skip-permissions");
+    // The harness itself is never settable over the API.
+    expect((await call("POST", "/api/missions/confirm", { acknowledge: true, harness: "rm -rf /" })).status).toBe(400);
+    expect((await call("GET", "/api/missions")).json.settings.harness).toBe("claude");
+  });
+});
+
+describe("gate readiness API", () => {
+  async function repo(origin: string | null, push = true) {
+    const checkout = path.join(base, "checkout");
+    await mkdir(checkout, { recursive: true });
+    await sh("git", ["-C", checkout, "init", "-q", "-b", "main"]);
+    await writeFile(path.join(checkout, "a.txt"), "a");
+    await sh("git", ["-C", checkout, "add", "."]);
+    await sh("git", ["-C", checkout, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init"]);
+    if (origin) {
+      await sh("git", ["-C", checkout, "remote", "add", "origin", origin]);
+      if (push) await sh("git", ["-C", checkout, "push", "-q", "origin", "main"]);
+    }
+    await setLocalPath(home, "acme-web", checkout);
+    return checkout;
+  }
+
+  it("passes for an absolute origin that already has the default branch", async () => {
+    const bare = path.join(base, "origin.git");
+    await sh("git", ["init", "-q", "--bare", "-b", "main", bare]);
+    await repo(bare);
+    const res = await call("GET", "/api/projects/acme-web/gate");
+    expect(res.status).toBe(200);
+    expect(res.json.ready).toBe(true);
+    const byId = Object.fromEntries(res.json.checks.map((c: any) => [c.id, c.status]));
+    expect(byId).toEqual({ "origin-absolute": "pass", "default-branch-on-origin": "pass", "trusted-config": "warn", "gate-installed": "warn" });
+  });
+
+  it("fails, saying why, when origin is relative or has no default branch", async () => {
+    const bare = path.join(base, "origin.git");
+    await sh("git", ["init", "-q", "--bare", "-b", "main", bare]);
+    await repo(bare, false);
+    const empty = await call("GET", "/api/projects/acme-web/gate");
+    expect(empty.json.ready).toBe(false);
+    expect(empty.json.checks.find((c: any) => c.id === "default-branch-on-origin").detail).toContain("no main branch yet");
+
+    const checkout = path.join(base, "checkout");
+    await sh("git", ["-C", checkout, "remote", "set-url", "origin", "../origin.git"]);
+    const relative = await call("GET", "/api/projects/acme-web/gate");
+    expect(relative.json.ready).toBe(false);
+    expect(relative.json.checks.find((c: any) => c.id === "origin-absolute").detail).toContain("relative path");
+  });
+
+  it("fails without an origin, and rejects unknown projects and projects without a checkout", async () => {
+    await repo(null);
+    const none = await call("GET", "/api/projects/acme-web/gate");
+    expect(none.json.checks.find((c: any) => c.id === "origin-absolute").status).toBe("fail");
+    expect((await call("GET", "/api/projects/nope/gate")).json.code).toBe("project-invalid");
+
+    await saveProject(home, { name: "nocheckout", remote: "r" });
+    expect((await call("GET", "/api/projects/nocheckout/gate")).json.error).toContain("no checkout");
+  });
+
+  it("lists checkouts with the projects", async () => {
+    const res = await call("GET", "/api/projects");
+    expect(res.json.checkouts).toEqual({ "acme-web": path.join(base, "code") });
+  });
+});
+

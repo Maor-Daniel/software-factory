@@ -1,0 +1,13 @@
+window=firstmate:fm-e3-stub
+endpoint_task_id=e3-stub
+worktree=<HOME>/sw-factory-spike/fake-home/.treehouse/spike-calc-c68f84/1/spike-calc
+project=<HOME>/sw-factory-spike/fm-home/projects/spike-calc
+harness=stub-worker.sh
+kind=ship
+mode=no-mistakes
+yolo=off
+branch=fm/e3-stub
+tasktmp=/tmp/fm-e3-stub
+model=default
+effort=default
+spawn_gen=s1795601316.24307.17266

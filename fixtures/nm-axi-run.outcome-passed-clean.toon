@@ -1,0 +1,25 @@
+run:
+  id: "01M892BN0MX8C9YXZ4GCFDW1XH"
+  branch: feature/multiply
+  status: completed
+  head: ee450e22
+  head_sha: ee450e2215609cad09c5bf628881e611492c436d
+  verification_plan: none
+  findings: none
+  steps[9]{step,status,findings,duration_ms}:
+    intent,completed,0,0
+    rebase,completed,0,464
+    review,completed,0,6311
+    test,completed,0,10000
+    document,completed,0,4756
+    lint,completed,0,126
+    push,completed,0,692
+    pr,skipped,0,20
+    ci,skipped,0,17
+  automatic_skips[2]{step,reason}:
+    pr,provider unknown is not supported yet
+    ci,provider unknown is not supported yet
+  shared_work[1]{attributed_to,scope,duration_ms}:
+    document,document+lint housekeeping,4756
+outcome: passed-with-skips
+help[3]: Publication or CI verification did not run (see `run.automatic_skips` and `run.head_sha`). Report the missing evidence and its cause; this outcome does not establish CI readiness or a code failure.,"Summarize this pipeline run for the user in a concise, easily readable format: what was validated and what was found.","Commit post-pipeline follow-up work on top of the existing branch so every pipeline fix commit remains present. Never abort-and-restart, reset, or replace the branch in a way that drops prior gate-fix commits."

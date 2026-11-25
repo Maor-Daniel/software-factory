@@ -1,0 +1,17 @@
+run: running
+  intent: completed
+  rebase: completed
+  review: completed
+  test: running
+  test: completed
+  document: running
+  document: completed
+  lint: running
+  lint: completed
+  push: running
+  push: completed
+  pr: running
+  pr: skipped
+  ci: running
+  ci: skipped
+run: completed

@@ -1,0 +1,55 @@
+run:
+  id: "01M8926RWTKKZYSHX4XNC4BHDD"
+  branch: feature/divide
+  status: completed
+  head: cb1c382b
+  head_sha: cb1c382b02cc3df77cf7f4b4b59c3d2971d3a0cf
+  verification_plan: none
+  findings: 1 awaiting
+  steps[9]{step,status,findings,duration_ms}:
+    intent,completed,0,0
+    rebase,completed,0,520
+    review,completed,1,28097
+    test,completed,0,8782
+    document,completed,0,6243
+    lint,completed,0,148
+    push,completed,0,1206
+    pr,skipped,0,28
+    ci,skipped,0,31
+  automatic_skips[2]{step,reason}:
+    pr,provider unknown is not supported yet
+    ci,provider unknown is not supported yet
+  shared_work[1]{attributed_to,scope,duration_ms}:
+    document,document+lint housekeeping,6243
+branch_sync:
+  state: behind
+  changed: false
+  local:
+    branch: feature/divide
+    head: d0f7322da3448a2cf16d58325d6e1c776e044770
+    clean: true
+  pipeline:
+    run: "01M8926RWTKKZYSHX4XNC4BHDD"
+    status: completed
+    phase: ""
+    submitted_head: d0f7322da3448a2cf16d58325d6e1c776e044770
+    current_head: cb1c382b02cc3df77cf7f4b4b59c3d2971d3a0cf
+    pushed_head: cb1c382b02cc3df77cf7f4b4b59c3d2971d3a0cf
+    pushed_at: 1795600738
+    push_generation: 1
+  target:
+    kind: upstream
+    remote: origin
+    url: <HOME>/sw-factory-spike/origin-local.git
+    ref: refs/heads/feature/divide
+  remote:
+    observed_head: cb1c382b02cc3df77cf7f4b4b59c3d2971d3a0cf
+    freshness: pipeline_push
+    observed_at: 1795600738
+  relation: behind
+  safety: refresh_required
+  pr_state: none
+  next_action:
+    code: sync
+    command: no-mistakes axi sync
+outcome: passed-with-skips

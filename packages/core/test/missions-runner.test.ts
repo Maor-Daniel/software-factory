@@ -1,0 +1,345 @@
+import { execFile } from "node:child_process";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { promisify } from "node:util";
+import { describe, expect, it } from "vitest";
+import {
+  FactoryHome,
+  FirstmateRunner,
+  FirstmateScripts,
+  type Project,
+  cleanOutput,
+  fillBrief,
+  firstmateHome,
+  missionEnv,
+  saveProject,
+  setLocalPath,
+  tmuxDir,
+  updateMissionsSettings,
+} from "../src";
+import { type FakeFirstmate, fakeFirstmate, testPath } from "./fake-firstmate";
+import { cleanupTempDirs, tempDir } from "./helpers";
+
+cleanupTempDirs();
+
+const sh = promisify(execFile);
+const noSleep = async () => undefined;
+
+async function setup() {
+  const base = await tempDir();
+  const home = await FactoryHome.init(path.join(base, "home"));
+  const fake = await fakeFirstmate(base);
+
+  // A real local checkout to clone from, with an origin remote.
+  const checkout = path.join(base, "code", "acme-web");
+  await mkdir(checkout, { recursive: true });
+  await sh("git", ["-C", checkout, "init", "-q", "-b", "main"]);
+  await writeFile(path.join(checkout, "README.md"), "hello\n");
+  await sh("git", ["-C", checkout, "add", "."]);
+  await sh("git", ["-C", checkout, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init"]);
+  await sh("git", ["-C", checkout, "remote", "add", "origin", "git@github.com:acme/web.git"]);
+
+  const project = await saveProject(home, { name: "acme-web", remote: "git@github.com:acme/web.git" });
+  await setLocalPath(home, "acme-web", checkout);
+  // Workers are raw-command stand-ins here, so no real agent and no consent is needed.
+  await updateMissionsSettings(home, { harness: "stub-worker.sh {id}" });
+
+  const runner = new FirstmateRunner({
+    home,
+    root: fake.root,
+    env: { PATH: testPath(fake.bin), HOME: base },
+    tmuxDir: path.join(base, "tmux"), // inside the temp folder, so nothing is left in /tmp
+    sleep: noSleep,
+  });
+  return { base, home, fake, project, runner, checkout };
+}
+
+const req = (project: Project, over: Partial<{ role: "plan" | "build"; task: string }> = {}) => ({
+  task: "w-0a1b2c3d-build",
+  role: "build" as const,
+  project,
+  taskText: "Add OAuth login to the web app.",
+  specText: "Use the existing auth module.",
+  ...over,
+});
+
+describe("mission environment", () => {
+  it("gives firstmate its own home and tmux server and never the user's tmux", async () => {
+    const base = await tempDir();
+    const home = await FactoryHome.init(path.join(base, "home"));
+    const env = missionEnv(home, { PATH: "/bin", TMUX: "/private/tmp/tmux-501/default,1,0", TMUX_PANE: "%1", HOME: "/h" });
+    expect(env.FM_HOME).toBe(firstmateHome(home));
+    expect(env.FM_HOME).toBe(home.resolve(".local", "fm-home"));
+    expect(env.TMUX_TMPDIR).toBe(tmuxDir(home));
+    expect(tmuxDir(home)).toMatch(/^\/tmp\/sf-tmux-[0-9a-f]{8}$/);
+    expect(env.TMUX).toBeUndefined();
+    expect(env.TMUX_PANE).toBeUndefined();
+    expect(env.NO_MISTAKES_TELEMETRY).toBe("off");
+    expect(env.PATH).toBe("/bin");
+    expect(env.HOME).toBe("/h");
+  });
+});
+
+describe("brief placeholders", () => {
+  it("fills both by position and never re-reads the text it inserted", () => {
+    const template = "## Captain's intent\n{TASK}\n\n## Firstmate spec\n{FIRSTMATE_SPEC}\n";
+    const out = fillBrief(template, "ask with {FIRSTMATE_SPEC} and $& and $1", "spec");
+    expect(out).toBe("## Captain's intent\nask with {FIRSTMATE_SPEC} and $& and $1\n\n## Firstmate spec\nspec\n");
+  });
+
+  it("refuses a template that lost its placeholders", () => {
+    expect(() => fillBrief("# nothing here", "a", "b")).toThrow(/placeholders/);
+    expect(() => fillBrief("{TASK} only", "a", "b")).toThrow(/placeholders/);
+  });
+});
+
+describe("script output", () => {
+  it("drops the supervisor banners and ANSI codes from messages", () => {
+    const noisy = "WATCHER DOWN - SUPERVISION IS OFF\nWARNING: watcher still down (same stale episode)\n\u001b[31merror: real problem\u001b[0m\n";
+    expect(cleanOutput(noisy)).toBe("error: real problem");
+    expect(cleanOutput("a\nb\nc\nd\ne")).toBe("c | d | e");
+    expect(cleanOutput("x".repeat(1000)).length).toBe(400);
+  });
+});
+
+describe("preflight", () => {
+  it("passes when everything is there and says how to fix what is not", async () => {
+    const { runner, fake } = await setup();
+    const ok = await runner.preflight();
+    expect(ok.filter((c) => c.required && !c.ok)).toEqual([]);
+    expect(ok.map((c) => c.id)).toEqual(expect.arrayContaining(["firstmate", "tmux", "treehouse", "jq", "git", "harness"]));
+
+    await rm(path.join(fake.bin, "tmux"));
+    const missing = (await runner.preflight()).find((c) => c.id === "tmux");
+    expect(missing).toMatchObject({ ok: false, required: true });
+    expect(missing?.detail).toContain("brew install tmux");
+  });
+
+  it("reports a firstmate that is not cloned and points at the setup command", async () => {
+    const { base, home, fake } = await setup();
+    const runner = new FirstmateRunner({ home, root: path.join(home.root, "nowhere"), env: { PATH: testPath(fake.bin) }, tmuxDir: path.join(base, "tmux"), sleep: noSleep });
+    const check = (await runner.preflight()).find((c) => c.id === "firstmate");
+    expect(check).toMatchObject({ ok: false });
+    expect(check?.detail).toContain("factory missions setup");
+  });
+
+  it("requires explicit consent before a real agent such as claude is used", async () => {
+    const { home, runner } = await setup();
+    await updateMissionsSettings(home, { harness: "claude" });
+    const checks = await runner.preflight();
+    expect(checks.find((c) => c.id === "real-workers")).toMatchObject({ ok: false, required: true });
+    expect(checks.find((c) => c.id === "claude")).toMatchObject({ ok: false }); // not on the test PATH
+
+    await updateMissionsSettings(home, { real_workers_confirmed: true });
+    expect((await runner.preflight()).find((c) => c.id === "real-workers")).toMatchObject({ ok: true });
+  });
+});
+
+describe("dispatch", () => {
+  it("refuses to launch a real agent until the user has said yes", async () => {
+    const { home, runner, project, fake } = await setup();
+    await updateMissionsSettings(home, { harness: "claude" });
+    await expect(runner.dispatch(req(project))).rejects.toMatchObject({ code: "missions-not-confirmed" });
+    expect(await fake.calls(runner.fmHome)).toEqual([]);
+
+    await updateMissionsSettings(home, { real_workers_confirmed: true });
+    await expect(runner.dispatch(req(project))).rejects.toMatchObject({ code: "missions-unavailable", message: expect.stringContaining("claude") });
+    expect(await fake.calls(runner.fmHome)).toEqual([]);
+  });
+
+  it("blocks when a required tool is missing, before touching anything", async () => {
+    const { runner, project, fake } = await setup();
+    await rm(path.join(fake.bin, "treehouse"));
+    await expect(runner.dispatch(req(project))).rejects.toMatchObject({
+      code: "missions-unavailable",
+      message: expect.stringContaining("go install github.com/kunchenguid/treehouse/v3@latest"),
+    });
+    await expect(stat(runner.fmHome)).rejects.toThrow();
+  });
+
+  it("scaffolds the brief, fills it, and spawns a build worker with the right arguments", async () => {
+    const { runner, project, fake } = await setup();
+    const result = await runner.dispatch(req(project));
+    expect(result).toEqual({ task: "w-0a1b2c3d-build", window: "firstmate:fm-w-0a1b2c3d-build", worktree: "/tmp/work tree/w-0a1b2c3d-build" });
+
+    const calls = await fake.calls(runner.fmHome);
+    expect(calls.map((c) => c[0])).toEqual(["fm-brief.sh", "fm-spawn.sh"]);
+    expect(calls[0]).toEqual(["fm-brief.sh", "w-0a1b2c3d-build", "acme-web", "--mode", "no-mistakes", "--base-branch", "main"]);
+    const projectDir = path.join(runner.fmHome, "projects", "acme-web");
+    expect(calls[1]).toEqual([
+      "fm-spawn.sh", "w-0a1b2c3d-build", projectDir,
+      "--mode", "no-mistakes", "--yolo", "off", "--harness", "stub-worker.sh {id}", "--base-branch", "main",
+    ]);
+
+    const brief = await readFile(path.join(runner.fmHome, "data", "w-0a1b2c3d-build", "brief.md"), "utf8");
+    expect(brief).toContain("Add OAuth login to the web app.");
+    expect(brief).toContain("Use the existing auth module.");
+    expect(brief).not.toMatch(/\{TASK\}|\{FIRSTMATE_SPEC\}/);
+  });
+
+  it("works from a clone in firstmate's home whose origin is the real remote, and leaves the user's checkout alone", async () => {
+    const { runner, project, checkout } = await setup();
+    await runner.dispatch(req(project));
+    const clone = path.join(runner.fmHome, "projects", "acme-web");
+    expect((await sh("git", ["-C", clone, "remote", "get-url", "origin"])).stdout.trim()).toBe("git@github.com:acme/web.git");
+    expect((await sh("git", ["-C", clone, "log", "--oneline"])).stdout).toContain("init");
+    expect((await sh("git", ["-C", checkout, "status", "--porcelain"])).stdout).toBe("");
+
+    // A second dispatch reuses the clone instead of cloning again.
+    await writeFile(path.join(clone, "marker"), "kept");
+    await runner.dispatch(req(project, { task: "w-0a1b2c3d-plan", role: "plan" }));
+    expect(await readFile(path.join(clone, "marker"), "utf8")).toBe("kept");
+  });
+
+  it("spawns a scout without a delivery mode", async () => {
+    const { runner, project, fake } = await setup();
+    await runner.dispatch(req(project, { task: "w-0a1b2c3d-plan", role: "plan" }));
+    const calls = await fake.calls(runner.fmHome);
+    expect(calls[0]).toEqual(["fm-brief.sh", "w-0a1b2c3d-plan", "acme-web", "--scout", "--base-branch", "main"]);
+    expect(calls[1]).toEqual([
+      "fm-spawn.sh", "w-0a1b2c3d-plan", path.join(runner.fmHome, "projects", "acme-web"),
+      "--scout", "--harness", "stub-worker.sh {id}", "--base-branch", "main",
+    ]);
+    expect(calls[1]).not.toContain("--mode");
+    expect(calls[1]).not.toContain("--yolo");
+  });
+
+  it("maps the project's delivery mode onto firstmate's spelling", async () => {
+    const { home, runner, fake } = await setup();
+    const project = await saveProject(home, { name: "acme-web", remote: "git@github.com:acme/web.git", delivery_mode: "direct-pr" });
+    await runner.dispatch(req(project));
+    expect((await fake.calls(runner.fmHome))[0]).toContain("direct-PR");
+  });
+
+  it("keeps the tmux socket folder private and where it was told to", async () => {
+    const { base, runner, project } = await setup();
+    await runner.dispatch(req(project));
+    expect((await stat(path.join(base, "tmux"))).mode & 0o777).toBe(0o700);
+  });
+
+  it("turns Claude's permission prompts on by default, and off only when the user chose that", async () => {
+    const { home, runner, project } = await setup();
+    await runner.dispatch(req(project));
+    const modeFile = path.join(runner.fmHome, "config", "claude-permission-mode");
+    expect(await readFile(modeFile, "utf8")).toBe("auto\n");
+    expect((await stat(path.join(runner.fmHome, "config", "fleet-ledger"))).isFile()).toBe(true); // ledger switch
+
+    await updateMissionsSettings(home, { permission_mode: "skip-permissions" });
+    await runner.dispatch(req(project, { task: "w-0a1b2c3d-plan", role: "plan" }));
+    await expect(stat(modeFile)).rejects.toThrow();
+  });
+
+  it("cleans up after a refused spawn, ignores the banner in the message, and can be retried", async () => {
+    const { runner, project } = await setup();
+    await mkdir(runner.fmHome, { recursive: true });
+    await writeFile(path.join(runner.fmHome, "spawn-fail"), "");
+
+    const err = await runner.dispatch(req(project)).catch((e: Error) => e);
+    expect(err).toMatchObject({ code: "mission-failed" });
+    expect((err as Error).message).toBe("fm-spawn.sh failed: error: no free slot in the treehouse pool");
+    await expect(stat(path.join(runner.fmHome, "data", "w-0a1b2c3d-build"))).rejects.toThrow();
+
+    await rm(path.join(runner.fmHome, "spawn-fail"));
+    await expect(runner.dispatch(req(project))).resolves.toMatchObject({ window: expect.any(String) });
+  });
+
+  it("treats exit 75 as deferred, which is not a failure to report as one", async () => {
+    const { runner, project } = await setup();
+    await mkdir(runner.fmHome, { recursive: true });
+    await writeFile(path.join(runner.fmHome, "spawn-defer"), "");
+    await expect(runner.dispatch(req(project))).rejects.toMatchObject({ code: "mission-deferred" });
+  });
+
+  it("retries when another spawn holds the home's lock, then gives up after a few tries", async () => {
+    const { runner, project, fake } = await setup();
+    await mkdir(runner.fmHome, { recursive: true });
+    await writeFile(path.join(runner.fmHome, "spawn-locked-times"), "2");
+    await expect(runner.dispatch(req(project))).resolves.toMatchObject({ window: expect.any(String) });
+    expect((await fake.calls(runner.fmHome)).filter((c) => c[0] === "fm-spawn.sh")).toHaveLength(3);
+
+    await rm(path.join(runner.fmHome, "data"), { recursive: true });
+    await writeFile(path.join(runner.fmHome, "spawn-locked-times"), "99");
+    await expect(runner.dispatch(req(project))).rejects.toMatchObject({ code: "mission-failed", message: expect.stringContaining("locked") });
+  });
+
+  it("never runs two spawns at once on one home", async () => {
+    const { runner, project } = await setup();
+    await Promise.all([
+      runner.dispatch(req(project, { task: "w-aaaaaaaa-build" })),
+      runner.dispatch(req(project, { task: "w-bbbbbbbb-build" })),
+      runner.dispatch(req(project, { task: "w-cccccccc-build" })),
+    ]);
+    const order = (await readFile(path.join(runner.fmHome, "spawn-order.log"), "utf8")).trim().split("\n");
+    expect(order).toEqual(["start", "end", "start", "end", "start", "end"]);
+  });
+
+  it("rejects a task id that could be used to reach outside the task folders", async () => {
+    const { runner, project } = await setup();
+    for (const task of ["../escape", "a/b", "UPPER", ""]) {
+      await expect(runner.dispatch(req(project, { task }))).rejects.toMatchObject({ message: expect.stringContaining("Invalid task id") });
+    }
+  });
+
+  it("needs a checkout on this machine", async () => {
+    const { home, runner } = await setup();
+    const orphan = await saveProject(home, { name: "orphan", remote: "r" });
+    await expect(runner.dispatch(req(orphan))).rejects.toMatchObject({ code: "project-invalid" });
+  });
+});
+
+describe("steering and reading", () => {
+  it("passes steering, control and teardown through with the right arguments and ignores teardown's instructions", async () => {
+    const { runner, fake } = await setup();
+    await mkdir(runner.fmHome, { recursive: true }); // the fake scripts log into it; a real home exists once a mission was dispatched
+    await runner.steer("t1", "please add tests");
+    await runner.steer("t1", "- starts with a dash", { resolveKey: "nm-RUN-review" });
+    await runner.control("t1", "interrupt");
+    await runner.teardown("t1");
+    await runner.teardown("t1", { force: true });
+    await runner.prCheck("t1", "https://github.com/a/b/pull/1");
+    await runner.prMerge("t1", "https://github.com/a/b/pull/1");
+    expect(await fake.calls(runner.fmHome)).toEqual([
+      ["fm-send.sh", "t1", "please add tests"],
+      ["fm-send.sh", "t1", "--resolve-key", "nm-RUN-review", " - starts with a dash"],
+      ["fm-control.sh", "t1", "interrupt"],
+      ["fm-teardown.sh", "t1"],
+      ["fm-teardown.sh", "t1", "--force"],
+      ["fm-pr-check.sh", "t1", "https://github.com/a/b/pull/1"],
+      ["fm-pr-merge.sh", "t1", "https://github.com/a/b/pull/1"],
+    ]);
+  });
+
+  it("peeks with colour codes removed and reads the snapshot", async () => {
+    const { runner } = await setup();
+    await mkdir(runner.fmHome, { recursive: true });
+    expect(await runner.peek("t1", 20)).toBe("line one\nline two\n");
+    const snap = await runner.snapshot();
+    expect(snap.tasks.map((t) => t.id)).toEqual(["e3-stub"]);
+  });
+
+  it("reads a scout's report, capped, and only for valid task ids", async () => {
+    const { runner } = await setup();
+    const dir = path.join(runner.fmHome, "data", "w-0a1b2c3d-plan");
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "report.md"), "# Plan\n".padEnd(300_000, "x"));
+    expect((await runner.readReport("w-0a1b2c3d-plan"))?.length).toBe(200_000);
+    expect(await runner.readReport("w-ffffffff-plan")).toBeNull();
+    expect(await runner.readReport("../../etc/passwd")).toBeNull();
+  });
+
+  it("reports an empty fleet before anything was ever dispatched, without running a script", async () => {
+    const { runner, fake } = await setup();
+    const snap = await runner.snapshot();
+    expect(snap).toMatchObject({ schema: "fm-fleet-snapshot.v1", tasks: [] });
+    expect(await fake.calls(runner.fmHome)).toEqual([]);
+  });
+
+  it("reports a script that cannot run as a failure, not a crash", async () => {
+    const base = await tempDir();
+    const scripts = new FirstmateScripts(path.join(base, "no-such-firstmate"), { PATH: "/usr/bin:/bin" });
+    await expect(scripts.send("t", "x")).rejects.toMatchObject({ code: "mission-failed", message: expect.stringContaining("fm-send.sh failed") });
+  });
+});
+
+// Keep the type visible to editors that jump to it from the tests above.
+export type { FakeFirstmate };

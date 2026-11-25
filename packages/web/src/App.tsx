@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { captureToken } from "./api";
 import { Dashboard } from "./Dashboard";
+import { Pipeline } from "./Pipeline";
+import { Projects } from "./Projects";
 import { Skills } from "./Skills";
 
-type PageId = "dashboard" | "skills";
+type PageId = "dashboard" | "projects" | "pipeline" | "skills";
 
 interface NavItem {
   label: string;
@@ -14,16 +16,18 @@ interface NavItem {
 
 const NAV: NavItem[] = [
   { label: "Dashboard", page: "dashboard" },
-  { label: "Projects", milestone: "M3" },
-  { label: "Pipeline", milestone: "M3" },
+  { label: "Projects", page: "projects" },
+  { label: "Pipeline", page: "pipeline" },
   { label: "Skills", page: "skills" },
   { label: "Activity", milestone: "M5" },
   { label: "References", milestone: "M6" },
   { label: "Export & settings", milestone: "M7" },
 ];
 
+const HASH: Record<PageId, string> = { dashboard: "#/", projects: "#/projects", pipeline: "#/pipeline", skills: "#/skills" };
+
 function pageFromHash(): PageId {
-  return window.location.hash === "#/skills" ? "skills" : "dashboard";
+  return (Object.keys(HASH) as PageId[]).find((p) => HASH[p] === window.location.hash) ?? "dashboard";
 }
 
 export function App() {
@@ -51,7 +55,7 @@ export function App() {
           <span className="font-semibold">Software Factory</span>
         </div>
         <main className="mx-auto w-full max-w-6xl p-4 lg:p-8">
-          {!ready ? null : !token ? <MissingToken /> : page === "skills" ? <Skills /> : <Dashboard />}
+          {!ready ? null : !token ? <MissingToken /> : page === "skills" ? <Skills /> : page === "projects" ? <Projects /> : page === "pipeline" ? <Pipeline /> : <Dashboard />}
         </main>
       </div>
       <div className="drawer-side">
@@ -70,7 +74,7 @@ export function App() {
                   </li>
                 );
               }
-              const href = item.page === "skills" ? "#/skills" : "#/";
+              const href = HASH[item.page];
               return (
                 <li key={item.label}>
                   <a href={href} className={item.page === page ? "menu-active" : undefined} aria-current={item.page === page ? "page" : undefined}>

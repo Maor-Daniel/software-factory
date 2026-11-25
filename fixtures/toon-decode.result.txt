@@ -1,0 +1,22 @@
+# node toon-test.mjs  (decode() from @toon-format/toon 4.4.0, strict mode, installed with --ignore-scripts)
+OK   nm-axi-home.no-runs.toon                             bin,description,repo,current_branch,daemon,runs,help
+OK   nm-axi-logs.review.gate.toon                         step,run,findings,lines,log
+OK   nm-axi-logs.test.toon                                step,run,summary,lines,log
+OK   nm-axi-respond.approve.next-gate.toon                run,branch_sync,outcome,fixes,help
+OK   nm-axi-respond.fix.gate-fix-review.toon              recorded,run,branch_sync,gate,help
+OK   nm-axi-respond.skip.outcome.toon                     run,outcome,error,help
+OK   nm-axi-rounds.review.gate.toon                       schema_version,run_id,step,rounds
+OK   nm-axi-run.error-no-trusted-main.toon                run,branch_sync,outcome,error,help
+OK   nm-axi-run.gate-review.toon                          run,branch_sync,gate,help
+OK   nm-axi-run.outcome-passed-clean.toon                 run,outcome,help
+OK   nm-axi-run.outcome-root-commit-rebased.toon          run,outcome,help
+OK   nm-axi-status-byrun.gate-review.toon                 run,branch_sync,gate,help
+OK   nm-axi-status.gate-review.toon                       run,branch_sync,gate,help
+OK   nm-axi-status.outcome-passed-with-skips.toon         run,branch_sync,outcome
+
+14 decoded, 0 failed (strict mode)
+rounds TOON == JSON (deep equal): true
+steps rows: 9 {"step":"review","status":"awaiting_approval","findings":2,"duration_ms":16399}
+gate findings: 2 ids = remove-subtract,divide-by-zero-untested
+run.id type/value: string 01M8926RWTKKZYSHX4XNC4BHDD
+verification_plan: "none" | clean: true

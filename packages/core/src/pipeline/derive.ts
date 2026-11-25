@@ -1,0 +1,194 @@
+import { type LedgerRecord, extractPrUrl } from "../missions/firstmate/records";
+import type { StagesConfig } from "../schemas";
+import { applyEvent, checkEvent, isNoop } from "./engine";
+import type { ItemState, StageEventInput, StageId } from "./types";
+
+export type DeliveryMode = "no-mistakes" | "direct-pr" | "local-only";
+
+/** Things the factory must do because of a transition. They are returned, never performed here. */
+export type Effect =
+  | { type: "save-plan"; task: string }
+  | { type: "nudge-gate"; task: string }
+  | { type: "pr-check"; task: string; pr: string };
+
+export interface Derived {
+  events: StageEventInput[];
+  effects: Effect[];
+}
+
+type Move = Omit<Extract<StageEventInput, { type: "stage.status" }>, "type">;
+
+/** Simulates the item while one record is turned into events, so a record that implies several steps still produces a legal sequence. */
+class Working {
+  events: StageEventInput[] = [];
+  constructor(
+    private readonly config: StagesConfig,
+    public state: ItemState,
+  ) {}
+
+  /** Returns true when the stage actually changed. Illegal and repeated moves are dropped, which makes replays harmless. */
+  move(m: Move): boolean {
+    const event: StageEventInput = { type: "stage.status", ...m };
+    if (isNoop(this.state, event) || checkEvent(this.config, this.state, event) !== null) return false;
+    this.events.push(event);
+    this.state = applyEvent(this.config, this.state, event);
+    return true;
+  }
+
+  status(stage: StageId) {
+    return this.state.stages[stage]?.status ?? "pending";
+  }
+
+  /** Bring a stage to running if it has not started (covers a lost task.dispatched record). */
+  start(stage: StageId, task: string, detail: string): void {
+    const s = this.status(stage);
+    if (s === "pending" || s === "awaiting-approval" || s === "failed") this.move({ stage, status: "running", task, detail });
+  }
+
+  finish(stage: StageId, task: string, detail: string): boolean {
+    if (this.status(stage) === "done") return false;
+    this.start(stage, task, detail);
+    return this.move({ stage, status: "done", task, detail });
+  }
+
+  /** The earliest unfinished stage among the ones a build worker drives. */
+  active(): StageId {
+    for (const id of ["build", "gate", "pr_ci", "merge"] as const) if (this.status(id) !== "done") return id;
+    return "merge";
+  }
+}
+
+export interface DeriveContext {
+  config: StagesConfig;
+  mode: DeliveryMode;
+}
+
+/**
+ * Turn one ledger record for an item's task into stage events and effects, following the mapping in docs/adapter-contracts.md 4.9.
+ * Status lines are wake events, not current state, so every rule only moves a stage forward or flags it for a human.
+ * Worker text is only ever inspected here; none of it ends up in an event.
+ */
+export function deriveFromLedger(ctx: DeriveContext, state: ItemState, role: "plan" | "build", rec: LedgerRecord): Derived {
+  const w = new Working(ctx.config, state);
+  const effects: Effect[] = [];
+  const task = rec.task;
+
+  if (role === "plan") {
+    if (rec.event === "task.dispatched") {
+      w.start("plan", task, "Scout is writing the plan");
+    } else if (rec.event === "task.status") {
+      switch (rec.state) {
+        case "done":
+          if (w.finish("plan", task, "Plan written")) {
+            effects.push({ type: "save-plan", task });
+            w.move({ stage: "build", status: "awaiting-approval", detail: "Approve the plan to start building" });
+          }
+          break;
+        case "needs-decision":
+          w.move({ stage: "plan", status: "needs-human", task, detail: "Scout needs a decision" });
+          break;
+        case "blocked":
+          w.move({ stage: "plan", status: "needs-human", task, detail: "Scout reports it is blocked" });
+          break;
+        case "failed":
+          w.move({ stage: "plan", status: "failed", task, detail: "Scout reported a failure" });
+          break;
+        default: // working, paused, resolved
+          if (w.status("plan") === "needs-human") w.move({ stage: "plan", status: "running", task, detail: "Scout is writing the plan" });
+          else w.start("plan", task, "Scout is writing the plan");
+      }
+    }
+    return { events: w.events, effects };
+  }
+
+  // ---- build worker: Build, Gate, PR and CI, Merge ----------------------------------------------------------------
+  switch (rec.event) {
+    case "task.dispatched":
+      if (w.status("build") === "awaiting-approval" || w.status("build") === "pending") {
+        w.move({ stage: "build", status: "running", task, detail: "Worker is building" });
+      }
+      break;
+
+    case "task.status": {
+      const gateKey = rec.key?.startsWith("nm-") ? rec.key : null;
+      switch (rec.state) {
+        case "needs-decision":
+          if (gateKey) {
+            w.finish("build", task, "Worker finished building");
+            w.start("gate", task, "Running the no-mistakes gate");
+            w.move({ stage: "gate", status: "needs-human", task, gate_key: gateKey, detail: "The review gate needs a decision" });
+          } else if (w.status(w.active()) !== "needs-human") {
+            // A snapshot replay of the same decision has no key; it must not overwrite a stage that is already flagged.
+            w.move({ stage: w.active(), status: "needs-human", task, detail: "Worker needs a decision" });
+          }
+          break;
+
+        case "blocked":
+          if (w.status(w.active()) !== "needs-human") {
+            w.move({ stage: w.active(), status: "needs-human", task, detail: "Worker reports it is blocked" });
+          }
+          break;
+
+        case "resolved":
+          if (gateKey || w.status("gate") === "needs-human") {
+            w.move({ stage: "gate", status: "running", task, detail: "Gate decision recorded, the gate continues" });
+          } else if (w.status(w.active()) === "needs-human") {
+            w.move({ stage: w.active(), status: "running", task, detail: "Worker is continuing" });
+          }
+          break;
+
+        case "failed":
+          w.move({ stage: w.active(), status: "failed", task, detail: "Worker reported a failure" });
+          break;
+
+        case "done": {
+          const pr = extractPrUrl(rec.text);
+          if (pr) {
+            // "done: PR <url> checks green" is the worker's handoff after the gate and CI went through.
+            w.finish("build", task, "Worker finished building");
+            w.finish("gate", task, ctx.mode === "no-mistakes" ? "Gate passed" : `Gate not used in ${ctx.mode} mode`);
+            if (w.move({ stage: "pr_ci", status: "running", task, pr, detail: "PR opened, checks are green" })) {
+              effects.push({ type: "pr-check", task, pr });
+            }
+          } else if (w.status("build") === "running" || w.status("build") === "needs-human") {
+            w.move({ stage: "build", status: "done", task, detail: "Worker finished building" });
+            if (ctx.mode === "no-mistakes") {
+              if (w.move({ stage: "gate", status: "running", task, detail: "Running the no-mistakes gate" })) {
+                effects.push({ type: "nudge-gate", task });
+              }
+            } else {
+              w.finish("gate", task, `Gate not used in ${ctx.mode} mode`);
+            }
+          }
+          break;
+        }
+
+        default: // working, paused
+          if (w.status(w.active()) === "needs-human") {
+            w.move({ stage: w.active(), status: "running", task, detail: "Worker is continuing" });
+          } else if (w.status("build") === "awaiting-approval" || w.status("build") === "pending") {
+            w.move({ stage: "build", status: "running", task, detail: "Worker is building" });
+          }
+      }
+      break;
+    }
+
+    case "task.pr_ready":
+      w.finish("build", task, "Worker finished building");
+      w.finish("gate", task, ctx.mode === "no-mistakes" ? "Gate passed" : `Gate not used in ${ctx.mode} mode`);
+      w.start("pr_ci", task, "PR opened");
+      w.move({ stage: "pr_ci", status: "done", task, pr: rec.pr, detail: "PR is ready and checks are green" });
+      w.move({ stage: "merge", status: "awaiting-approval", detail: "Approve to merge the PR" });
+      break;
+
+    case "task.merged":
+      if (w.status("pr_ci") === "done" && w.status("merge") !== "done") {
+        // Merged through the factory (approved, then fm-pr-merge) or by someone on GitHub; either way it is done.
+        w.move({ stage: "merge", status: "done", task, pr: rec.pr ?? undefined, detail: "PR merged", external: w.status("merge") !== "running" });
+      }
+      break;
+
+    default: // task.cleaned_up changes no stage
+  }
+  return { events: w.events, effects };
+}

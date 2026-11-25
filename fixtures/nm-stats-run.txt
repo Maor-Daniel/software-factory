@@ -1,0 +1,16 @@
+run 01M8926RWTKKZYSHX4XNC4BHDD (completed), parked at gates 54.3s total
+"-" means the field was not reported for that invocation (unknown), which is distinct from a recorded 0.
+
+STEP           ROUND  PURPOSE                       AGENT   MODEL              SESSION  KEY               DURATION  MODEL  SUBPROC  RT  TOOLS (w/t/e/r/g/o)  FIND  WORK (f/l)  FALLBACK  EXIT
+review         1      review                        claude  claude-opus-5-5    cold     782c6d6f167ee29d  16.2s     -      -        -   -                    2     2/10        -         ok
+review         2      review-fix                    claude  claude-sonnet-5-5  started  99949edde7715d7b  6.5s      -      -        -   -                    -     2/10        -         ok
+review         2      review                        claude  claude-sonnet-5-5  cold     cc55e7f672d458ef  4.6s      -      -        -   -                    0     2/10        -         ok
+test           1      test                          claude  claude-sonnet-5-5  cold     a6387366a3e65aef  8.2s      -      -        -   -                    0     -           -         ok
+document+lint  1      housekeeping (document+lint)  claude  claude-sonnet-5-5  cold     d191e5563805d4e7  6s        -      -        -   -                    0     -           -         ok
+
+STEP           ROUND  PURPOSE                       SESSION  Δ IN (round)  Δ OUT  Δ CACHE RD  IN (raw)  OUT (raw)  CACHE RD (raw)  CACHE WR  FRESH IN  REASON
+review         1      review                        cold     116361        1156   87153       116361    1156       87153           29202     29208     -
+review         2      review-fix                    started  110713        452    69809       110713    452        69809           40898     40904     -
+review         2      review                        cold     75158         311    35365       75158     311        35365           39789     39793     -
+test           1      test                          cold     78243         840    35345       78243     840        35345           42894     42898     -
+document+lint  1      housekeeping (document+lint)  cold     105309        279    66354       105309    279        66354           38949     38955     -

@@ -38,9 +38,27 @@ export type FactoryManifest = z.infer<typeof FactoryManifestSchema>;
 
 export const AGENTS = ["claude", "codex", "opencode", "cursor", "other"] as const;
 
+export const MissionsSettingsSchema = z.object({
+  /**
+   * The coding agent firstmate launches in each worker. A value with a space is a raw launch command
+   * (an escape hatch for stand-in workers; the worker finds its task id in $FM_TASK_ID).
+   * It can only be set by editing this file, never over the API.
+   */
+  harness: z.string().min(1).default("claude"),
+  /**
+   * Real workers edit trust entries in ~/.claude.json and run unattended, so the factory refuses to start
+   * one until the user has acknowledged that. Raw-command harnesses do not need it.
+   */
+  real_workers_confirmed: z.boolean().default(false),
+  /** "auto" keeps Claude Code's permission prompts on. "skip-permissions" launches workers with --dangerously-skip-permissions. */
+  permission_mode: z.enum(["auto", "skip-permissions"]).default("auto"),
+});
+export type MissionsSettings = z.infer<typeof MissionsSettingsSchema>;
+
 export const SettingsSchema = z.object({
   port: z.number().int().min(1024).max(65535).default(4400),
   agents: z.array(z.enum(AGENTS)).min(1).default(["claude"]),
+  missions: MissionsSettingsSchema.default({ harness: "claude", real_workers_confirmed: false, permission_mode: "auto" }),
 });
 export type Settings = z.infer<typeof SettingsSchema>;
 

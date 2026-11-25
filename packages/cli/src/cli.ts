@@ -7,22 +7,30 @@ import {
   ExportBlockedError,
   FactoryError,
   FactoryHome,
+  FirstmateRunner,
   type Inventory,
   type SkillScope,
   type SkillsContext,
   adoptSkill,
   defaultGlobalSkillsDir,
   exportHome,
+  firstmateRoot,
   getLocalPaths,
   importBundle,
+  installFirstmate,
   installSkill,
   inventory,
+  listItems,
   listProjects,
   readSettings,
+  readStageEvents,
+  readStagesConfig,
+  foldEvents,
   registerProject,
   reindex,
   runDoctor,
   uninstallSkill,
+  updateMissionsSettings,
 } from "@factory/core";
 import { startServer } from "@factory/server";
 
@@ -47,6 +55,11 @@ Commands:
   skills adopt <name>      Copy an existing skill into the factory
   skills install <name>    Copy a factory skill into its skill folder (--overwrite to replace edits)
   skills uninstall <name>  Remove an installed skill (--force to discard edits)
+  missions status          Check what is needed to run missions (firstmate, tmux, treehouse, jq, the agent)
+  missions setup           Fetch firstmate into the factory (a deliberate step: it is third-party code the factory will run)
+  missions enable-real-workers --yes
+                           Allow real coding agents to run as workers (read the warning it prints first)
+  items list [--project N] Show work items and where they are in the pipeline
 
 Options:
   --home DIR               Factory home (default: $FACTORY_HOME or ~/.software-factory)
@@ -98,6 +111,7 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
         name: { type: "string" },
         overwrite: { type: "boolean" },
         force: { type: "boolean" },
+        yes: { type: "boolean" },
         "allow-secrets": { type: "boolean" },
         help: { type: "boolean", short: "h" },
       },
@@ -263,6 +277,66 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
         }
         io.err("error: use `skills list`, `skills adopt <name>`, `skills install <name>` or `skills uninstall <name>`");
         return 2;
+      }
+
+      case "missions": {
+        const [sub] = rest;
+        const home = await FactoryHome.open(homeDir);
+        const runner = new FirstmateRunner({ home, env });
+
+        if (sub === "status") {
+          const checks = await runner.preflight();
+          for (const c of checks) io.out(`${c.ok ? "ok  " : c.required ? "FAIL" : "warn"}  ${c.id.padEnd(13)} ${c.detail}`);
+          const m = (await readSettings(home)).missions;
+          io.out(`harness: ${m.harness}   real workers enabled: ${m.real_workers_confirmed ? "yes" : "no"}   permission mode: ${m.permission_mode}`);
+          return checks.some((c) => c.required && !c.ok) ? 1 : 0;
+        }
+
+        if (sub === "setup") {
+          const root = firstmateRoot(home, env);
+          io.out(`Fetching firstmate into ${root}`);
+          const res = await installFirstmate(home, { env });
+          io.out(
+            res.installed
+              ? `Installed firstmate at commit ${res.commit}. It is third-party code that the factory will run, so review it first: ${res.root}`
+              : `firstmate is already installed at commit ${res.commit}`,
+          );
+          io.out("Next: `factory missions status`");
+          return 0;
+        }
+
+        if (sub === "enable-real-workers") {
+          io.out("Real workers are coding agents (for example Claude Code) that firstmate starts and leaves running unattended.");
+          io.out("Starting one edits trust entries in ~/.claude.json, and the agent can change files and run commands in its own worktree.");
+          if (!values.yes) {
+            io.err("Nothing was changed. Re-run with --yes to allow it.");
+            return 2;
+          }
+          await updateMissionsSettings(home, { real_workers_confirmed: true });
+          io.out("Real workers are enabled. Claude Code keeps its permission prompts on unless you set permission_mode to skip-permissions in config/settings.yaml.");
+          return 0;
+        }
+
+        io.err("error: use `missions status`, `missions setup` or `missions enable-real-workers --yes`");
+        return 2;
+      }
+
+      case "items": {
+        const [sub] = rest;
+        if (sub !== "list") {
+          io.err("error: use `items list`");
+          return 2;
+        }
+        const home = await FactoryHome.open(homeDir);
+        const config = await readStagesConfig(home);
+        const items = await listItems(home, values.project);
+        if (items.length === 0) io.out("No items yet. Create one in the web UI.");
+        for (const item of items) {
+          const state = foldEvents(config, await readStageEvents(home, item));
+          const here = state.current ? `${state.current}: ${state.stages[state.current].status}` : "done";
+          io.out(`${item.id}  ${item.project.padEnd(16)} ${here.padEnd(26)} ${item.title}`);
+        }
+        return 0;
       }
 
       default:

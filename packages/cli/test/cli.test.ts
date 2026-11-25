@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { FactoryHome, addReference, saveProject } from "@factory/core";
+import { FactoryHome, addReference, createItem, saveProject } from "@factory/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { run } from "../src/cli";
 
@@ -195,6 +195,61 @@ describe("factory CLI", () => {
       expect(out).toMatch(/release-notes\s+unmanaged/);
       expect(out).not.toContain("lavish");
       expect((await cli(["skills", "adopt", "release-notes", "--project", "acme-web", "--home", home], env)).code).toBe(0);
+    });
+  });
+
+  describe("missions and items", () => {
+    async function setup() {
+      const home = path.join(base, "home");
+      await cli(["init", "--home", home]);
+      return home;
+    }
+
+    it("reports what is missing for missions, with the fix, and a failing exit code", async () => {
+      const home = await setup();
+      const res = await cli(["missions", "status", "--home", home], { PATH: "" });
+      expect(res.code).toBe(1);
+      expect(res.out).toMatch(/FAIL\s+firstmate\s+firstmate is not at .*factory missions setup/);
+      expect(res.out).toMatch(/FAIL\s+tmux\s+tmux not found. Install it/);
+      expect(res.out).toContain("real workers enabled: no");
+    });
+
+    it("sets firstmate up only when asked, and says so when it is already there", async () => {
+      const home = await setup();
+      const clone = path.join(base, "firstmate-clone");
+      await mkdir(clone, { recursive: true });
+      await sh("git", ["-C", clone, "init", "-q", "-b", "main"]);
+      await sh("git", ["-C", clone, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "x"]);
+      const res = await cli(["missions", "setup", "--home", home], { FACTORY_FIRSTMATE_DIR: clone });
+      expect(res.code).toBe(0);
+      expect(res.out).toMatch(/already installed at commit [0-9a-f]+/);
+    });
+
+    it("needs --yes, and a warning, before real workers are enabled", async () => {
+      const home = await setup();
+      const refused = await cli(["missions", "enable-real-workers", "--home", home]);
+      expect(refused.code).toBe(2);
+      expect(refused.out).toContain("~/.claude.json");
+      expect(refused.err).toContain("Nothing was changed");
+      expect((await cli(["missions", "status", "--home", home], { PATH: "" })).out).toContain("real workers enabled: no");
+
+      const allowed = await cli(["missions", "enable-real-workers", "--yes", "--home", home]);
+      expect(allowed.code).toBe(0);
+      expect((await cli(["missions", "status", "--home", home], { PATH: "" })).out).toContain("real workers enabled: yes");
+      expect((await cli(["missions", "--home", home])).code).toBe(2);
+    });
+
+    it("lists items with the stage they are at", async () => {
+      const home = await setup();
+      expect((await cli(["items", "list", "--home", home])).out).toContain("No items yet");
+      const opened = await FactoryHome.open(home);
+      await saveProject(opened, { name: "acme-web", remote: "git@github.com:acme/web.git" });
+      const item = await createItem(opened, { project: "acme-web", title: "Add OAuth login", idea: "Sign in with Google." });
+
+      const res = await cli(["items", "list", "--home", home]);
+      expect(res.out).toMatch(new RegExp(`${item.id}\\s+acme-web\\s+plan: pending\\s+Add OAuth login`));
+      expect((await cli(["items", "list", "--project", "other", "--home", home])).out).toContain("No items yet");
+      expect((await cli(["items", "show", "--home", home])).code).toBe(2);
     });
   });
 

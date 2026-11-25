@@ -1,0 +1,30 @@
+treehouse get
+<USER>@<HOST> spike-calc % treehouse get
+🌳 Setting up worktree...
+🌳 Entered worktree at ~/.treehouse/spike-calc-c68f84/1/spike-calc. Type 'exit'
+to return.
+<USER>@<HOST> spike-calc % cd -- '<HOME>/sw-fa
+ctory-spike/fake-home/.treehouse/spike-calc-c68f84/1/spike-calc'
+<USER>@<HOST> spike-calc % export GOTMPDIR=/tmp/fm-e3-stub
+/gotmp
+<USER>@<HOST> spike-calc % export COMPACT_ADVISER_DISABLE=
+1
+<USER>@<HOST> spike-calc % export FM_TASK_ID=e3-stub
+<USER>@<HOST> spike-calc % . '/tmp/fm-e3-stub+841303e9d395
+acbb2bf7f25a86293335d04ae78b8a0aa4cc34357eae65372005/launch.s1795601316.24307.17
+266.sh'
+STUB WORKER e3-stub
+pwd=<HOME>/sw-factory-spike/fake-home/.treehouse/spike-calc-c68f84/1
+/spike-calc
+toplevel=<HOME>/sw-factory-spike/fake-home/.treehouse/spike-calc-c68
+f84/1/spike-calc
+branch=HEAD
+FM_BIN=<HOME>/sw-factory-spike/firstmate/bin
+FM_HOME=<HOME>/sw-factory-spike/fm-home
+FM_TASK_ID=e3-stub
+FM_TASK_INBOX=<HOME>/sw-factory-spike/fm-home/state/e3-stub.inbox
+HOME=<HOME>/sw-factory-spike/fake-home
+: Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 'e3-stub.in
+box' steering inbox, read and act on each in numeric order, then mv each into it
+s handled/.
+

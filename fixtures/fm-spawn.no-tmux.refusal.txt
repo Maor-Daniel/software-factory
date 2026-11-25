@@ -1,0 +1,8 @@
+# command: FM_HOME=<fm-home> fm-spawn.sh e3-divide <fm-home>/projects/spike-calc --mode no-mistakes --yolo off --harness claude
+# env: no tmux, no treehouse, no tasks-axi on PATH; HOME redirected; no primary agent running
+# exit: 1
+# --- stdout (empty)
+# --- stderr
+<HOME>/sw-factory-spike/firstmate/bin/backends/tmux.sh: line 97: tmux: command not found
+<HOME>/sw-factory-spike/firstmate/bin/backends/tmux.sh: line 119: tmux: command not found
+<HOME>/sw-factory-spike/firstmate/bin/backends/tmux.sh: line 123: tmux: command not found

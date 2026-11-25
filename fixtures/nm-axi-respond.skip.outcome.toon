@@ -1,0 +1,21 @@
+run:
+  id: "01M892BMXN4J31Z3PJVQMH3YKV"
+  branch: feature/negate
+  status: failed
+  head: 24d83c83
+  head_sha: 24d83c83ecde9aca08af5f60ccdda95848e75bd4
+  verification_plan: none
+  findings: 1 awaiting
+  steps[9]{step,status,findings,duration_ms}:
+    intent,completed,0,0
+    rebase,completed,0,510
+    review,failed,1,7741
+    test,pending,0,0
+    document,pending,0,0
+    lint,pending,0,0
+    push,pending,0,0
+    pr,pending,0,0
+    ci,pending,0,0
+outcome: failed
+error: "review skip prevents push: run has no durably recorded review-approved head while Push is scheduled; rerun Review and use --action approve to decline findings, or --action fix with --ignore to decline individual findings"
+help[1]: "Commit post-pipeline follow-up work on top of the existing branch so every pipeline fix commit remains present. Never abort-and-restart, reset, or replace the branch in a way that drops prior gate-fix commits."

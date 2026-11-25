@@ -3,9 +3,9 @@
 A local web app that manages agent skills, runs coding missions through [firstmate](https://github.com/kunchenguid/firstmate), and gates changes through [no-mistakes](https://github.com/kunchenguid/no-mistakes).
 It also shows per-repo activity, keeps a library of design references, and keeps everything in one folder you can export to another machine.
 
-**Status:** milestones M1 (skeleton, export/import, doctor, web shell) and M2 (skills manager).
-The pipeline, gate view, activity and references are later milestones.
-The firstmate and no-mistakes integration spike (M0) runs separately and writes `fixtures/` and `docs/adapter-contracts.md`.
+**Status:** milestones M1 (skeleton, export/import, doctor, web shell), M2 (skills manager) and M3 (projects, pipeline, missions).
+The no-mistakes gate view, activity and references are later milestones.
+The adapters follow `docs/adapter-contracts.md`, which comes from the M0 spike and its real captured output in `fixtures/`.
 
 ## Quick start
 
@@ -46,6 +46,37 @@ How the factory treats what it finds in a skill folder:
 - Skills owned by other tools (such as `no-mistakes`) and app-managed folders (such as `synced`) are shown read-only.
 - Overwriting anything the factory did not write itself always needs an explicit confirmation.
 
+## Pipeline and missions
+
+A work item moves through six stages: Brief, Plan, Build, Gate, PR and CI, Merge.
+You approve entering Build (the plan) and entering Merge.
+Which stages need approval is set in `config/stages.yaml`.
+
+The factory runs coding missions by acting as the first mate of [firstmate](https://github.com/kunchenguid/firstmate).
+It calls firstmate's helper scripts itself, with no primary agent, as the M0 spike verified.
+
+```bash
+npm run factory -- missions status                 # what is missing: firstmate, tmux, treehouse, jq, the agent
+npm run factory -- missions setup                  # fetch firstmate at the commit the contract was verified against
+npm run factory -- missions enable-real-workers --yes   # read the warning it prints first
+npm run factory -- items list
+```
+
+Things to know:
+
+- `missions setup` is a deliberate step, because firstmate is third-party code that the factory will run.
+- Install `tmux`, `treehouse` and `jq` yourself (`missions status` prints the exact commands).
+- Real workers are coding agents such as Claude Code that run unattended.
+- Starting one edits trust entries in `~/.claude.json`, so the factory refuses to start any until you say yes.
+- By default Claude Code keeps its permission prompts on.
+- Set `permission_mode: skip-permissions` under `missions` in `config/settings.yaml` only if you want `--dangerously-skip-permissions`.
+- Workers branch from a clone kept in `.local/fm-home/projects`, never from your own checkout.
+- firstmate gets its own tmux server and its own home (`.local/fm-home`), which holds verbatim worker output and is never exported.
+- Each item is stored under `projects/<project>/items/<id>/` as `item.yaml`, an append-only `stages.jsonl`, `brief.md` and `plan.md`.
+- The stage log only holds facts the factory wrote, never a worker's own words.
+- The `harness` setting can be a raw launch command (it contains a space), which is how stand-in workers are used for testing.
+  The worker finds its task id in `$FM_TASK_ID`.
+
 ## Moving to another machine
 
 ```bash
@@ -57,14 +88,14 @@ npm run factory -- doctor
 - The bundle has a `manifest.json` with a sha256 per file.
 - Import verifies everything before it writes anything.
 - Export runs a secret scan first and refuses if it finds a token or key (`--allow-secrets` overrides).
-- Never exported: `.cache/`, `.secret/`, `.tools/` and `.local/` (index, API token, cloned tools, local checkout paths, skill install records).
+- Never exported: `.cache/`, `.secret/`, `.tools/` and `.local/` (index, API token, cloned tools, local checkout paths, skill install records, firstmate's home).
 - Projects are identified by remote URL, and after an import the CLI lists which ones still need a local checkout.
 - After an import every skill shows as not installed until you install it into the new machine's skill folders.
 
 ## Layout
 
 ```
-packages/core     FactoryHome (the folder layout), schemas, skills, export/import, secret scan, SQLite index, doctor
+packages/core     FactoryHome (the folder layout), schemas, skills, pipeline, firstmate adapter, export/import, secret scan, SQLite index, doctor
 packages/server   Hono API on 127.0.0.1: bearer token, Host/Origin guard, SSE, static UI
 packages/web      React + Vite + Tailwind/DaisyUI
 packages/cli      the `factory` command

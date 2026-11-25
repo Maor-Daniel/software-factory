@@ -1,0 +1,1 @@
+spawned e3-stub harness=stub-worker.sh kind=ship mode=no-mistakes yolo=off window=firstmate:fm-e3-stub worktree=<HOME>/sw-factory-spike/fake-home/.treehouse/spike-calc-c68f84/1/spike-calc

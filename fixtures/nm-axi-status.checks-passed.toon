@@ -1,0 +1,23 @@
+run:
+  id: "01M893YKM148B95R9AN2JNNXWP"
+  branch: feature/multiply
+  status: running
+  head: 0f26435c
+  head_sha: 0f26435cad86f00263cf7c191c8914fee3155051
+  verification_plan: none
+  pr: "https://github.com/<GH_USER>/sf-m0-spike-20261125/pull/1"
+  findings: none
+  steps[9]{step,status,findings,duration_ms}:
+    intent,completed,0,0
+    rebase,completed,0,2444
+    review,completed,0,6443
+    test,completed,0,12380
+    document,completed,0,7738
+    lint,completed,0,1217
+    push,completed,0,6733
+    pr,completed,0,9982
+    ci,running,0,0
+  shared_work[1]{attributed_to,scope,duration_ms}:
+    document,document+lint housekeeping,7738
+  active_steps[1]{step,status,active_for,round_active_for,last_activity,agent_pid,round}:
+    ci,running,1m3s,1m3s,"19s ago: log: all CI checks passed - still monitoring until merged or closed","",starting

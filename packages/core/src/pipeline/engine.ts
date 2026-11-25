@@ -1,0 +1,122 @@
+import { type StagesConfig } from "../schemas";
+import type { ItemState, StageEvent, StageEventInput, StageId, StageState, StageStatus } from "./types";
+
+type StatusEvent = Extract<StageEvent, { type: "stage.status" }>;
+
+function blank(): StageState {
+  return { status: "pending", detail: null, task: null, gate_key: null, approved: false, since: null };
+}
+
+export function emptyState(config: StagesConfig): ItemState {
+  const stages = {} as Record<StageId, StageState>;
+  for (const s of config.stages) stages[s.id] = blank();
+  return { stages, current: config.stages[0]?.id ?? null, pr: null, stopped: false };
+}
+
+function currentStage(config: StagesConfig, stages: Record<StageId, StageState>): StageId | null {
+  for (const s of config.stages) if (stages[s.id]?.status !== "done") return s.id;
+  return null;
+}
+
+/** Apply one event. Folding never throws: a log written by an older or newer factory must still be readable. */
+export function applyEvent(config: StagesConfig, state: ItemState, event: StageEvent | (StageEventInput & { ts?: string })): ItemState {
+  const stages = { ...state.stages };
+  let pr = state.pr;
+  let stopped = state.stopped;
+  const ts = "ts" in event && event.ts ? event.ts : null;
+
+  if (event.type === "stage.status") {
+    const prev = stages[event.stage] ?? blank();
+    stages[event.stage] = {
+      status: event.status,
+      detail: event.detail ?? null,
+      task: event.task ?? prev.task,
+      gate_key: event.status === "needs-human" ? (event.gate_key ?? prev.gate_key) : null,
+      approved: event.status === "pending" || event.status === "awaiting-approval" || event.status === "failed" ? false : prev.approved,
+      since: ts,
+    };
+    if (event.pr) pr = event.pr;
+    if (event.status === "running" || event.status === "done") stopped = false;
+  } else if (event.type === "approval") {
+    const prev = stages[event.stage] ?? blank();
+    if (event.decision === "approved") {
+      stages[event.stage] = { ...prev, approved: true, since: ts ?? prev.since };
+    } else {
+      stages[event.stage] = {
+        ...prev,
+        status: "failed",
+        detail: event.reason ? `Rejected: ${event.reason}` : "Rejected",
+        approved: false,
+        since: ts ?? prev.since,
+      };
+      stopped = true;
+    }
+  }
+  return { stages, current: currentStage(config, stages), pr, stopped };
+}
+
+export function foldEvents(config: StagesConfig, events: StageEvent[]): ItemState {
+  return events.reduce((state, e) => applyEvent(config, state, e), emptyState(config));
+}
+
+function stageIndex(config: StagesConfig, id: StageId): number {
+  return config.stages.findIndex((s) => s.id === id);
+}
+
+/** True when the event would not change anything, so it need not be written. */
+export function isNoop(state: ItemState, event: StageEventInput): boolean {
+  if (event.type !== "stage.status") return false;
+  const s = state.stages[event.stage];
+  if (!s) return false;
+  return (
+    s.status === event.status &&
+    s.detail === (event.detail ?? null) &&
+    (event.task === undefined || s.task === event.task) &&
+    (event.status !== "needs-human" || event.gate_key === undefined || s.gate_key === event.gate_key) &&
+    (event.pr === undefined || state.pr === event.pr)
+  );
+}
+
+const FROM: Record<StageStatus, StageStatus[]> = {
+  pending: [],
+  "awaiting-approval": ["pending", "failed"],
+  running: ["pending", "awaiting-approval", "needs-human", "failed", "running"],
+  "needs-human": ["running", "needs-human"],
+  done: ["running", "needs-human", "done"],
+  failed: ["running", "needs-human", "awaiting-approval", "failed"],
+};
+
+/** Why an event is not allowed, or null when it is. The log only ever contains events that pass this check. */
+export function checkEvent(config: StagesConfig, state: ItemState, event: StageEventInput): string | null {
+  if (event.type === "note") return null;
+
+  const idx = stageIndex(config, event.stage);
+  if (idx === -1) return `Unknown stage: ${event.stage}`;
+  const stage = config.stages[idx];
+  const here = state.stages[event.stage];
+  if (!stage || !here) return `Unknown stage: ${event.stage}`;
+
+  if (event.type === "approval") {
+    if (state.stopped && event.decision === "approved") return "This item was rejected. Retry it before approving anything";
+    if (here.status !== "awaiting-approval") return `${stage.title} is not waiting for approval`;
+    return null;
+  }
+
+  if (state.stopped && event.status !== "failed") return "This item was rejected. Retry it before it can move on";
+  if (event.status === "pending") return "A stage cannot go back to pending";
+
+  const earlier = config.stages.slice(0, idx);
+  const blocker = earlier.find((s) => state.stages[s.id]?.status !== "done");
+  if (blocker) return `${blocker.title} must finish before ${stage.title}`;
+
+  if (!event.external && !FROM[event.status].includes(here.status)) {
+    return `${stage.title} cannot go from ${here.status} to ${event.status}`;
+  }
+  if (event.status === "awaiting-approval" && stage.approval_to_enter !== "manual") {
+    return `${stage.title} does not need approval`;
+  }
+  if (event.status === "running" && stage.approval_to_enter === "manual" && !here.approved && !event.external) {
+    return `${stage.title} needs approval before it can start`;
+  }
+  return null;
+}

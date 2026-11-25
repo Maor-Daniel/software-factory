@@ -1,0 +1,80 @@
+import { z } from "zod";
+import { FactoryError } from "../../errors";
+import type { LedgerRecord } from "./records";
+
+/**
+ * `fm-fleet-snapshot.sh --json`, schema fm-fleet-snapshot.v1 (docs/adapter-contracts.md 4.5).
+ * Rows grow fields over time, so everything is `.passthrough()` and only what the factory reads is required.
+ */
+const LastEvent = z
+  .object({
+    state: z.string(),
+    note: z.string().nullable().optional(),
+    age_seconds: z.number().nullable().optional(),
+  })
+  .passthrough();
+
+export const SnapshotTaskSchema = z
+  .object({
+    id: z.string(),
+    kind: z.string(),
+    harness: z.string().nullable().optional(),
+    mode: z.string().nullable().optional(),
+    branch: z.string().nullable().optional(),
+    paths: z
+      .object({
+        status_log: z.object({ last_event: LastEvent.nullable().optional() }).passthrough().nullable().optional(),
+        report: z.object({ path: z.string().nullable().optional(), present: z.boolean().optional() }).passthrough().nullable().optional(),
+      })
+      .passthrough()
+      .nullable()
+      .optional(),
+    /** Liveness hint only. For a raw-command worker it stays "unknown" even when the task is done. */
+    current_state: z.object({ state: z.string() }).passthrough().nullable().optional(),
+    pr: z.object({ url: z.string().nullable().optional() }).passthrough().nullable().optional(),
+  })
+  .passthrough();
+export type SnapshotTask = z.infer<typeof SnapshotTaskSchema>;
+
+export const SnapshotSchema = z
+  .object({
+    schema: z.literal("fm-fleet-snapshot.v1"),
+    generated: z.string(),
+    tasks: z.array(SnapshotTaskSchema),
+  })
+  .passthrough();
+export type FleetSnapshot = z.infer<typeof SnapshotSchema>;
+
+export function parseSnapshot(text: string): FleetSnapshot {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new FactoryError("mission-failed", "The firstmate snapshot is not valid JSON");
+  }
+  const parsed = SnapshotSchema.safeParse(raw);
+  if (!parsed.success) {
+    const schema = (raw as { schema?: unknown } | null)?.schema;
+    throw new FactoryError(
+      "mission-failed",
+      schema === "fm-fleet-snapshot.v1"
+        ? "The firstmate snapshot has an unexpected shape"
+        : `The firstmate snapshot uses an unsupported schema: ${String(schema)}`,
+    );
+  }
+  return parsed.data;
+}
+
+/**
+ * What a snapshot row says, as ledger records, so a dropped ledger line is healed by replaying them through the same logic.
+ * The folding is idempotent, so records the ledger already delivered change nothing.
+ */
+export function recordsFromSnapshotRow(row: SnapshotTask, now = Math.floor(Date.now() / 1000)): LedgerRecord[] {
+  const out: LedgerRecord[] = [
+    { v: 1, ts: now, event: "task.dispatched", task: row.id, kind: row.kind, project: "", harness: row.harness ?? null },
+  ];
+  const last = row.paths?.status_log?.last_event;
+  if (last) out.push({ v: 1, ts: now, event: "task.status", task: row.id, state: last.state, key: null, text: last.note ?? "" });
+  if (row.pr?.url) out.push({ v: 1, ts: now, event: "task.pr_ready", task: row.id, pr: row.pr.url });
+  return out;
+}

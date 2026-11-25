@@ -2,12 +2,20 @@ import {
   type ErrorCode,
   FactoryError,
   type FactoryHome,
+  FirstmateRunner,
   GLOBAL_SCOPE,
+  type MissionRunner,
+  type PipelineEvent,
+  PipelineService,
+  STAGE_IDS,
   type SkillScope,
   type SkillsContext,
+  type SupervisorStatus,
   adoptSkill,
+  checkGateReadiness,
   defaultGlobalSkillsDir,
   deleteSkill,
+  getLocalPaths,
   getSkillDetail,
   installSkill,
   inventory,
@@ -15,9 +23,11 @@ import {
   listReferences,
   listUnmappedProjects,
   planInstall,
+  readSettings,
   runDoctor,
   saveSkillMd,
   uninstallSkill,
+  updateMissionsSettings,
 } from "@factory/core";
 import { Hono } from "hono";
 import type { Context } from "hono";
@@ -37,19 +47,46 @@ export interface AppOptions {
   webRoot?: string;
   /** The agent's global skill folder. Defaults to ~/.claude/skills (or $CLAUDE_CONFIG_DIR/skills). */
   globalSkillsDir?: string;
+  /** Runs missions. Defaults to firstmate driven headless from FACTORY_HOME. */
+  runner?: MissionRunner;
+  pipeline?: PipelineService;
+  /** Reports the state of the background loop that follows firstmate. */
+  supervisorStatus?: () => SupervisorStatus | null;
   version?: string;
 }
 
-const STATUS: Partial<Record<ErrorCode, 404 | 409>> = {
+const STATUS: Partial<Record<ErrorCode, 404 | 409 | 502 | 503>> = {
   "skill-not-found": 404,
+  "item-not-found": 404,
   "home-missing": 404,
   "skill-conflict": 409,
   "skill-exists": 409,
+  "pipeline-invalid": 409,
+  "missions-not-confirmed": 409,
+  "mission-deferred": 409,
+  "missions-unavailable": 503,
+  "mission-failed": 502,
 };
 
 const SaveBody = z.object({ content: z.string() }).strict();
 const InstallBody = z.object({ overwrite: z.boolean().optional() }).strict();
 const UninstallBody = z.object({ force: z.boolean().optional() }).strict();
+
+const Stage = z.enum(STAGE_IDS);
+const NewItemBody = z
+  .object({
+    project: z.string(),
+    title: z.string(),
+    idea: z.string(),
+    references: z.array(z.string()).max(50).optional(),
+    skills: z.array(z.string()).max(50).optional(),
+  })
+  .strict();
+const ApproveBody = z.object({ stage: Stage }).strict();
+const RejectBody = z.object({ stage: Stage, reason: z.string().max(500).optional() }).strict();
+const SteerBody = z.object({ text: z.string().min(1).max(4000), answers_gate: z.boolean().optional() }).strict();
+const ControlBody = z.object({ action: z.enum(["interrupt", "exit", "relaunch"]) }).strict();
+const ConfirmBody = z.object({ acknowledge: z.literal(true), permission_mode: z.enum(["auto", "skip-permissions"]).optional() }).strict();
 
 async function body<S extends z.ZodType>(c: Context, schema: S): Promise<z.output<S>> {
   const raw = await c.req.text();
@@ -60,6 +97,15 @@ export function createApp(opts: AppOptions): Hono {
   const { home } = opts;
   const hub = opts.hub ?? new EventHub();
   const ctx: SkillsContext = { home, globalDir: opts.globalSkillsDir ?? defaultGlobalSkillsDir() };
+  const runner = opts.runner ?? new FirstmateRunner({ home });
+  const pipeline =
+    opts.pipeline ??
+    new PipelineService({
+      home,
+      runner,
+      globalSkillsDir: ctx.globalDir,
+      publish: (e: PipelineEvent) => hub.publish({ type: e.type, data: e.data }),
+    });
   const app = new Hono();
 
   app.use("*", hostOriginGuard(() => opts.allowedHosts));
@@ -77,8 +123,22 @@ export function createApp(opts: AppOptions): Hono {
   app.get("/api/doctor", async (c) => c.json(await runDoctor(home)));
 
   app.get("/api/projects", async (c) =>
-    c.json({ projects: await listProjects(home), unmapped: await listUnmappedProjects(home) }),
+    c.json({
+      projects: await listProjects(home),
+      unmapped: await listUnmappedProjects(home),
+      checkouts: await getLocalPaths(home),
+    }),
   );
+
+  // Read-only checks of whether a checkout can go through the no-mistakes gate. This talks to the remote, so it is on demand.
+  app.get("/api/projects/:name/gate", async (c) => {
+    const name = c.req.param("name");
+    const project = (await listProjects(home)).find((p) => p.name === name);
+    if (!project) throw new FactoryError("project-invalid", `Unknown project: ${name}`);
+    const checkout = (await getLocalPaths(home))[name];
+    if (!checkout) throw new FactoryError("project-invalid", `${name} has no checkout on this machine`);
+    return c.json(await checkGateReadiness(project, checkout));
+  });
 
   app.get("/api/references", async (c) => c.json({ references: await listReferences(home) }));
 
@@ -136,6 +196,60 @@ export function createApp(opts: AppOptions): Hono {
       }
     }),
   );
+
+  // ---- pipeline -------------------------------------------------------------
+  app.get("/api/items", async (c) => c.json({ items: await pipeline.list(c.req.query("project") || undefined) }));
+
+  app.post("/api/items", async (c) => c.json(await pipeline.create(await body(c, NewItemBody)), 201));
+
+  app.get("/api/items/:id", async (c) => c.json(await pipeline.get(c.req.param("id"))));
+
+  app.post("/api/items/:id/start", async (c) => c.json(await pipeline.start(c.req.param("id"))));
+
+  app.post("/api/items/:id/approve", async (c) => {
+    const { stage } = await body(c, ApproveBody);
+    return c.json(await pipeline.approve(c.req.param("id"), stage));
+  });
+
+  app.post("/api/items/:id/reject", async (c) => {
+    const { stage, reason } = await body(c, RejectBody);
+    return c.json(await pipeline.reject(c.req.param("id"), stage, reason));
+  });
+
+  app.post("/api/items/:id/steer", async (c) => {
+    const { text, answers_gate } = await body(c, SteerBody);
+    await pipeline.steer(c.req.param("id"), text, { answersGate: answers_gate });
+    return c.json({ ok: true });
+  });
+
+  // A tail of the worker's terminal. It is verbatim worker output, so it is sent as plain text for the UI to show as text only.
+  app.get("/api/items/:id/peek", async (c) => {
+    const lines = Math.min(Math.max(Number(c.req.query("lines") ?? 40) || 40, 1), 200);
+    return c.json({ text: await pipeline.peek(c.req.param("id"), lines) });
+  });
+
+  app.post("/api/items/:id/control", async (c) => {
+    const { action } = await body(c, ControlBody);
+    await pipeline.control(c.req.param("id"), action);
+    return c.json({ ok: true });
+  });
+
+  // ---- missions -------------------------------------------------------------
+  app.get("/api/missions", async (c) => {
+    const [checks, settings] = await Promise.all([runner.preflight(), readSettings(home)]);
+    return c.json({
+      checks,
+      settings: settings.missions,
+      supervisor: opts.supervisorStatus?.() ?? null,
+    });
+  });
+
+  // Real workers edit trust entries in ~/.claude.json and run unattended. This is where the user says that is fine.
+  app.post("/api/missions/confirm", async (c) => {
+    const { permission_mode } = await body(c, ConfirmBody);
+    const next = await updateMissionsSettings(home, { real_workers_confirmed: true, ...(permission_mode ? { permission_mode } : {}) });
+    return c.json({ settings: next.missions });
+  });
 
   app.all("/api/*", (c) => c.json({ error: "not found" }, 404));
 

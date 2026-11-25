@@ -1,0 +1,9 @@
+{"v":1,"ts":1795600734,"event":"task.dispatched","task":"e3-divide","kind":"ship","project":"spike-calc","harness":"claude","model":null}
+{"v":1,"ts":1795600734,"event":"task.status","task":"e3-divide","state":"working","key":null,"text":" setup complete, branch fm/e3-divide created"}
+{"v":1,"ts":1795600734,"event":"task.status","task":"e3-divide","state":"paused","key":null,"text":" waiting on no-mistakes run until review gate"}
+{"v":1,"ts":1795600735,"event":"task.status","task":"e3-divide","state":"needs-decision","key":"nm-01M8926RWTKKZYSHX4XNC4BHDD-review","text":" ask-user findings=remove-subtract,divide-by-zero-untested file=<HOME>/sw-factory-spike/fm-home/data/e3-divide/nm-01M8926RWTKKZYSHX4XNC4BHDD-findings.txt"}
+{"v":1,"ts":1795600735,"event":"task.status","task":"e3-divide","state":"resolved","key":"nm-01M8926RWTKKZYSHX4XNC4BHDD-review","text":" fix remove-subtract, ignore the rest"}
+{"v":1,"ts":1795600735,"event":"task.status","task":"e3-divide","state":"blocked","key":null,"text":" simulated line written without the ledger hook"}
+{"v":1,"ts":1795600735,"event":"task.pr_ready","task":"e3-divide","pr":"https://github.com/example/throwaway/pull/1"}
+{"v":1,"ts":1795600736,"event":"task.merged","task":"e3-divide","via":"pr","pr":"https://github.com/example/throwaway/pull/1"}
+{"v":1,"ts":1795600736,"event":"task.cleaned_up","task":"e3-divide"}

@@ -1,0 +1,11 @@
+step: ci
+run: "01M893YKM148B95R9AN2JNNXWP"
+lines: 7 total
+log[7]{line}:
+  "monitoring CI for PR #1 (timeout: 168h0m0s)..."
+  ""
+  "CI repair policy: publish a repair whose continuity with the reviewed head is provable, otherwise restart validation from Review (ci.revalidate_repairs: false)"
+  ""
+  "CI checks running, waiting for results..."
+  ""
+  all CI checks passed - still monitoring until merged or closed

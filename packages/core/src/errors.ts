@@ -15,7 +15,13 @@ export type ErrorCode =
   | "skill-unsafe"
   | "skill-blocked"
   | "skill-conflict"
-  | "project-invalid";
+  | "project-invalid"
+  | "item-not-found"
+  | "pipeline-invalid"
+  | "missions-unavailable"
+  | "missions-not-confirmed"
+  | "mission-failed"
+  | "mission-deferred";
 
 /** Every error the core raises on purpose carries a stable code so the CLI and API can map it. */
 export class FactoryError extends Error {

@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "run_id": "01M8926RWTKKZYSHX4XNC4BHDD",
+  "step": "test",
+  "rounds": [
+    {
+      "round": 1,
+      "trigger": "initial",
+      "summary": "divide added additively; add and subtract preserved.",
+      "findings": null,
+      "selected_finding_ids": null,
+      "selection_source": null,
+      "response_origin": "unknown",
+      "user_findings": null,
+      "fix_summary": null,
+      "duration_ms": 8780,
+      "created_at": 1795600730
+    }
+  ]
+}

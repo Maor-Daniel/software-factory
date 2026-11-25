@@ -1,0 +1,10 @@
+# fm-teardown.sh e3-stub  (exit 0). stdout:
+🌳 Worktree returned to pool.
+spike-calc: already current
+teardown e3-stub complete (window firstmate:fm-e3-stub, worktree <HOME>/sw-factory-spike/fake-home/.treehouse/spike-calc-c68f84/1/spike-calc)
+Backlog: e3-stub just finished (this home keeps no markdown backlog at <HOME>/sw-factory-spike/fm-home/data/backlog.md). Update <HOME>/sw-factory-spike/fm-home/data/backlog.md - move e3-stub to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+# stderr:
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+teardown: reaping leaked worktree process(es) for e3-stub: 24933 25666 27276 33833
+teardown: force-killing leaked worktree process(es) for e3-stub: 24933
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.

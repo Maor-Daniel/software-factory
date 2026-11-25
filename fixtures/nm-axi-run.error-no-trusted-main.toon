@@ -1,0 +1,44 @@
+run:
+  id: "01M893QBBFSGWP3B8PRVKV0TNZ"
+  branch: feat/m1-skeleton
+  status: failed
+  head: c74f135f
+  head_sha: c74f135ff0d3dd297b3a63d365d96b133ffa27cf
+  verification_plan: none
+  findings: none
+  steps[0]:
+branch_sync:
+  state: pipeline_owned
+  changed: false
+  local:
+    branch: feat/m1-skeleton
+    head: c74f135ff0d3dd297b3a63d365d96b133ffa27cf
+    clean: true
+  pipeline:
+    run: "01M893QBBFSGWP3B8PRVKV0TNZ"
+    status: failed
+    phase: pre_push
+    submitted_head: c74f135ff0d3dd297b3a63d365d96b133ffa27cf
+    current_head: c74f135ff0d3dd297b3a63d365d96b133ffa27cf
+    pushed_head: ""
+    pushed_at: 0
+    push_generation: 0
+  target:
+    kind: ""
+    remote: origin
+    url: <HOME>/sw-factory-spike/origin-root2.git
+    ref: ""
+  remote:
+    observed_head: ""
+    freshness: pipeline_push
+    observed_at: 0
+  relation: equal
+  safety: blocked_pipeline_owned_recoverable
+  pr_state: none
+  note: the run finished failed with unpublished pipeline commits preserved in the local gate; recover custody before any local follow-up commit
+  next_action:
+    code: recover_custody
+    command: no-mistakes axi sync --recover
+outcome: failed
+error: "cannot evaluate disable_project_settings: failed to fetch or resolve trusted default branch \"main\" (refusing to run without reading the trusted config)"
+help[2]: "Commit post-pipeline follow-up work on top of the existing branch so every pipeline fix commit remains present. Never abort-and-restart, reset, or replace the branch in a way that drops prior gate-fix commits.","Before a post-pipeline local commit or fresh run, follow the exact structured `branch_sync.next_action.command`. A `sync` action may be a strict fast-forward or a content-equivalent diverged advance that anchors the pre-sync head before moving the branch with reset semantics. A `recover_custody` action may be ordinary `no-mistakes axi sync --recover` when unpublished pipeline commits are preserved in the local gate, or exact `no-mistakes axi sync --recover --keep-local` when a bound archive preserves a divergent later head while custody returns at the reported required head, or when that preserved head is unavailable and you are explicitly discarding the missing commits; never substitute one recovery command for the other. A `recover_remote_rewritten` action is exact `no-mistakes axi sync --recover` after a terminal run whose push target was force-rewritten outside the pipeline: it anchors the superseded pipeline head and rebinds only the recorded push binding to the re-verified live head, and refuses anything it cannot verify. An `adopt_published` action is exact `no-mistakes axi sync --adopt-published`: it verifies the configured push target already has the exact rebased local head, then updates only the stale gate lane. A `user_owned` state means cancellation released the branch before changing the submitted head: the exact branch and head are yours, immediately usable, and no sync action is needed. Process blocked or pipeline-owned states instead of improvising reset, stash, merge, rebase, force, or branch replacement."

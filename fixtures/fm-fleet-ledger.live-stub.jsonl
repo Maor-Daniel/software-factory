@@ -1,0 +1,12 @@
+{"v":1,"ts":1795601320,"event":"task.dispatched","task":"e3-stub","kind":"ship","project":"spike-calc","harness":"stub-worker.sh","model":null}
+{"v":1,"ts":1795601320,"event":"task.status","task":"e3-stub","state":"working","key":null,"text":" stub: setup complete"}
+{"v":1,"ts":1795601346,"event":"task.status","task":"e3-stub","state":"done","key":null,"text":" stub: finished, no real work"}
+{"v":1,"ts":1795601366,"event":"task.dispatched","task":"e6-b","kind":"ship","project":"spike-calc","harness":"stub-worker.sh","model":null}
+{"v":1,"ts":1795601366,"event":"task.status","task":"e6-b","state":"working","key":null,"text":" stub: setup complete"}
+{"v":1,"ts":1795601382,"event":"task.dispatched","task":"e6-a","kind":"ship","project":"spike-calc","harness":"stub-worker.sh","model":null}
+{"v":1,"ts":1795601382,"event":"task.status","task":"e6-a","state":"working","key":null,"text":" stub: setup complete"}
+{"v":1,"ts":1795601392,"event":"task.status","task":"e6-b","state":"done","key":null,"text":" stub: finished, no real work"}
+{"v":1,"ts":1795601408,"event":"task.status","task":"e6-a","state":"done","key":null,"text":" stub: finished, no real work"}
+{"v":1,"ts":1795601444,"event":"task.cleaned_up","task":"e3-stub"}
+{"v":1,"ts":1795601469,"event":"task.cleaned_up","task":"e6-a"}
+{"v":1,"ts":1795601483,"event":"task.cleaned_up","task":"e6-b"}

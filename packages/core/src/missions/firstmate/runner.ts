@@ -1,0 +1,268 @@
+import { createHash } from "node:crypto";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { findOnPath } from "../../doctor";
+import { FactoryError } from "../../errors";
+import type { FactoryHome } from "../../home";
+import { getLocalPaths } from "../../projects";
+import { serial } from "../../queue";
+import type { Project } from "../../schemas";
+import { readSettings } from "../../settings";
+import type { DispatchRequest, DispatchResult, MissionRunner, PreflightCheck } from "../types";
+import { type ExecFn, FirstmateScripts, nodeExec } from "./scripts";
+import type { FleetSnapshot } from "./snapshot";
+
+/** The firstmate commit the contract in docs/adapter-contracts.md was verified against. */
+export const FIRSTMATE_PINNED = "2f000eb4";
+export const FIRSTMATE_REPO = "https://github.com/kunchenguid/firstmate";
+
+/** Where firstmate's code lives: $FACTORY_FIRSTMATE_DIR, else FACTORY_HOME/.tools/firstmate (never exported). */
+export function firstmateRoot(home: FactoryHome, env: NodeJS.ProcessEnv = process.env): string {
+  return env.FACTORY_FIRSTMATE_DIR ? path.resolve(env.FACTORY_FIRSTMATE_DIR) : home.resolve(".tools", "firstmate");
+}
+
+/** firstmate's operational home (state, data, config, project clones). Machine-local: it holds verbatim worker output. */
+export function firstmateHome(home: FactoryHome): string {
+  return home.resolve(".local", "fm-home");
+}
+
+/** Short on purpose: tmux socket paths are limited to about 100 bytes. */
+export function tmuxDir(home: FactoryHome): string {
+  return path.join("/tmp", `sf-tmux-${createHash("sha256").update(home.root).digest("hex").slice(0, 8)}`);
+}
+
+/**
+ * The environment every firstmate call runs in.
+ * It gets its own FM_HOME and its own tmux server, and never inherits $TMUX, so it cannot attach to the user's own tmux.
+ */
+export function missionEnv(home: FactoryHome, base: NodeJS.ProcessEnv = process.env, tmux: string = tmuxDir(home)): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    ...base,
+    FM_HOME: firstmateHome(home),
+    TMUX_TMPDIR: tmux,
+    NO_MISTAKES_TELEMETRY: "off",
+    NO_MISTAKES_NO_UPDATE_CHECK: "1",
+  };
+  delete env.TMUX;
+  delete env.TMUX_PANE;
+  return env;
+}
+
+const MODE_ARG = { "no-mistakes": "no-mistakes", "direct-pr": "direct-PR", "local-only": "local-only" } as const;
+
+const TASK_ID = /^[a-z0-9][a-z0-9-]{1,60}$/;
+
+/** Replace the two placeholders firstmate's brief scaffold leaves, by position so the filled text is never re-scanned. */
+export function fillBrief(brief: string, taskText: string, specText: string): string {
+  const t = brief.indexOf("{TASK}");
+  const s = brief.indexOf("{FIRSTMATE_SPEC}");
+  if (t === -1 || s === -1) {
+    throw new FactoryError("mission-failed", "firstmate's brief template no longer has the {TASK} and {FIRSTMATE_SPEC} placeholders");
+  }
+  const parts = [
+    { at: t, len: "{TASK}".length, text: taskText },
+    { at: s, len: "{FIRSTMATE_SPEC}".length, text: specText },
+  ].sort((a, b) => a.at - b.at);
+  let out = "";
+  let pos = 0;
+  for (const p of parts) {
+    out += brief.slice(pos, p.at) + p.text;
+    pos = p.at + p.len;
+  }
+  return out + brief.slice(pos);
+}
+
+export interface RunnerOptions {
+  home: FactoryHome;
+  /** Defaults to firstmateRoot(home). */
+  root?: string;
+  exec?: ExecFn;
+  /** Base environment, for tests. */
+  env?: NodeJS.ProcessEnv;
+  /** Where the tmux server's socket lives. Defaults to a short folder under /tmp; tests point it into their own temp folder. */
+  tmuxDir?: string;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/** Runs missions by acting as firstmate's "first mate": the factory calls its helper scripts itself, with no primary agent. */
+export class FirstmateRunner implements MissionRunner {
+  readonly root: string;
+  readonly fmHome: string;
+  readonly scripts: FirstmateScripts;
+  private readonly exec: ExecFn;
+  private readonly env: NodeJS.ProcessEnv;
+  private readonly tmux: string;
+  private readonly home: FactoryHome;
+
+  constructor(opts: RunnerOptions) {
+    this.home = opts.home;
+    this.root = opts.root ?? firstmateRoot(opts.home, opts.env);
+    this.fmHome = firstmateHome(opts.home);
+    this.exec = opts.exec ?? nodeExec;
+    this.tmux = opts.tmuxDir ?? tmuxDir(opts.home);
+    this.env = missionEnv(opts.home, opts.env, this.tmux);
+    this.scripts = new FirstmateScripts(this.root, this.env, this.exec, opts.sleep);
+  }
+
+  /** What has to be true before a mission can start. A failing required check blocks dispatch. */
+  async preflight(): Promise<PreflightCheck[]> {
+    const path_ = this.env.PATH ?? "";
+    const checks: PreflightCheck[] = [];
+    const need = async (bin: string, hint: string, required = true) => {
+      const found = await findOnPath(bin, path_);
+      checks.push({ id: bin, ok: found !== null, required, detail: found ? `${bin} found` : `${bin} not found. ${hint}` });
+    };
+
+    let cloned = false;
+    try {
+      cloned = (await stat(this.scripts.script("fm-spawn.sh"))).isFile();
+    } catch {
+      // not cloned
+    }
+    checks.push({
+      id: "firstmate",
+      ok: cloned,
+      required: true,
+      detail: cloned ? `firstmate found at ${this.root}` : `firstmate is not at ${this.root}. Run \`factory missions setup\``,
+    });
+    await need("tmux", "Install it, for example `brew install tmux`");
+    await need("treehouse", "Install it with `go install github.com/kunchenguid/treehouse/v3@latest`");
+    await need("jq", "Install it, for example `brew install jq`");
+    await need("git", "Install git");
+
+    const settings = await readSettings(this.home);
+    const harness = settings.missions.harness;
+    if (/\s/.test(harness)) {
+      checks.push({ id: "harness", ok: true, required: false, detail: "A custom launch command is configured as the worker harness" });
+    } else {
+      await need(harness, `Install the ${harness} CLI`);
+      checks.push({
+        id: "real-workers",
+        ok: settings.missions.real_workers_confirmed,
+        required: true,
+        detail: settings.missions.real_workers_confirmed
+          ? "Real workers are enabled"
+          : "Real workers are not enabled yet. They edit trust entries in ~/.claude.json and run unattended, so they need your explicit OK",
+      });
+    }
+    return checks;
+  }
+
+  /** Create firstmate's directories and switches. Safe to run before every dispatch. */
+  private async prepareHome(permissionMode: "auto" | "skip-permissions"): Promise<void> {
+    for (const dir of ["state", "data", "config", "projects"]) await mkdir(path.join(this.fmHome, dir), { recursive: true });
+    await mkdir(this.tmux, { recursive: true, mode: 0o700 });
+    // config/fleet-ledger is a presence flag that turns the ledger on.
+    await writeFile(path.join(this.fmHome, "config", "fleet-ledger"), "");
+    const modeFile = path.join(this.fmHome, "config", "claude-permission-mode");
+    if (permissionMode === "auto") await writeFile(modeFile, "auto\n");
+    else await rm(modeFile, { force: true });
+  }
+
+  /**
+   * Workers branch from a clone kept in firstmate's home, never from the user's own checkout.
+   * Creating it is serialised per project, so two dispatches at once cannot both try to clone, and a failed clone leaves nothing behind.
+   */
+  private ensureProjectClone(project: Project): Promise<string> {
+    return serial(`${this.fmHome}\0clone\0${project.name}`, async () => {
+      const checkout = (await getLocalPaths(this.home))[project.name];
+      if (!checkout) throw new FactoryError("project-invalid", `${project.name} has no checkout on this machine`);
+      const dest = path.join(this.fmHome, "projects", project.name);
+      if (await stat(path.join(dest, ".git")).then(() => true, () => false)) return dest;
+
+      const git = async (args: string[], cwd?: string) => {
+        const res = await this.exec("git", args, { env: this.env, cwd, timeoutMs: 120_000 });
+        if (res.code !== 0) throw new FactoryError("mission-failed", `git ${args[0]} failed: ${res.stderr.trim().split("\n").pop() ?? ""}`);
+      };
+      try {
+        await git(["clone", "--no-hardlinks", "--", checkout, dest]);
+        await git(["remote", "set-url", "origin", project.remote], dest);
+      } catch (err) {
+        await rm(dest, { recursive: true, force: true });
+        throw err;
+      }
+      return dest;
+    });
+  }
+
+  async dispatch(req: DispatchRequest): Promise<DispatchResult> {
+    if (!TASK_ID.test(req.task)) throw new FactoryError("mission-failed", `Invalid task id: ${req.task}`);
+
+    const settings = await readSettings(this.home);
+    const harness = settings.missions.harness;
+    if (!/\s/.test(harness) && !settings.missions.real_workers_confirmed) {
+      throw new FactoryError(
+        "missions-not-confirmed",
+        "Real workers are not enabled. They edit trust entries in ~/.claude.json and run unattended. Enable them in Missions settings first",
+      );
+    }
+    const blocking = (await this.preflight()).filter((c) => c.required && !c.ok);
+    if (blocking.length > 0) {
+      throw new FactoryError("missions-unavailable", `Missions cannot start: ${blocking.map((c) => c.detail).join("; ")}`);
+    }
+
+    await this.prepareHome(settings.missions.permission_mode);
+    const projectDir = await this.ensureProjectClone(req.project);
+    const base = ["--base-branch", req.project.default_branch];
+
+    await this.scripts.brief(
+      req.role === "plan"
+        ? [req.task, req.project.name, "--scout", ...base]
+        : [req.task, req.project.name, "--mode", MODE_ARG[req.project.delivery_mode], ...base],
+    );
+
+    const taskDir = path.join(this.fmHome, "data", req.task);
+    const briefFile = path.join(taskDir, "brief.md");
+    await writeFile(briefFile, fillBrief(await readFile(briefFile, "utf8"), req.taskText, req.specText));
+
+    try {
+      const spawned = await this.scripts.spawn(
+        req.role === "plan"
+          ? [req.task, projectDir, "--scout", "--harness", harness, ...base]
+          : [req.task, projectDir, "--mode", MODE_ARG[req.project.delivery_mode], "--yolo", "off", "--harness", harness, ...base],
+      );
+      return { task: req.task, ...spawned };
+    } catch (err) {
+      // A refused spawn leaves its launch brief behind. Clear the task folder so the next try starts clean.
+      await rm(taskDir, { recursive: true, force: true });
+      throw err;
+    }
+  }
+
+  steer(task: string, text: string, opts?: { resolveKey?: string }): Promise<void> {
+    return this.scripts.send(task, text, opts?.resolveKey);
+  }
+  peek(task: string, lines?: number): Promise<string> {
+    return this.scripts.peek(task, lines);
+  }
+  control(task: string, action: "interrupt" | "exit" | "relaunch"): Promise<void> {
+    return this.scripts.control(task, action);
+  }
+  teardown(task: string, opts?: { force?: boolean }): Promise<void> {
+    return this.scripts.teardown(task, opts?.force);
+  }
+  prCheck(task: string, pr: string): Promise<void> {
+    return this.scripts.prCheck(task, pr);
+  }
+  prMerge(task: string, pr: string): Promise<void> {
+    return this.scripts.prMerge(task, pr);
+  }
+  /** An empty fleet before the first mission has ever been dispatched, when firstmate's home does not exist yet. */
+  async snapshot(): Promise<FleetSnapshot> {
+    if (!(await stat(this.fmHome).then(() => true, () => false))) {
+      return { schema: "fm-fleet-snapshot.v1", generated: new Date().toISOString(), tasks: [] };
+    }
+    return this.scripts.snapshot();
+  }
+
+  async readReport(task: string): Promise<string | null> {
+    if (!TASK_ID.test(task)) return null;
+    try {
+      const text = await readFile(path.join(this.fmHome, "data", task, "report.md"), "utf8");
+      return text.slice(0, 200_000);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw err;
+    }
+  }
+}

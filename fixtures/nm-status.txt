@@ -1,0 +1,13 @@
+    repo:  <HOME>/sw-factory-spike/proj-local
+  remote:  <HOME>/sw-factory-spike/origin-local.git
+    gate:  <HOME>/sw-factory-spike/nm-home/repos/3f5daa915f0a.git
+  daemon:  ● running
+
+  local branch:  pipeline fix is not pushed yet; do not make local follow-up commits
+
+  Active run
+       id:  01M8926RWTKKZYSHX4XNC4BHDD
+   branch:  feature/divide
+   status:  running
+     head:  d0f7322d
+  started:  2026-11-25 11:57:18

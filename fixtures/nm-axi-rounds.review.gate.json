@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "run_id": "01M8926RWTKKZYSHX4XNC4BHDD",
+  "step": "review",
+  "rounds": [
+    {
+      "round": 1,
+      "trigger": "initial",
+      "summary": "",
+      "findings": [
+        {
+          "action": "ask-user",
+          "description": "Intent conformance violation: the intent requires \"Keep the module's existing public API intact; this is a small additive change.\" The diff replaces subtract with divide instead of adding divide alongside it: `-function subtract(a, b) { return a - b; }` → `+function divide(a, b) { return a / b; }` and `-module.exports = { add, subtract };` → `+module.exports = { add, divide };` (calc.js:11). Any consumer doing `require('./calc').subtract(5, 3)` now gets a TypeError (\"subtract is not a function\"). Same regression in the test file: calc.test.js:4 drops subtract from the import and calc.test.js:7 deletes the `subtract` test, so the removal is not caught. Remedy: restore `subtract` in calc.js and export `{ add, subtract, divide }`, and restore the subtract test next to the new divide test.",
+          "file": "calc.js",
+          "id": "remove-subtract",
+          "line": 7,
+          "review_scope": "source",
+          "severity": "error"
+        },
+        {
+          "action": "ask-user",
+          "description": "divide(a, 0) returns Infinity, -Infinity or NaN (for 0/0) without any error, and the intent says nothing about how division by zero should behave. The single test (calc.test.js:7, divide(6, 3) === 2) only checks exact integer division. It would still pass if divide did integer or floor division, for example divide(7, 2) returning 3. Decide whether divide should throw on a zero divisor. A non-integer case such as divide(7, 2) === 3.5, which follows from ordinary arithmetic, would catch a truncation bug.",
+          "file": "calc.js",
+          "id": "divide-by-zero-untested",
+          "line": 8,
+          "review_scope": "source",
+          "severity": "info"
+        }
+      ],
+      "selected_finding_ids": null,
+      "selection_source": null,
+      "response_origin": "unknown",
+      "user_findings": null,
+      "fix_summary": null,
+      "duration_ms": 16397,
+      "created_at": 1795600656
+    }
+  ]
+}

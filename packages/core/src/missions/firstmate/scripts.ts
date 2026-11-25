@@ -1,0 +1,165 @@
+import { execFile } from "node:child_process";
+import path from "node:path";
+import { FactoryError } from "../../errors";
+import { type FleetSnapshot, parseSnapshot } from "./snapshot";
+
+export interface ExecResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+export interface ExecOptions {
+  env: NodeJS.ProcessEnv;
+  cwd?: string;
+  timeoutMs: number;
+}
+
+export type ExecFn = (file: string, args: string[], opts: ExecOptions) => Promise<ExecResult>;
+
+/** execFile that never throws on a non-zero exit. Arguments are always an array, never a shell string. */
+export const nodeExec: ExecFn = (file, args, opts) =>
+  new Promise((resolve) => {
+    execFile(
+      file,
+      args,
+      { env: opts.env, cwd: opts.cwd, timeout: opts.timeoutMs, maxBuffer: 8 * 1024 * 1024, windowsHide: true },
+      (err, stdout, stderr) => {
+        if (!err) return resolve({ code: 0, stdout, stderr });
+        const e = err as NodeJS.ErrnoException & { killed?: boolean };
+        if (typeof e.code === "number") return resolve({ code: e.code, stdout, stderr });
+        // The process never ran (for example ENOENT) or was killed on timeout.
+        resolve({ code: e.killed ? 124 : 127, stdout: stdout ?? "", stderr: `${stderr ?? ""}\n${e.killed ? "timed out" : e.message}` });
+      },
+    );
+  });
+
+const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
+
+/**
+ * firstmate's scripts talk to an LLM supervisor: while no watcher runs they print "WATCHER DOWN" banners, and teardown ends with an
+ * instruction to update a backlog. None of that is for us. Only exit codes and the documented stable lines are used, and this
+ * keeps error messages free of the banner text.
+ */
+const NOISE = /WATCHER DOWN|SUPERVISION IS OFF|watcher still down|guard.*will still run/i;
+
+export function cleanOutput(text: string, maxLines = 3, maxChars = 400): string {
+  const lines = text
+    .replace(ANSI, "")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l !== "" && !NOISE.test(l));
+  return lines.slice(-maxLines).join(" | ").slice(0, maxChars);
+}
+
+export interface SpawnResult {
+  window: string | null;
+  worktree: string | null;
+}
+
+const LOCKED = /task set is locked by another spawn/i;
+
+/**
+ * Typed access to firstmate's bin/fm-*.sh helpers, run headless (no primary agent), as verified in the M0 spike.
+ * Always called with an absolute script path and an explicit environment.
+ */
+export class FirstmateScripts {
+  private spawnQueue: Promise<unknown> = Promise.resolve();
+
+  constructor(
+    readonly root: string,
+    readonly env: NodeJS.ProcessEnv,
+    private readonly exec: ExecFn = nodeExec,
+    private readonly sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+  ) {}
+
+  script(name: string): string {
+    return path.join(this.root, "bin", name);
+  }
+
+  private run(name: string, args: string[], timeoutMs = 60_000): Promise<ExecResult> {
+    return this.exec(this.script(name), args, { env: this.env, timeoutMs });
+  }
+
+  private fail(name: string, res: ExecResult): FactoryError {
+    const why = cleanOutput(res.stderr) || cleanOutput(res.stdout) || `exit ${res.code}`;
+    return new FactoryError("mission-failed", `${name} failed: ${why}`);
+  }
+
+  async brief(args: string[]): Promise<void> {
+    const res = await this.run("fm-brief.sh", args);
+    if (res.code !== 0) throw this.fail("fm-brief.sh", res);
+  }
+
+  /**
+   * Spawns are serialised: two at once on one home are refused ("task set is locked by another spawn").
+   * That refusal means "try again shortly", unlike exit 75, which means the project or lane is at capacity and the task stays queued.
+   */
+  spawn(args: string[]): Promise<SpawnResult> {
+    const attempt = async (): Promise<SpawnResult> => {
+      for (let n = 1; n <= 6; n++) {
+        const res = await this.run("fm-spawn.sh", args, 180_000);
+        if (res.code === 0) {
+          const line = res.stdout.split("\n").find((l) => l.startsWith("spawned "));
+          return {
+            window: line?.match(/\bwindow=(\S+)/)?.[1] ?? null,
+            worktree: line?.match(/\bworktree=(.*)$/)?.[1]?.trim() ?? null,
+          };
+        }
+        if (res.code === 75) {
+          throw new FactoryError("mission-deferred", "firstmate has no free capacity for this task right now. It stays queued; try again later");
+        }
+        if (LOCKED.test(res.stderr) && n < 6) {
+          await this.sleep(1500 * n);
+          continue;
+        }
+        throw this.fail("fm-spawn.sh", res);
+      }
+      throw new FactoryError("mission-failed", "fm-spawn.sh stayed locked by another spawn");
+    };
+    const next = this.spawnQueue.then(attempt, attempt);
+    this.spawnQueue = next.catch(() => undefined);
+    return next;
+  }
+
+  async send(task: string, text: string, resolveKey?: string): Promise<void> {
+    // A leading dash would be read as an option by the script.
+    const body = text.startsWith("-") ? ` ${text}` : text;
+    const args = [task, ...(resolveKey ? ["--resolve-key", resolveKey] : []), body];
+    const res = await this.run("fm-send.sh", args);
+    if (res.code !== 0) throw this.fail("fm-send.sh", res);
+  }
+
+  async peek(task: string, lines = 40): Promise<string> {
+    const res = await this.run("fm-peek.sh", [task, String(lines)]);
+    if (res.code !== 0) throw this.fail("fm-peek.sh", res);
+    return res.stdout.replace(ANSI, "");
+  }
+
+  async control(task: string, action: "interrupt" | "exit" | "relaunch"): Promise<void> {
+    const res = await this.run("fm-control.sh", [task, action]);
+    if (res.code !== 0) throw this.fail("fm-control.sh", res);
+  }
+
+  async teardown(task: string, force = false): Promise<void> {
+    // Its stdout ends with an instruction aimed at an LLM supervisor. Only the exit code matters here.
+    const res = await this.run("fm-teardown.sh", force ? [task, "--force"] : [task]);
+    if (res.code !== 0) throw this.fail("fm-teardown.sh", res);
+  }
+
+  async prCheck(task: string, pr: string): Promise<void> {
+    const res = await this.run("fm-pr-check.sh", [task, pr]);
+    if (res.code !== 0) throw this.fail("fm-pr-check.sh", res);
+  }
+
+  async prMerge(task: string, pr: string): Promise<void> {
+    const res = await this.run("fm-pr-merge.sh", [task, pr], 180_000);
+    if (res.code !== 0) throw this.fail("fm-pr-merge.sh", res);
+  }
+
+  async snapshot(): Promise<FleetSnapshot> {
+    const res = await this.run("fm-fleet-snapshot.sh", ["--json"], 30_000);
+    if (res.code !== 0) throw this.fail("fm-fleet-snapshot.sh", res);
+    return parseSnapshot(res.stdout);
+  }
+}

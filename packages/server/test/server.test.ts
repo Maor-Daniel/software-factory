@@ -130,7 +130,7 @@ describe("running server", () => {
   }
 
   it("binds to loopback, issues a 0600 token once and reuses it", async () => {
-    const server = await startServer({ home, port: 0 });
+    const server = await startServer({ home, port: 0, supervise: false });
     running.push(server);
 
     expect(server.url).toBe(`http://127.0.0.1:${server.port}/#token=${server.token}`);
@@ -144,7 +144,7 @@ describe("running server", () => {
   });
 
   it("streams server-sent events from the hub", async () => {
-    const server = await startServer({ home, port: 0 });
+    const server = await startServer({ home, port: 0, supervise: false });
     running.push(server);
 
     const res = await fetch(`http://127.0.0.1:${server.port}/api/events`, {

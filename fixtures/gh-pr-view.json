@@ -1,0 +1,30 @@
+{
+  "author": {
+    "id": "<GH_NODE_ID>",
+    "is_bot": false,
+    "login": "<GH_USER>",
+    "name": "<GH_USER>"
+  },
+  "baseRefName": "main",
+  "headRefName": "feature/multiply",
+  "isDraft": false,
+  "mergeStateStatus": "CLEAN",
+  "mergeable": "MERGEABLE",
+  "number": 1,
+  "state": "OPEN",
+  "statusCheckRollup": [
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-25T10:28:48Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/<GH_USER>/sf-m0-spike-20261125/actions/runs/45595345184/job/139139822057",
+      "name": "build-test",
+      "startedAt": "2026-11-25T10:28:41Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+    }
+  ],
+  "title": "feat: add multiply function to calc",
+  "url": "https://github.com/<GH_USER>/sf-m0-spike-20261125/pull/1",
+  "body_chars": 3413
+}

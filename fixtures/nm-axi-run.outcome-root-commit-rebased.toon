@@ -1,0 +1,25 @@
+run:
+  id: "01M893P6DGBVK1ZGWD8DPMZV4F"
+  branch: feat/m1-skeleton
+  status: completed
+  head: b3b40378
+  head_sha: b3b403783ba8bab8c40746af77b8b1433c16e338
+  verification_plan: none
+  findings: none
+  steps[9]{step,status,findings,duration_ms}:
+    intent,completed,0,0
+    rebase,completed,0,307
+    review,completed,0,5970
+    test,completed,0,9811
+    document,completed,0,5336
+    lint,completed,0,80
+    push,completed,0,639
+    pr,skipped,0,11
+    ci,skipped,0,10
+  automatic_skips[2]{step,reason}:
+    pr,provider unknown is not supported yet
+    ci,provider unknown is not supported yet
+  shared_work[1]{attributed_to,scope,duration_ms}:
+    document,document+lint housekeeping,5336
+outcome: passed-with-skips
+help[3]: Publication or CI verification did not run (see `run.automatic_skips` and `run.head_sha`). Report the missing evidence and its cause; this outcome does not establish CI readiness or a code failure.,"Summarize this pipeline run for the user in a concise, easily readable format: what was validated and what was found.","Commit post-pipeline follow-up work on top of the existing branch so every pipeline fix commit remains present. Never abort-and-restart, reset, or replace the branch in a way that drops prior gate-fix commits."

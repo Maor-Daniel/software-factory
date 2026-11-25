@@ -1,4 +1,13 @@
-import type { FactoryHome } from "@factory/core";
+import path from "node:path";
+import {
+  type FactoryHome,
+  FirstmateRunner,
+  FleetLedgerTail,
+  MissionSupervisor,
+  PipelineService,
+  defaultGlobalSkillsDir,
+  firstmateHome,
+} from "@factory/core";
 import { serve } from "@hono/node-server";
 import { loadOrCreateToken } from "./auth";
 import { createApp } from "./app";
@@ -20,6 +29,8 @@ export interface StartOptions {
   webRoot?: string;
   /** Override the global skill folder (default: ~/.claude/skills). */
   globalSkillsDir?: string;
+  /** Follow firstmate in the background (ledger, reconcile, watcher). On by default; tests turn it off. */
+  supervise?: boolean;
 }
 
 /** Start the factory server. It binds to 127.0.0.1 only; there is deliberately no option to change that. */
@@ -27,13 +38,44 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
   const token = await loadOrCreateToken(opts.home);
   const allowedHosts: string[] = [];
   const hub = new EventHub();
+  const globalSkillsDir = opts.globalSkillsDir ?? defaultGlobalSkillsDir();
+  const runner = new FirstmateRunner({ home: opts.home });
+  const pipeline = new PipelineService({
+    home: opts.home,
+    runner,
+    globalSkillsDir,
+    publish: (e) => hub.publish({ type: e.type, data: e.data }),
+  });
+
+  // Whether firstmate has any task in flight, so the watcher is only armed when there is something to watch.
+  let active = false;
+  const supervisor = new MissionSupervisor({
+    tail: new FleetLedgerTail(
+      path.join(firstmateHome(opts.home), "state", "fleet-ledger.jsonl"),
+      opts.home.resolve(".local", "fm-ledger-offset.json"),
+    ),
+    onRecords: async (records) => {
+      active = true;
+      await pipeline.handleRecords(records);
+    },
+    onReconcile: async () => {
+      active = (await pipeline.reconcile()).tasks > 0;
+    },
+    watcher: { script: runner.scripts.script("fm-watch-arm.sh"), env: runner.scripts.env },
+    shouldWatch: () => active,
+  });
+  if (opts.supervise !== false) supervisor.start();
+
   const app = createApp({
     home: opts.home,
     token,
     allowedHosts,
     hub,
     webRoot: opts.webRoot,
-    globalSkillsDir: opts.globalSkillsDir,
+    globalSkillsDir,
+    runner,
+    pipeline,
+    supervisorStatus: () => supervisor.status(),
   });
 
   const server = await new Promise<ReturnType<typeof serve>>((resolve, reject) => {
@@ -53,6 +95,7 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
     hub,
     close: () =>
       new Promise<void>((resolve) => {
+        supervisor.stop();
         server.close(() => resolve());
         // Open SSE streams would keep close() waiting forever.
         (server as { closeAllConnections?: () => void }).closeAllConnections?.();

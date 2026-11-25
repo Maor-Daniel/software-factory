@@ -1,0 +1,9 @@
+# axi status --run NOSUCHRUN  (exit 1)
+error: "run \"NOSUCHRUN\" not found"
+
+# axi respond --run <completed run> --action approve  (exit 1)
+error: "run 01M8926RWTKKZYSHX4XNC4BHDD is not parked at a gate (status: completed)"
+help[1]: Run `no-mistakes axi status --run 01M8926RWTKKZYSHX4XNC4BHDD` to see the run state
+
+# axi rounds without --step (--json)
+{"schema_version":1,"error":"--step is required"}

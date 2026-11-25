@@ -1,0 +1,25 @@
+run:
+  id: "01M893YKM148B95R9AN2JNNXWP"
+  branch: feature/multiply
+  status: running
+  head: 0f26435c
+  head_sha: 0f26435cad86f00263cf7c191c8914fee3155051
+  verification_plan: none
+  pr: "https://github.com/<GH_USER>/sf-m0-spike-20261125/pull/1"
+  findings: none
+  steps[9]{step,status,findings,duration_ms}:
+    intent,completed,0,0
+    rebase,completed,0,2444
+    review,completed,0,6443
+    test,completed,0,12380
+    document,completed,0,7738
+    lint,completed,0,1217
+    push,completed,0,6733
+    pr,completed,0,9982
+    ci,running,0,0
+  shared_work[1]{attributed_to,scope,duration_ms}:
+    document,document+lint housekeeping,7738
+  active_steps[1]{step,status,active_for,round_active_for,last_activity,agent_pid,round}:
+    ci,running,44s,44s,"0s ago: log: all CI checks passed - still monitoring until merged or closed","",starting
+outcome: checks-passed
+help[4]: "CI checks passed - the PR is ready. Ask the user to review and merge it: https://github.com/<GH_USER>/sf-m0-spike-20261125/pull/1","Summarize this pipeline run for the user in a concise, easily readable format: what was validated and what was found.","Commit post-pipeline follow-up work on top of the existing branch so every pipeline fix commit remains present. Never abort-and-restart, reset, or replace the branch in a way that drops prior gate-fix commits.","If this PR later falls behind the default branch or hits a merge conflict, the CI monitor rebases onto the base, resolves it, revalidates from Review because rebasing cannot prove continuity with the reviewed head, and re-pushes it through Push automatically - run no command and never hand-rebase. Only when that monitor is no longer running (PR closed, run handed off, run aborted, idle-timeout, or auto-fix exhausted) use `no-mistakes rerun` to validate the selected gate or preserved head; it refuses a known clean caller HEAD mismatch. If heads differ, inspect `no-mistakes axi status` and follow its exact `branch_sync.next_action.command` for custody or synchronization, then submit intended local commits with a fresh `no-mistakes axi run` once custody permits."

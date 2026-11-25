@@ -1,0 +1,22 @@
+  System
+  ✓ git             git version 2.54.0 (Apple Git-157)
+  ✓ gh              ok
+  – az              not found (optional, needed for Azure DevOps PR/CI)
+  – origin          not found (optional, needed for Cursor Origin PR/CI)
+  ✓ data directory  ~/sw-factory-spike/nm-home
+  – database        not found (will be created on first use)
+  – daemon          stopped
+
+  Agents
+  ✓ claude          /opt/homebrew/bin/claude
+  – codex           not found
+  – grok            not found
+  – rovodev         not found
+  – opencode        not found
+  – pi              not found
+  – copilot         not found
+  – antigravity     not found
+  – acpx            not found
+  – cursor          not found (cursor-agent, acpx)
+  – devin           not found (devin, acpx)
+  ✓ gate validation  claude is runnable

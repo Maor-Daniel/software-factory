@@ -1,0 +1,58 @@
+run:
+  id: "01M8926RWTKKZYSHX4XNC4BHDD"
+  branch: feature/divide
+  status: completed
+  head: cb1c382b
+  head_sha: cb1c382b02cc3df77cf7f4b4b59c3d2971d3a0cf
+  verification_plan: none
+  findings: 1 awaiting
+  steps[9]{step,status,findings,duration_ms}:
+    intent,completed,0,0
+    rebase,completed,0,520
+    review,completed,1,28097
+    test,completed,0,8782
+    document,completed,0,6243
+    lint,completed,0,148
+    push,completed,0,1206
+    pr,skipped,0,28
+    ci,skipped,0,31
+  automatic_skips[2]{step,reason}:
+    pr,provider unknown is not supported yet
+    ci,provider unknown is not supported yet
+  shared_work[1]{attributed_to,scope,duration_ms}:
+    document,document+lint housekeeping,6243
+branch_sync:
+  state: behind
+  changed: false
+  local:
+    branch: feature/divide
+    head: d0f7322da3448a2cf16d58325d6e1c776e044770
+    clean: true
+  pipeline:
+    run: "01M8926RWTKKZYSHX4XNC4BHDD"
+    status: completed
+    phase: ""
+    submitted_head: d0f7322da3448a2cf16d58325d6e1c776e044770
+    current_head: cb1c382b02cc3df77cf7f4b4b59c3d2971d3a0cf
+    pushed_head: cb1c382b02cc3df77cf7f4b4b59c3d2971d3a0cf
+    pushed_at: 1795600738
+    push_generation: 1
+  target:
+    kind: upstream
+    remote: origin
+    url: <HOME>/sw-factory-spike/origin-local.git
+    ref: refs/heads/feature/divide
+  remote:
+    observed_head: cb1c382b02cc3df77cf7f4b4b59c3d2971d3a0cf
+    freshness: pipeline_push
+    observed_at: 1795600738
+  relation: behind
+  safety: refresh_required
+  pr_state: none
+  next_action:
+    code: sync
+    command: no-mistakes axi sync
+outcome: passed-with-skips
+fixes[1]{step,summary}:
+  review,changes applied
+help[5]: Publication or CI verification did not run (see `run.automatic_skips` and `run.head_sha`). Report the missing evidence and its cause; this outcome does not establish CI readiness or a code failure.,"Summarize this pipeline run for the user in a concise, easily readable format: what was validated and what was found.",The pipeline fixed findings the original change missed (see `fixes`) - acknowledge the misses and list each fix so the user can review them.,"Commit post-pipeline follow-up work on top of the existing branch so every pipeline fix commit remains present. Never abort-and-restart, reset, or replace the branch in a way that drops prior gate-fix commits.","Before a post-pipeline local commit or fresh run, follow the exact structured `branch_sync.next_action.command`. A `sync` action may be a strict fast-forward or a content-equivalent diverged advance that anchors the pre-sync head before moving the branch with reset semantics. A `recover_custody` action may be ordinary `no-mistakes axi sync --recover` when unpublished pipeline commits are preserved in the local gate, or exact `no-mistakes axi sync --recover --keep-local` when a bound archive preserves a divergent later head while custody returns at the reported required head, or when that preserved head is unavailable and you are explicitly discarding the missing commits; never substitute one recovery command for the other. A `recover_remote_rewritten` action is exact `no-mistakes axi sync --recover` after a terminal run whose push target was force-rewritten outside the pipeline: it anchors the superseded pipeline head and rebinds only the recorded push binding to the re-verified live head, and refuses anything it cannot verify. An `adopt_published` action is exact `no-mistakes axi sync --adopt-published`: it verifies the configured push target already has the exact rebased local head, then updates only the stale gate lane. A `user_owned` state means cancellation released the branch before changing the submitted head: the exact branch and head are yours, immediately usable, and no sync action is needed. Process blocked or pipeline-owned states instead of improvising reset, stash, merge, rebase, force, or branch replacement."
