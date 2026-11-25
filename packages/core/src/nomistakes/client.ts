@@ -1,6 +1,7 @@
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { findOnPath } from "../doctor";
+import { withoutApiEnv } from "../claude/login";
 import { FactoryError } from "../errors";
 import type { FactoryHome } from "../home";
 import { type ExecFn, cleanOutput, nodeExec } from "../missions/firstmate/scripts";
@@ -18,7 +19,8 @@ export function nmHome(home: FactoryHome): string {
  */
 export function gateEnv(home: FactoryHome, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   return {
-    ...base,
+    // Workers and the gate's own agents inherit this, so API billing variables are dropped: the base case is the claude.ai subscription.
+    ...withoutApiEnv(base),
     NM_HOME: nmHome(home),
     NO_MISTAKES_TELEMETRY: "off",
     NO_MISTAKES_NO_UPDATE_CHECK: "1",

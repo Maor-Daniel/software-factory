@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -315,6 +315,98 @@ exit 2
       expect(missing.err).toContain("not installed");
       for (const bad of [["gate"], ["gate", "daemon"], ["gate", "daemon", "restart"], ["gate", "runs"]]) {
         expect((await cli([...bad, "--home", home])).code, bad.join(" ")).toBe(2);
+      }
+    });
+  });
+
+  describe("claude account", () => {
+    const AGENT = "---\nname: reviewer\ndescription: Reviews diffs\n---\nBe strict.\n";
+    // A stand-in claude that only knows `auth status --json`, and records which environment it was started with.
+    const SCRIPT = (status: string) => `#!/bin/bash
+if [ "$1 $2" = "auth status" ]; then
+  echo "key=[$ANTHROPIC_API_KEY]" >> "$CLAUDE_CONFIG_DIR/.seen-env"
+  echo '${status}'
+  exit 0
+fi
+exit 2
+`;
+    const SIGNED_IN = '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max","email":"someone@example.invalid"}';
+
+    async function setup(status = SIGNED_IN) {
+      const home = path.join(base, "home");
+      await cli(["init", "--home", home]);
+      const configDir = path.join(base, "claude-config");
+      await mkdir(path.join(configDir, "agents"), { recursive: true });
+      const bin = path.join(base, "bin");
+      await mkdir(bin, { recursive: true });
+      await writeFile(path.join(bin, "claude"), SCRIPT(status));
+      await chmod(path.join(bin, "claude"), 0o755);
+      const env = { PATH: `${bin}:/usr/bin:/bin`, CLAUDE_CONFIG_DIR: configDir };
+      return { home, configDir, env, args: (...a: string[]) => [...a, "--home", home] };
+    }
+
+    it("shows the login, what the account holds and what is carried", async () => {
+      const { configDir, env, args } = await setup();
+      await writeFile(path.join(configDir, "CLAUDE.md"), "# rules\n");
+      await writeFile(path.join(configDir, "agents", "reviewer.md"), AGENT);
+      await writeFile(path.join(configDir, "settings.json"), '{"model":"hidden-model","apiKeyHelper":"echo hidden-helper"}');
+
+      let res = await cli(args("claude", "status"), env);
+      expect(res.code).toBe(0);
+      expect(res.out).toContain("Signed in to the claude.ai subscription (max)");
+      expect(res.out).toContain(`Claude folder: ${configDir}`);
+      expect(res.out).toMatch(/claude-md\s+unmanaged/);
+      expect(res.out).toMatch(/agent:reviewer\s+unmanaged/);
+      expect(res.out).toContain("settings.json: 2 settings (values are never shown)");
+      expect(res.out).toContain("warning: apiKeyHelper is set");
+      for (const hidden of ["hidden-model", "hidden-helper", "example.invalid"]) expect(res.out, hidden).not.toContain(hidden);
+
+      await cli(args("claude", "adopt", "claude-md"), env);
+      res = await cli(args("claude", "status"), env);
+      expect(res.out).toMatch(/claude-md\s+in-sync/);
+    });
+
+    it("adopts, pulls, installs and uninstalls, and keeps a copy of anything it replaces", async () => {
+      const { configDir, env, args } = await setup();
+      const file = path.join(configDir, "agents", "reviewer.md");
+      await writeFile(file, AGENT);
+
+      expect((await cli(args("claude", "adopt", "agent:reviewer"), env)).out).toBe("Adopted agent:reviewer into the factory");
+      await writeFile(file, `${AGENT}Edited.\n`);
+      expect((await cli(args("claude", "pull", "agent:reviewer"), env)).out).toBe("Pulled agent:reviewer from the account into the factory");
+      expect((await cli(args("claude", "uninstall", "agent:reviewer"), env)).out).toBe("Removed agent:reviewer from the account");
+      expect((await cli(args("claude", "install", "agent:reviewer"), env)).out).toBe("Installed agent:reviewer into the account");
+
+      await writeFile(file, "my own edit\n");
+      const refused = await cli(args("claude", "install", "agent:reviewer"), env);
+      expect(refused.code).toBe(1);
+      expect(refused.err).toContain("edited outside the factory");
+      expect(await readFile(file, "utf8")).toBe("my own edit\n");
+      const forced = await cli(args("claude", "install", "agent:reviewer", "--overwrite"), env);
+      expect(forced.out).toContain("The replaced file was kept at");
+      expect(await readFile(file, "utf8")).toBe(`${AGENT}Edited.\n`);
+    });
+
+    it("fails when Claude Code is not signed in, and says what to run", async () => {
+      const { env, args } = await setup('{"loggedIn":false}');
+      const res = await cli(args("claude", "status"), env);
+      expect(res.code).toBe(1);
+      expect(res.out).toContain("claude auth login");
+    });
+
+    it("asks Claude Code without the API key, and says it removed it", async () => {
+      const { configDir, env, args } = await setup();
+      const res = await cli(args("claude", "status"), { ...env, ANTHROPIC_API_KEY: "sk-ant-api03-shouldnotshow" });
+      expect(res.out).toContain("ANTHROPIC_API_KEY is set here. Workers and the gate are started without it");
+      expect(res.out).not.toContain("shouldnotshow");
+      expect(await readFile(path.join(configDir, ".seen-env"), "utf8")).toBe("key=[]\n");
+    });
+
+    it("records plugins and reports a bad command with the right usage", async () => {
+      const { env, args } = await setup();
+      expect((await cli(args("claude", "plugins", "record"), env)).out).toBe("Recorded 0 plugins by name and version");
+      for (const bad of [["claude"], ["claude", "adopt"], ["claude", "plugins"], ["claude", "wipe", "x"]]) {
+        expect((await cli(args(...bad), env)).code, bad.join(" ")).toBe(2);
       }
     });
   });

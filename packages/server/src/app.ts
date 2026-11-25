@@ -1,10 +1,12 @@
 import { stat } from "node:fs/promises";
 import path from "node:path";
 import {
+  type AccountContext,
+  ClaudeLoginReader,
+  DecisionSchema,
   type ErrorCode,
   FactoryError,
   type FactoryHome,
-  DecisionSchema,
   FirstmateRunner,
   GLOBAL_SCOPE,
   GateService,
@@ -16,12 +18,18 @@ import {
   type SkillScope,
   type SkillsContext,
   type SupervisorStatus,
+  accountOverview,
+  adoptAccountItem,
   adoptSkill,
   checkGateReadiness,
+  claudeConfigDir,
   defaultGlobalSkillsDir,
+  deleteAccountItem,
   deleteSkill,
+  getAccountItemDetail,
   getLocalPaths,
   getSkillDetail,
+  installAccountItem,
   installSkill,
   inventory,
   listProjects,
@@ -29,9 +37,13 @@ import {
   listUnmappedProjects,
   planInstall,
   projectCloneDir,
+  pullAccountItem,
   readSettings,
+  recordPlugins,
   runDoctor,
+  saveAccountItem,
   saveSkillMd,
+  uninstallAccountItem,
   uninstallSkill,
   updateMissionsSettings,
 } from "@factory/core";
@@ -58,6 +70,8 @@ export interface AppOptions {
   pipeline?: PipelineService;
   /** Reads the review gate and sends decisions to the worker. Defaults to one that uses the no-mistakes on the PATH. */
   gate?: GateService;
+  /** The Claude account the factory carries files from. Defaults to this machine's own (CLAUDE_CONFIG_DIR, else ~/.claude). */
+  claude?: { configDir: string; login: ClaudeLoginReader };
   /** Reports the state of the background loop that follows firstmate. */
   supervisorStatus?: () => SupervisorStatus | null;
   version?: string;
@@ -67,6 +81,10 @@ const STATUS: Partial<Record<ErrorCode, 404 | 409 | 502 | 503>> = {
   "skill-not-found": 404,
   "item-not-found": 404,
   "home-missing": 404,
+  "account-not-found": 404,
+  "account-exists": 409,
+  "account-conflict": 409,
+  "account-blocked": 409,
   "skill-conflict": 409,
   "skill-exists": 409,
   "pipeline-invalid": 409,
@@ -97,6 +115,10 @@ const RejectBody = z.object({ stage: Stage, reason: z.string().max(500).optional
 const ReopenBody = z.object({ stage: Stage }).strict();
 const SteerBody = z.object({ text: z.string().min(1).max(4000), answers_gate: z.boolean().optional() }).strict();
 const ControlBody = z.object({ action: z.enum(["interrupt", "exit", "relaunch"]) }).strict();
+const AccountIdBody = z.object({ id: z.string().min(1).max(300) }).strict();
+const AccountOverwriteBody = z.object({ id: z.string().min(1).max(300), overwrite: z.boolean().optional() }).strict();
+const AccountForceBody = z.object({ id: z.string().min(1).max(300), force: z.boolean().optional() }).strict();
+const AccountSaveBody = z.object({ id: z.string().min(1).max(300), content: z.string() }).strict();
 const ConfirmBody = z.object({ acknowledge: z.literal(true), permission_mode: z.enum(["auto", "skip-permissions"]).optional() }).strict();
 
 async function body<S extends z.ZodType>(c: Context, schema: S): Promise<z.output<S>> {
@@ -117,6 +139,8 @@ export function createApp(opts: AppOptions): Hono {
       globalSkillsDir: ctx.globalDir,
       publish: (e: PipelineEvent) => hub.publish({ type: e.type, data: e.data }),
     });
+  const claude = opts.claude ?? { configDir: claudeConfigDir(), login: new ClaudeLoginReader() };
+  const account: AccountContext = { home, configDir: claude.configDir };
   const gate = opts.gate ?? new GateService({ home, client: new NoMistakesClient({ home }), pipeline, runner });
   const app = new Hono();
 
@@ -262,6 +286,35 @@ export function createApp(opts: AppOptions): Hono {
 
   // A person's decision at the gate. It goes to the worker holding the decision, as an exact command, after being checked against the run.
   app.post("/api/items/:id/gate/decision", async (c) => c.json(await gate.decide(c.req.param("id"), await body(c, DecisionSchema))));
+
+  // ---- the Claude account ---------------------------------------------------
+  // Who Claude Code is signed in as, what the account's folder holds, and what the factory carries from it. Settings come back as a
+  // shape with no values, and nothing here ever reads a credential file.
+  app.get("/api/claude", async (c) => c.json(await accountOverview(account, claude.login)));
+  app.get("/api/claude/item", async (c) => c.json(await getAccountItemDetail(account, c.req.query("id") ?? "")));
+  app.put("/api/claude/item", async (c) => {
+    const { id, content } = await body(c, AccountSaveBody);
+    await saveAccountItem(account, id, content);
+    return c.json(await getAccountItemDetail(account, id));
+  });
+  app.delete("/api/claude/item", async (c) => {
+    await deleteAccountItem(account, c.req.query("id") ?? "");
+    return c.json({ ok: true });
+  });
+  app.post("/api/claude/adopt", async (c) => c.json(await adoptAccountItem(account, (await body(c, AccountIdBody)).id), 201));
+  app.post("/api/claude/pull", async (c) => {
+    const { id, overwrite } = await body(c, AccountOverwriteBody);
+    return c.json(await pullAccountItem(account, id, { overwrite }));
+  });
+  app.post("/api/claude/install", async (c) => {
+    const { id, overwrite } = await body(c, AccountOverwriteBody);
+    return c.json(await installAccountItem(account, id, { overwrite }));
+  });
+  app.post("/api/claude/uninstall", async (c) => {
+    const { id, force } = await body(c, AccountForceBody);
+    return c.json(await uninstallAccountItem(account, id, { force }));
+  });
+  app.post("/api/claude/plugins/record", async (c) => c.json({ recorded: await recordPlugins(account) }));
 
   // ---- missions -------------------------------------------------------------
   app.get("/api/missions", async (c) => {

@@ -1,4 +1,5 @@
 export * from "./bundle";
+export * from "./claude";
 export * from "./doctor";
 export * from "./errors";
 export * from "./export";

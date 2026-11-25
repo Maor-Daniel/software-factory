@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { ClaudeLoginReader, KEEP_API_ENV, apiEnvPresent } from "../../claude/login";
 import { findOnPath } from "../../doctor";
 import { FactoryError } from "../../errors";
 import type { FactoryHome } from "../../home";
@@ -96,6 +97,8 @@ export interface RunnerOptions {
   sleep?: (ms: number) => Promise<void>;
   /** Gets the review gate ready before a build starts. Without it, builds start with no gate preparation. */
   gate?: GatePrep;
+  /** Reads whether Claude Code is signed in to the subscription. Tests replace it. */
+  login?: ClaudeLoginReader;
 }
 
 /** Runs missions by acting as firstmate's "first mate": the factory calls its helper scripts itself, with no primary agent. */
@@ -109,6 +112,8 @@ export class FirstmateRunner implements MissionRunner {
   private readonly pinned: string;
   private readonly home: FactoryHome;
   private readonly gate: GatePrep | undefined;
+  private readonly login: ClaudeLoginReader;
+  private readonly baseEnv: NodeJS.ProcessEnv;
 
   constructor(opts: RunnerOptions) {
     this.home = opts.home;
@@ -118,7 +123,9 @@ export class FirstmateRunner implements MissionRunner {
     this.tmux = opts.tmuxDir ?? tmuxDir(opts.home);
     this.pinned = opts.pinned ?? FIRSTMATE_PINNED;
     this.gate = opts.gate;
+    this.baseEnv = opts.env ?? process.env;
     this.env = missionEnv(opts.home, opts.env, this.tmux);
+    this.login = opts.login ?? new ClaudeLoginReader({ env: this.baseEnv, exec: this.exec });
     this.scripts = new FirstmateScripts(this.root, this.env, this.exec, opts.sleep);
   }
 
@@ -170,6 +177,7 @@ export class FirstmateRunner implements MissionRunner {
       checks.push({ id: "harness", ok: true, required: false, detail: "A custom launch command is configured as the worker harness" });
     } else {
       await need(harness, `Install the ${harness} CLI`);
+      if (harness === "claude" && (await findOnPath(harness, path_))) checks.push(...(await this.claudeAccountChecks()));
       checks.push({
         id: "real-workers",
         ok: settings.missions.real_workers_confirmed,
@@ -180,6 +188,36 @@ export class FirstmateRunner implements MissionRunner {
       });
     }
     if (this.gate) checks.push(...(await this.gate.preflight()));
+    return checks;
+  }
+
+  /**
+   * The base case is Claude Code on the user's claude.ai subscription. A worker that is not signed in would stop at a sign-in prompt in its
+   * terminal, so that blocks. A sign-in that is not the subscription, or an API key in the environment, only warns.
+   */
+  private async claudeAccountChecks(): Promise<PreflightCheck[]> {
+    const checks: PreflightCheck[] = [];
+    const login = await this.login.read();
+    checks.push({
+      id: "claude-login",
+      ok: login.subscription,
+      required: !login.logged_in,
+      detail: login.subscription
+        ? `Claude Code is signed in to the claude.ai subscription${login.plan ? ` (${login.plan})` : ""}`
+        : (login.problem ?? "Claude Code is not signed in to the claude.ai subscription"),
+    });
+    const names = apiEnvPresent(this.baseEnv);
+    if (names.length > 0) {
+      const kept = this.baseEnv[KEEP_API_ENV] === "1";
+      checks.push({
+        id: "claude-api-env",
+        ok: !kept,
+        required: false,
+        detail: kept
+          ? `${names.join(", ")} is set and ${KEEP_API_ENV}=1 keeps it, so workers and the gate may bill an API account instead of the subscription`
+          : `${names.join(", ")} is set in the factory's environment. The factory removes it from workers and the gate, so they use the subscription`,
+      });
+    }
     return checks;
   }
 

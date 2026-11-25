@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
-import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import {
+  ClaudeLoginReader,
   FactoryError,
   FactoryHome,
   FirstmateRunner,
@@ -486,5 +487,86 @@ describe("gate preparation", () => {
   it("adds the gate's checks to the preflight list", async () => {
     const { runner } = await withGate();
     expect((await runner.preflight()).find((c) => c.id === "gate-extra")).toEqual({ id: "gate-extra", ok: false, required: false, detail: "from the gate" });
+  });
+});
+
+describe("the Claude account in the preflight", () => {
+  const SUBSCRIPTION = JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty", subscriptionType: "max" });
+
+  async function withClaude(status: string, env: NodeJS.ProcessEnv = {}, harness = "claude") {
+    const ctx = await setup();
+    await writeFile(path.join(ctx.fake.bin, "claude"), "#!/bin/sh\n");
+    await chmod(path.join(ctx.fake.bin, "claude"), 0o755);
+    await updateMissionsSettings(ctx.home, { harness, real_workers_confirmed: true });
+    const asked: string[][] = [];
+    const login = new ClaudeLoginReader({
+      env: {},
+      exec: async (_file, args) => {
+        asked.push(args);
+        return { code: 0, stdout: status, stderr: "" };
+      },
+    });
+    const runner = new FirstmateRunner({
+      home: ctx.home,
+      root: ctx.fake.root,
+      env: { PATH: testPath(ctx.fake.bin), HOME: ctx.base, ...env },
+      tmuxDir: path.join(ctx.base, "tmux"),
+      sleep: noSleep,
+      login,
+    });
+    return { ...ctx, runner, asked };
+  }
+  const byId = (checks: { id: string }[], id: string) => checks.find((c) => c.id === id) as { ok: boolean; required: boolean; detail: string } | undefined;
+
+  it("is happy with the claude.ai subscription and says which plan", async () => {
+    const { runner } = await withClaude(SUBSCRIPTION);
+    expect(byId(await runner.preflight(), "claude-login")).toEqual({ id: "claude-login", ok: true, required: false, detail: "Claude Code is signed in to the claude.ai subscription (max)" });
+  });
+
+  it("blocks starting a worker that would stop at a sign-in prompt", async () => {
+    const { runner, project, fake } = await withClaude(JSON.stringify({ loggedIn: false }));
+    expect(byId(await runner.preflight(), "claude-login")).toMatchObject({ ok: false, required: true, detail: expect.stringContaining("claude auth login") });
+    await expect(runner.dispatch(req(project))).rejects.toMatchObject({ code: "missions-unavailable", message: expect.stringContaining("not signed in") });
+    expect(await fake.calls(runner.fmHome)).toEqual([]); // nothing was started
+  });
+
+  it("only warns when it is signed in some other way, because that still works", async () => {
+    const { runner } = await withClaude(JSON.stringify({ loggedIn: true, authMethod: "apiKey", apiProvider: "firstParty" }));
+    expect(byId(await runner.preflight(), "claude-login")).toMatchObject({ ok: false, required: false, detail: expect.stringContaining("apiKey") });
+  });
+
+  it("says that an API key in its environment is removed from workers, by name and never by value", async () => {
+    const { runner } = await withClaude(SUBSCRIPTION, { ANTHROPIC_API_KEY: "sk-ant-api03-shouldnotshow" });
+    const check = byId(await runner.preflight(), "claude-api-env");
+    expect(check).toMatchObject({ ok: true, required: false, detail: expect.stringContaining("ANTHROPIC_API_KEY is set in the factory's environment. The factory removes it") });
+    expect(JSON.stringify(check)).not.toContain("shouldnotshow");
+
+    const kept = await withClaude(SUBSCRIPTION, { ANTHROPIC_API_KEY: "sk-ant-x", FACTORY_KEEP_API_ENV: "1" });
+    expect(byId(await kept.runner.preflight(), "claude-api-env")).toMatchObject({ ok: false, detail: expect.stringContaining("may bill an API account") });
+  });
+
+  it("says nothing about the account when there is no API key, when Claude Code is missing, or when a stand-in worker is used", async () => {
+    const quiet = await withClaude(SUBSCRIPTION);
+    expect(byId(await quiet.runner.preflight(), "claude-api-env")).toBeUndefined();
+
+    const standIn = await withClaude(SUBSCRIPTION, {}, "stub-worker.sh {id}");
+    expect(byId(await standIn.runner.preflight(), "claude-login")).toBeUndefined();
+    expect(standIn.asked).toEqual([]);
+
+    const ctx = await setup();
+    await updateMissionsSettings(ctx.home, { harness: "claude" });
+    const asked: string[][] = [];
+    const runner = new FirstmateRunner({
+      home: ctx.home,
+      root: ctx.fake.root,
+      env: { PATH: testPath(ctx.fake.bin), HOME: ctx.base },
+      tmuxDir: path.join(ctx.base, "tmux"),
+      sleep: noSleep,
+      login: new ClaudeLoginReader({ env: {}, exec: async (_f, args) => (asked.push(args), { code: 0, stdout: SUBSCRIPTION, stderr: "" }) }),
+    });
+    const checks = await runner.preflight();
+    expect(byId(checks, "claude")).toMatchObject({ ok: false }); // not on the PATH
+    expect(byId(checks, "claude-login")).toBeUndefined();
+    expect(asked).toEqual([]);
   });
 });

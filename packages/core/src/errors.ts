@@ -23,7 +23,12 @@ export type ErrorCode =
   | "mission-failed"
   | "mission-deferred"
   | "gate-unavailable"
-  | "gate-failed";
+  | "gate-failed"
+  | "account-not-found"
+  | "account-exists"
+  | "account-invalid"
+  | "account-conflict"
+  | "account-blocked";
 
 /** Every error the core raises on purpose carries a stable code so the CLI and API can map it. */
 export class FactoryError extends Error {

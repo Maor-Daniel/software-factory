@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import {
+  ClaudeLoginReader,
   ExportBlockedError,
   FactoryError,
   FIRSTMATE_PINNED,
@@ -12,25 +13,32 @@ import {
   type Inventory,
   type SkillScope,
   type SkillsContext,
+  accountOverview,
+  adoptAccountItem,
   adoptSkill,
+  claudeConfigDir,
   createGate,
   defaultGlobalSkillsDir,
   exportHome,
   firstmateRoot,
   getLocalPaths,
   importBundle,
+  installAccountItem,
   installFirstmate,
   installSkill,
   inventory,
   listItems,
   listProjects,
+  pullAccountItem,
   readSettings,
+  recordPlugins,
   readStageEvents,
   readStagesConfig,
   foldEvents,
   registerProject,
   reindex,
   runDoctor,
+  uninstallAccountItem,
   uninstallSkill,
   updateMissionsSettings,
 } from "@factory/core";
@@ -61,6 +69,12 @@ Commands:
   missions setup           Fetch firstmate into the factory (a deliberate step: it is third-party code the factory will run)
   missions enable-real-workers --yes
                            Allow real coding agents to run as workers (read the warning it prints first)
+  claude status            Show the Claude login, what the account holds and what the factory carries from it
+  claude adopt <id>        Copy a file from the account into the factory (claude-md, agent:NAME or command:PATH)
+  claude pull <id>         Take the account's current file into the factory (--overwrite to replace factory edits)
+  claude install <id>      Write a factory file into the account (--overwrite to replace edits, a copy is kept)
+  claude uninstall <id>    Remove a file the factory installed (--force to discard edits, a copy is kept)
+  claude plugins record    Write down which plugins are installed, so an export says what to install elsewhere
   gate daemon start|stop|status
                            Run, stop or check the no-mistakes daemon the factory owns (stop --force ends runs in progress)
   items list [--project N] Show work items and where they are in the pipeline
@@ -325,6 +339,71 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
         }
 
         io.err("error: use `missions status`, `missions setup` or `missions enable-real-workers --yes`");
+        return 2;
+      }
+
+      case "claude": {
+        const [sub, id] = rest;
+        const home = await FactoryHome.open(homeDir);
+        const ctx = { home, configDir: claudeConfigDir(env) };
+
+        if (sub === "status") {
+          const o = await accountOverview(ctx, new ClaudeLoginReader({ env }), env);
+          io.out(o.login.subscription ? `Signed in to the claude.ai subscription${o.login.plan ? ` (${o.login.plan})` : ""}` : (o.login.problem ?? "Not signed in to the claude.ai subscription"));
+          if (o.api_env.length > 0) {
+            io.out(
+              o.api_env_removed
+                ? `${o.api_env.join(", ")} is set here. Workers and the gate are started without it, so they use the subscription`
+                : `${o.api_env.join(", ")} is set here and is kept, so workers and the gate may bill an API account`,
+            );
+          }
+          io.out(`Claude folder: ${o.config_dir}`);
+          for (const r of o.inventory.rows) {
+            const where = r.source === "factory" ? (r.state ?? "") : r.source;
+            io.out(`  ${r.id.padEnd(28)} ${where.padEnd(12)} ${r.problems.length > 0 ? `not carried: ${r.problems.join(", ")}` : (r.note ?? "")}`.trimEnd());
+          }
+          if (o.inventory.rows.length === 0) io.out("  No CLAUDE.md, agents or commands in the account yet");
+          for (const n of o.inventory.notes) io.out(`  note: ${n}`);
+          const installed = o.plugins.here.filter((p) => p.installed).length;
+          io.out(`Plugins: ${installed} installed here, ${o.plugins.recorded.length} recorded${o.plugins.missing_here.length > 0 ? `, ${o.plugins.missing_here.length} recorded but not installed here` : ""}`);
+          for (const f of o.settings.filter((x) => x.present)) {
+            io.out(f.error ? `${f.file} ${f.error}` : `${f.file}: ${f.entries.filter((e) => !e.path.includes(".")).length} settings (values are never shown)`);
+            for (const flag of f.flags) io.out(`  warning: ${flag}`);
+          }
+          return o.login.logged_in ? 0 : 1;
+        }
+
+        if (sub === "plugins") {
+          if (id !== "record") {
+            io.err("error: use `claude plugins record`");
+            return 2;
+          }
+          const plugins = await recordPlugins(ctx);
+          io.out(`Recorded ${plugins.length} plugin${plugins.length === 1 ? "" : "s"} by name and version`);
+          return 0;
+        }
+
+        if ((sub === "adopt" || sub === "pull" || sub === "install" || sub === "uninstall") && id) {
+          if (sub === "adopt") {
+            await adoptAccountItem(ctx, id);
+            io.out(`Adopted ${id} into the factory`);
+          } else if (sub === "pull") {
+            const res = await pullAccountItem(ctx, id, { overwrite: values.overwrite });
+            io.out(res.pulled ? `Pulled ${id} from the account into the factory` : `${id} already matches the account`);
+            if (res.backup) io.out(`The factory's previous copy was kept at ${res.backup}`);
+          } else if (sub === "install") {
+            const res = await installAccountItem(ctx, id, { overwrite: values.overwrite });
+            io.out(res.written ? `Installed ${id} into the account` : `${id} is already up to date`);
+            if (res.backup) io.out(`The replaced file was kept at ${res.backup}`);
+          } else {
+            const res = await uninstallAccountItem(ctx, id, { force: values.force });
+            io.out(res.removed ? `Removed ${id} from the account` : `${id} was not in the account`);
+            if (res.backup) io.out(`A copy of the edited file was kept at ${res.backup}`);
+          }
+          return 0;
+        }
+
+        io.err("error: use `claude status`, `claude adopt|pull|install|uninstall <id>` or `claude plugins record`");
         return 2;
       }
 
