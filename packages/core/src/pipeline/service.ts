@@ -190,6 +190,16 @@ export class PipelineService {
     });
   }
 
+  /** Take a rejection back: the rejected stage waits for approval again. */
+  async reopen(id: string, stage: StageId): Promise<ItemView> {
+    const item = await this.load(id);
+    return serial(itemQueueKey(this.home, id), async () => {
+      await appendStageEvents(this.home, item, [{ type: "approval", stage, decision: "reopened" }], { strict: true });
+      this.publish(item);
+      return this.view(item);
+    });
+  }
+
   /** Send the worker a message. With `answersGate`, it is delivered as the answer to the open gate decision. */
   async steer(id: string, text: string, opts: { answersGate?: boolean } = {}): Promise<void> {
     const { task, state } = await this.activeTask(id);

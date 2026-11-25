@@ -46,7 +46,7 @@ export const StageEventSchema = z.discriminatedUnion("type", [
     ts: z.string(),
     type: z.literal("approval"),
     stage: z.enum(STAGE_IDS),
-    decision: z.enum(["approved", "rejected"]),
+    decision: z.enum(["approved", "rejected", "reopened"]),
     reason: z.string().max(500).optional(),
   }),
   z.object({ ts: z.string(), type: z.literal("note"), text: z.string().max(500) }),
@@ -74,8 +74,10 @@ export interface ItemState {
   /** The first stage that is not done, or null when the whole pipeline is done. */
   current: StageId | null;
   pr: string | null;
-  /** A human rejected a stage; nothing moves until the item is retried. */
+  /** A human rejected a stage; nothing moves until it is reopened. */
   stopped: boolean;
+  /** The stage that was rejected, while the item is stopped. Only that stage can be reopened. */
+  rejected: StageId | null;
 }
 
 /** Task ids used for firstmate: the plan scout and the build worker of one item. */

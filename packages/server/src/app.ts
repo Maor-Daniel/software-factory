@@ -84,6 +84,7 @@ const NewItemBody = z
   .strict();
 const ApproveBody = z.object({ stage: Stage }).strict();
 const RejectBody = z.object({ stage: Stage, reason: z.string().max(500).optional() }).strict();
+const ReopenBody = z.object({ stage: Stage }).strict();
 const SteerBody = z.object({ text: z.string().min(1).max(4000), answers_gate: z.boolean().optional() }).strict();
 const ControlBody = z.object({ action: z.enum(["interrupt", "exit", "relaunch"]) }).strict();
 const ConfirmBody = z.object({ acknowledge: z.literal(true), permission_mode: z.enum(["auto", "skip-permissions"]).optional() }).strict();
@@ -214,6 +215,11 @@ export function createApp(opts: AppOptions): Hono {
   app.post("/api/items/:id/reject", async (c) => {
     const { stage, reason } = await body(c, RejectBody);
     return c.json(await pipeline.reject(c.req.param("id"), stage, reason));
+  });
+
+  app.post("/api/items/:id/reopen", async (c) => {
+    const { stage } = await body(c, ReopenBody);
+    return c.json(await pipeline.reopen(c.req.param("id"), stage));
   });
 
   app.post("/api/items/:id/steer", async (c) => {

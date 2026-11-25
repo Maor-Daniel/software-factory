@@ -225,6 +225,30 @@ describe("Build", () => {
     await expect(ctx.service.approve(item.id, "plan")).rejects.toMatchObject({ code: "pipeline-invalid" });
   });
 
+  it("lets a rejected plan be reopened and approved, so a misclick is not final", async () => {
+    const ctx = await setup();
+    const item = await toBuild(ctx);
+    await ctx.service.reject(item.id, "build", "misclick");
+    await expect(ctx.service.approve(item.id, "build")).rejects.toMatchObject({ code: "pipeline-invalid", message: expect.stringContaining("Reopen it") });
+
+    const reopened = await ctx.service.reopen(item.id, "build");
+    expect(reopened.state).toMatchObject({ stopped: false, rejected: null });
+    expect(statuses(reopened).build).toBe("awaiting-approval");
+    expect(ctx.runner.of("dispatch").filter((c) => (c.args[0] as DispatchRequest).role === "build")).toHaveLength(0); // reopening starts nothing
+
+    expect(statuses(await ctx.service.approve(item.id, "build")).build).toBe("running");
+    expect(ctx.runner.of("dispatch").filter((c) => (c.args[0] as DispatchRequest).role === "build")).toHaveLength(1);
+  });
+
+  it("refuses to reopen something that was not rejected", async () => {
+    const ctx = await setup();
+    const item = await toBuild(ctx);
+    await expect(ctx.service.reopen(item.id, "build")).rejects.toMatchObject({ code: "pipeline-invalid", message: expect.stringContaining("was not rejected") });
+    await ctx.service.reject(item.id, "build");
+    await expect(ctx.service.reopen(item.id, "merge")).rejects.toMatchObject({ code: "pipeline-invalid" });
+    await expect(ctx.service.reopen("w-00000000", "build")).rejects.toMatchObject({ code: "item-not-found" });
+  });
+
   it("stops the item when a human rejects the plan", async () => {
     const ctx = await setup();
     const item = await toBuild(ctx);
@@ -313,6 +337,19 @@ describe("Gate, PR and CI, Merge", () => {
     runner.failing.clear();
     await service.approve(item.id, "merge");
     expect(runner.of("prMerge")).toHaveLength(2);
+  });
+
+  it("a merge that was rejected can be reopened and then approved", async () => {
+    const { service, runner, item, task } = await building();
+    await service.handleRecords([dispatched(task), status(task, "done", " built"), rec({ event: "task.pr_ready", task, pr: PR })]);
+    const rejected = await service.reject(item.id, "merge", "not before Friday");
+    expect(rejected.state).toMatchObject({ stopped: true, rejected: "merge" });
+    expect(runner.of("prMerge")).toHaveLength(0);
+
+    await service.reopen(item.id, "merge");
+    expect(statuses(await service.get(item.id)).merge).toBe("awaiting-approval");
+    await service.approve(item.id, "merge");
+    expect(runner.of("prMerge")).toEqual([{ op: "prMerge", args: [task, PR] }]);
   });
 
   it("notices a PR merged on GitHub without the factory", async () => {

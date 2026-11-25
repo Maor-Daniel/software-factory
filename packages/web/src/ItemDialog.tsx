@@ -61,6 +61,9 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
     setNotice(null);
     try {
       await work();
+      // Whatever was half done (a reject being typed out) is over once an action went through.
+      setRejecting(null);
+      setReason("");
       setNotice(label);
       onChanged();
       await reload();
@@ -90,6 +93,7 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
   const hasWorker = cur !== null && (cur.status === "running" || cur.status === "needs-human") && current !== "brief";
   const awaiting = current && cur?.status === "awaiting-approval" ? current : null;
   const gateOpen = state?.stages.gate.status === "needs-human" && state.stages.gate.gate_key !== null;
+  const rejected = state?.stopped ? state.rejected : null;
 
   return (
     <dialog ref={ref} className="modal" aria-labelledby="item-title" onClose={onClose}>
@@ -194,6 +198,24 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
                           </button>
                         </div>
                       )}
+                    </div>
+                  ) : null}
+
+                  {rejected ? (
+                    <div className="rounded-box border border-error/40 bg-error/10 p-4">
+                      <h3 className="font-semibold">Rejected at {STAGE_TITLE[rejected]}</h3>
+                      <p className="mt-1 text-sm opacity-80">
+                        Nothing moves until you reopen it. Reopening puts {STAGE_TITLE[rejected]} back to waiting for your approval.
+                      </p>
+                      <button
+                        type="button"
+                        className="btn btn-sm mt-3"
+                        disabled={busy}
+                        onClick={() => void act("Reopened", () => send("POST", `${base}/reopen`, { stage: rejected }))}
+                      >
+                        {busy ? <span className="loading loading-spinner loading-xs" /> : null}
+                        Reopen
+                      </button>
                     </div>
                   ) : null}
 

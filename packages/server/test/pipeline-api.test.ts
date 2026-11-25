@@ -174,6 +174,26 @@ describe("items API", () => {
     expect(rejected.json.state.stages.build.detail).toBe("Rejected: not now");
   });
 
+  it("reopens a rejected stage over the API", async () => {
+    const id = (await call("POST", "/api/items", NEW)).json.item.id as string;
+    await call("POST", `/api/items/${id}/start`);
+    await pipeline.handleRecords([rec({ event: "task.status", task: `${id}-plan`, state: "done", key: null, text: " " })]);
+
+    expect((await call("POST", `/api/items/${id}/reopen`, { stage: "build" })).status).toBe(409); // not rejected yet
+    await call("POST", `/api/items/${id}/reject`, { stage: "build", reason: "misclick" });
+    expect((await call("POST", `/api/items/${id}/approve`, { stage: "build" })).json.error).toContain("Reopen it");
+
+    const reopened = await call("POST", `/api/items/${id}/reopen`, { stage: "build" });
+    expect(reopened.status).toBe(200);
+    expect(reopened.json.state).toMatchObject({ stopped: false, rejected: null });
+    expect(reopened.json.state.stages.build.status).toBe("awaiting-approval");
+    expect((await call("POST", `/api/items/${id}/approve`, { stage: "build" })).json.state.stages.build.status).toBe("running");
+
+    expect((await call("POST", `/api/items/${id}/reopen`, { stage: "nonsense" })).status).toBe(400);
+    expect((await call("POST", `/api/items/${id}/reopen`, {})).status).toBe(400);
+    expect((await call("POST", `/api/items/${id}/reopen`, undefined, false)).status).toBe(401);
+  });
+
   it("steers, peeks and controls the worker that is running", async () => {
     const id = (await call("POST", "/api/items", NEW)).json.item.id as string;
     expect((await call("POST", `/api/items/${id}/steer`, { text: "hi" })).status).toBe(409); // nothing running yet

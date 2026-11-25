@@ -10,7 +10,7 @@ function blank(): StageState {
 export function emptyState(config: StagesConfig): ItemState {
   const stages = {} as Record<StageId, StageState>;
   for (const s of config.stages) stages[s.id] = blank();
-  return { stages, current: config.stages[0]?.id ?? null, pr: null, stopped: false };
+  return { stages, current: config.stages[0]?.id ?? null, pr: null, stopped: false, rejected: null };
 }
 
 function currentStage(config: StagesConfig, stages: Record<StageId, StageState>): StageId | null {
@@ -23,6 +23,7 @@ export function applyEvent(config: StagesConfig, state: ItemState, event: StageE
   const stages = { ...state.stages };
   let pr = state.pr;
   let stopped = state.stopped;
+  let rejected = state.rejected;
   const ts = "ts" in event && event.ts ? event.ts : null;
 
   if (event.type === "stage.status") {
@@ -36,12 +37,15 @@ export function applyEvent(config: StagesConfig, state: ItemState, event: StageE
       since: ts,
     };
     if (event.pr) pr = event.pr;
-    if (event.status === "running" || event.status === "done") stopped = false;
+    if (event.status === "running" || event.status === "done") {
+      stopped = false;
+      rejected = null;
+    }
   } else if (event.type === "approval") {
     const prev = stages[event.stage] ?? blank();
     if (event.decision === "approved") {
       stages[event.stage] = { ...prev, approved: true, since: ts ?? prev.since };
-    } else {
+    } else if (event.decision === "rejected") {
       stages[event.stage] = {
         ...prev,
         status: "failed",
@@ -50,9 +54,15 @@ export function applyEvent(config: StagesConfig, state: ItemState, event: StageE
         since: ts ?? prev.since,
       };
       stopped = true;
+      rejected = event.stage;
+    } else {
+      // Reopened: the human took the rejection back, so the stage waits for approval again.
+      stages[event.stage] = { ...prev, status: "awaiting-approval", detail: "Reopened. Approve to continue", approved: false, since: ts ?? prev.since };
+      stopped = false;
+      rejected = null;
     }
   }
-  return { stages, current: currentStage(config, stages), pr, stopped };
+  return { stages, current: currentStage(config, stages), pr, stopped, rejected };
 }
 
 export function foldEvents(config: StagesConfig, events: StageEvent[]): ItemState {
@@ -97,12 +107,15 @@ export function checkEvent(config: StagesConfig, state: ItemState, event: StageE
   if (!stage || !here) return `Unknown stage: ${event.stage}`;
 
   if (event.type === "approval") {
-    if (state.stopped && event.decision === "approved") return "This item was rejected. Retry it before approving anything";
+    if (event.decision === "reopened") {
+      return state.rejected === event.stage ? null : `${stage.title} was not rejected, so there is nothing to reopen`;
+    }
+    if (state.stopped) return "This item was rejected. Reopen it before approving or rejecting anything else";
     if (here.status !== "awaiting-approval") return `${stage.title} is not waiting for approval`;
     return null;
   }
 
-  if (state.stopped && event.status !== "failed") return "This item was rejected. Retry it before it can move on";
+  if (state.stopped && event.status !== "failed") return "This item was rejected. Reopen it before it can move on";
   if (event.status === "pending") return "A stage cannot go back to pending";
 
   const earlier = config.stages.slice(0, idx);

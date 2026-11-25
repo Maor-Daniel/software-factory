@@ -91,6 +91,40 @@ describe("stage rules", () => {
     expect(checkEvent(config, s, { type: "approval", stage: "build", decision: "approved" })).toMatch(/was rejected/);
   });
 
+  it("a rejection can be taken back, and only for the stage that was rejected", () => {
+    let s = fold(created, st("plan", "running"), st("plan", "done"), st("build", "awaiting-approval"));
+    const reopen = (stage: string): StageEventInput => ({ type: "approval", stage, decision: "reopened" }) as StageEventInput;
+
+    expect(checkEvent(config, s, reopen("build"))).toMatch(/was not rejected/); // nothing to reopen yet
+    s = applyEvent(config, s, { type: "approval", stage: "build", decision: "rejected", reason: "wrong approach" });
+    expect(s).toMatchObject({ stopped: true, rejected: "build" });
+    expect(checkEvent(config, s, reopen("merge"))).toMatch(/was not rejected/); // a different stage
+    expect(checkEvent(config, s, reopen("build"))).toBeNull();
+
+    s = applyEvent(config, s, reopen("build"));
+    expect(s).toMatchObject({ stopped: false, rejected: null });
+    expect(s.stages.build).toMatchObject({ status: "awaiting-approval", approved: false, detail: "Reopened. Approve to continue" });
+    expect(s.current).toBe("build");
+
+    // It waits for a fresh approval, then runs like any other build.
+    expect(checkEvent(config, s, st("build", "running"))).toMatch(/needs approval/);
+    s = applyEvent(config, s, { type: "approval", stage: "build", decision: "approved" });
+    expect(checkEvent(config, s, st("build", "running"))).toBeNull();
+    expect(checkEvent(config, s, reopen("build"))).toMatch(/was not rejected/); // and it cannot be reopened twice
+  });
+
+  it("while an item is stopped nothing else can be approved or rejected, and the message says how to continue", () => {
+    let s = fold(created, st("plan", "running"), st("plan", "done"), st("build", "awaiting-approval"));
+    s = applyEvent(config, s, { type: "approval", stage: "build", decision: "rejected" });
+    expect(checkEvent(config, s, { type: "approval", stage: "build", decision: "approved" })).toBe(
+      "This item was rejected. Reopen it before approving or rejecting anything else",
+    );
+    expect(checkEvent(config, s, { type: "approval", stage: "build", decision: "rejected" })).toMatch(/Reopen it/);
+    expect(checkEvent(config, s, st("build", "running"))).toBe("This item was rejected. Reopen it before it can move on");
+    // Every refusal that points at "Reopen" names a way that exists.
+    expect(checkEvent(config, s, { type: "approval", stage: "build", decision: "reopened" })).toBeNull();
+  });
+
   it("only allows sensible status changes", () => {
     const running = fold(created, st("plan", "running"));
     expect(checkEvent(config, running, st("plan", "needs-human"))).toBeNull();
