@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { findOnPath } from "../../doctor";
 import { FactoryError } from "../../errors";
@@ -195,6 +195,18 @@ export class FirstmateRunner implements MissionRunner {
       const dest = path.join(this.fmHome, "projects", project.name);
       if (await stat(path.join(dest, ".git")).then(() => true, () => false)) return dest;
 
+      // Only ever remove what this call created. Something already at `dest` that is not a git checkout is left alone.
+      const existing = await stat(dest).catch(() => null);
+      if (existing && !existing.isDirectory()) {
+        throw new FactoryError("mission-failed", `${dest} is in the way and is not a folder, so ${project.name} cannot be cloned there`);
+      }
+      if (existing && (await readdir(dest)).length > 0) {
+        throw new FactoryError(
+          "mission-failed",
+          `${dest} has files in it but is not a git checkout. Move or remove it so the factory can clone ${project.name} there`,
+        );
+      }
+
       const git = async (args: string[], cwd?: string) => {
         const res = await this.exec("git", args, { env: this.env, cwd, timeoutMs: 120_000 });
         if (res.code !== 0) throw new FactoryError("mission-failed", `git ${args[0]} failed: ${res.stderr.trim().split("\n").pop() ?? ""}`);
@@ -203,7 +215,12 @@ export class FirstmateRunner implements MissionRunner {
         await git(["clone", "--no-hardlinks", "--", checkout, dest]);
         await git(["remote", "set-url", "origin", project.remote], dest);
       } catch (err) {
-        await rm(dest, { recursive: true, force: true });
+        if (existing) {
+          // An empty folder that was there before stays; only what the clone put in it goes.
+          for (const name of await readdir(dest).catch(() => [] as string[])) await rm(path.join(dest, name), { recursive: true, force: true });
+        } else {
+          await rm(dest, { recursive: true, force: true });
+        }
         throw err;
       }
       return dest;
@@ -230,13 +247,16 @@ export class FirstmateRunner implements MissionRunner {
     const projectDir = await this.ensureProjectClone(req.project);
     const base = ["--base-branch", req.project.default_branch];
 
+    // Noted before fm-brief scaffolds the folder, so a failed spawn only clears a folder this call made.
+    const taskDir = path.join(this.fmHome, "data", req.task);
+    const taskDirExisted = await stat(taskDir).then(() => true, () => false);
+
     await this.scripts.brief(
       req.role === "plan"
         ? [req.task, req.project.name, "--scout", ...base]
         : [req.task, req.project.name, "--mode", MODE_ARG[req.project.delivery_mode], ...base],
     );
 
-    const taskDir = path.join(this.fmHome, "data", req.task);
     const briefFile = path.join(taskDir, "brief.md");
     await writeFile(briefFile, fillBrief(await readFile(briefFile, "utf8"), req.taskText, req.specText));
 
@@ -248,8 +268,9 @@ export class FirstmateRunner implements MissionRunner {
       );
       return { task: req.task, ...spawned };
     } catch (err) {
-      // A refused spawn leaves its launch brief behind. Clear the task folder so the next try starts clean.
-      await rm(taskDir, { recursive: true, force: true });
+      // A refused spawn leaves its launch brief behind, so a folder this call made is cleared for the next try.
+      // A folder that was already there belongs to an earlier attempt (possibly a task that is running), so it is left alone.
+      if (!taskDirExisted) await rm(taskDir, { recursive: true, force: true });
       throw err;
     }
   }

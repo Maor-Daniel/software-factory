@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
@@ -214,6 +214,60 @@ describe("dispatch", () => {
     await writeFile(path.join(clone, "marker"), "kept");
     await runner.dispatch(req(project, { task: "w-0a1b2c3d-plan", role: "plan" }));
     expect(await readFile(path.join(clone, "marker"), "utf8")).toBe("kept");
+  });
+
+  describe("never removes what it did not create", () => {
+    it("leaves a folder with files in it alone when the project clone cannot go there, and starts nothing", async () => {
+      const { runner, project, fake } = await setup();
+      const dest = path.join(runner.fmHome, "projects", "acme-web");
+      await mkdir(dest, { recursive: true });
+      await writeFile(path.join(dest, "notes.txt"), "not a checkout, but not ours to delete");
+
+      await expect(runner.dispatch(req(project))).rejects.toMatchObject({
+        code: "mission-failed",
+        message: expect.stringContaining("is not a git checkout"),
+      });
+      expect(await readFile(path.join(dest, "notes.txt"), "utf8")).toBe("not a checkout, but not ours to delete");
+      expect(await fake.calls(runner.fmHome)).toEqual([]);
+    });
+
+    it("leaves a file in the way alone", async () => {
+      const { runner, project } = await setup();
+      const dest = path.join(runner.fmHome, "projects", "acme-web");
+      await mkdir(path.dirname(dest), { recursive: true });
+      await writeFile(dest, "a file where a folder should be");
+      await expect(runner.dispatch(req(project))).rejects.toMatchObject({ message: expect.stringContaining("not a folder") });
+      expect(await readFile(dest, "utf8")).toBe("a file where a folder should be");
+    });
+
+    it("keeps an empty folder that was already there when the clone fails, and removes one it made itself", async () => {
+      const { base, home, runner, project } = await setup();
+      await setLocalPath(home, "acme-web", path.join(base, "no-such-checkout")); // makes `git clone` fail
+
+      const dest = path.join(runner.fmHome, "projects", "acme-web");
+      await mkdir(dest, { recursive: true }); // empty, made by someone else
+      await expect(runner.dispatch(req(project))).rejects.toMatchObject({ code: "mission-failed" });
+      expect((await stat(dest)).isDirectory()).toBe(true);
+      expect(await readdir(dest)).toEqual([]);
+
+      await rm(dest, { recursive: true });
+      await expect(runner.dispatch(req(project))).rejects.toMatchObject({ code: "mission-failed" });
+      await expect(stat(dest)).rejects.toThrow(); // the clone made it, so the failed clone takes it away again
+    });
+
+    it("keeps a task folder that already existed when a spawn is refused", async () => {
+      const { runner, project } = await setup();
+      const taskDir = path.join(runner.fmHome, "data", "w-0a1b2c3d-build");
+      await mkdir(taskDir, { recursive: true });
+      await writeFile(path.join(taskDir, "report.md"), "belongs to an earlier attempt");
+      await writeFile(path.join(runner.fmHome, "spawn-fail"), "").catch(async () => {
+        await mkdir(runner.fmHome, { recursive: true });
+        await writeFile(path.join(runner.fmHome, "spawn-fail"), "");
+      });
+
+      await expect(runner.dispatch(req(project))).rejects.toMatchObject({ code: "mission-failed" });
+      expect(await readFile(path.join(taskDir, "report.md"), "utf8")).toBe("belongs to an earlier attempt");
+    });
   });
 
   it("spawns a scout without a delivery mode", async () => {
