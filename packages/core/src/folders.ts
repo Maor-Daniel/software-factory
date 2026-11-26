@@ -72,7 +72,7 @@ export function systemPrivateFolders(home: string, platform: NodeJS.Platform = p
 }
 
 /** Looks for a `.git` in this folder and then in each folder above it. Only the folder that was asked about and the ones above it are looked at. */
-async function enclosingRepo(from: string): Promise<string | null> {
+export async function enclosingRepo(from: string): Promise<string | null> {
   for (let dir = from; ; dir = path.dirname(dir)) {
     if (await exists(path.join(dir, ".git"))) return dir;
     if (path.dirname(dir) === dir) return null;

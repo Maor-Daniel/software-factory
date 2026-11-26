@@ -17,6 +17,8 @@ import {
   FirstmateRunner,
   GLOBAL_SCOPE,
   GateService,
+  GitActions,
+  type GitActionsApi,
   type GateProjectSetup,
   GithubClient,
   type MissionRunner,
@@ -99,6 +101,8 @@ export interface AppOptions {
   gate?: GateService;
   /** Sets a project's gate up on request, in the factory's own clone. Defaults to one that uses the no-mistakes on the PATH. */
   gateSetup?: GateProjectSetup;
+  /** The git and GitHub steps a person can ask for from the screen. Defaults to ones that use the git and gh on the PATH. */
+  gitActions?: GitActionsApi;
   /** Takes a screenshot of a web address for a reference. Defaults to the Chrome on this machine. */
   captureScreenshot?: (url: string) => Promise<Buffer>;
   /** The merged timeline of GitHub Actions runs and factory events. Defaults to one that uses the gh on the PATH. */
@@ -121,6 +125,8 @@ export interface AppOptions {
 const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503>> = {
   "folder-not-found": 404,
   "folder-unreadable": 403,
+  "git-refused": 409,
+  "git-failed": 502,
   "skill-not-found": 404,
   "item-not-found": 404,
   "home-missing": 404,
@@ -184,6 +190,14 @@ const GithubImportBody = z.object({ scope: SkillScopeSchema, source: z.string().
 const NewProjectBody = z.object({ path: z.string().min(1).max(4096), name: z.string().max(100).optional() }).strict();
 const FoldersQuery = z.object({ path: z.string().max(4096).optional(), hidden: z.enum(["0", "1"]).optional() }).strict();
 const GateSetupBody = z.object({ acknowledge: z.literal(true) }).strict();
+const GitInitBody = z.object({ path: z.string().min(1).max(4096), acknowledge: z.literal(true) }).strict();
+const CreateRepoBody = z
+  .object({ path: z.string().min(1).max(4096), owner: z.string().min(1).max(100), name: z.string().min(1).max(200), acknowledge: z.literal(true) })
+  .strict();
+const PushBody = z.object({ acknowledge: z.literal(true) }).strict();
+const IdentityBody = z.object({ name: z.string().max(300), email: z.string().max(400), acknowledge: z.literal(true) }).strict();
+const AcknowledgeBody = z.object({ acknowledge: z.literal(true) }).strict();
+const PathQuery = z.object({ path: z.string().min(1).max(4096) }).strict();
 const SetupMissionsBody = z.object({ acknowledge: z.literal(true) }).strict();
 const ConfirmBody = z.object({ acknowledge: z.literal(true), permission_mode: z.enum(["auto", "skip-permissions"]).optional() }).strict();
 
@@ -220,6 +234,7 @@ export function createApp(opts: AppOptions): Hono {
   const claude = opts.claude ?? { configDir: claudeConfigDir(), login: new ClaudeLoginReader() };
   const account: AccountContext = { home, configDir: claude.configDir };
   const gate = opts.gate ?? new GateService({ home, client: new NoMistakesClient({ home }), pipeline, runner });
+  const gitActions = opts.gitActions ?? new GitActions();
   const gateSetup =
     opts.gateSetup ??
     (() => {
@@ -296,6 +311,49 @@ export function createApp(opts: AppOptions): Hono {
     const project = (await listProjects(home)).find((p) => p.name === name);
     if (!project) throw new FactoryError("project-invalid", `Unknown project: ${name}`);
     return c.json(await gateSetup.setUp(project));
+  });
+
+  // ---- steps that turn a folder into a project ----------------------------------------------------------------------------------
+  // Each one is something the person asks for after the screen has said exactly what it does, so each needs a plain `acknowledge: true`.
+  // The folder is named by its path, because it may not be a project yet. Nothing here forces, deletes or reaches anywhere but the one folder and the one remote.
+
+  // What putting a folder under git would do, without doing it: the files that would be committed and anything that looks like a secret.
+  app.get("/api/git/init-preview", async (c) => {
+    const { path: given } = PathQuery.parse(c.req.query());
+    return c.json(await gitActions.previewInit(localPath(given, "folder")));
+  });
+  app.post("/api/git/init", async (c) => {
+    const { path: given } = await body(c, GitInitBody);
+    return c.json(await gitActions.init(localPath(given, "folder")), 201);
+  });
+
+  // Which GitHub account and organisations a repository can be created under, and why not when it cannot be.
+  app.get("/api/github/owners", async (c) => c.json(await gitActions.githubStatus()));
+  app.post("/api/git/create-repo", async (c) => {
+    const { path: given, owner, name } = await body(c, CreateRepoBody);
+    return c.json(await gitActions.createRepo(localPath(given, "folder"), { owner, name }), 201);
+  });
+
+  // Pushes a project's default branch from its checkout to origin. The branch and the checkout are the project's own, so nothing else can be named.
+  app.post("/api/projects/:name/git/push", async (c) => {
+    await body(c, PushBody);
+    const name = c.req.param("name");
+    const project = (await listProjects(home)).find((p) => p.name === name);
+    if (!project) throw new FactoryError("project-invalid", `Unknown project: ${name}`);
+    const checkout = (await getLocalPaths(home))[name];
+    if (!checkout) throw new FactoryError("project-invalid", `${name} has no checkout on this machine`);
+    return c.json(await gitActions.push(checkout, project.default_branch));
+  });
+
+  // The person's own git name and email, and git's sign-in to GitHub. These change their global git settings.
+  app.get("/api/git/identity", async (c) => c.json(await gitActions.identity()));
+  app.post("/api/git/identity", async (c) => {
+    const { name, email } = await body(c, IdentityBody);
+    return c.json(await gitActions.setIdentity({ name, email }));
+  });
+  app.post("/api/git/credentials", async (c) => {
+    await body(c, AcknowledgeBody);
+    return c.json(await gitActions.setupCredentials());
   });
 
   registerReferenceRoutes(app, { home, capture: opts.captureScreenshot });

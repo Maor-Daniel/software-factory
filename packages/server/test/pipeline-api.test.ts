@@ -319,6 +319,7 @@ describe("gate readiness API", () => {
       status: "fail",
       detail: expect.stringContaining("committer name and email"),
     });
+    expect(res.json.checks.find((c: any) => c.id === "committer-identity").fix).toBe("set-identity");
     // The detail names the commands that fix it, between backticks, so a screen can show them as code.
     expect(res.json.checks.find((c: any) => c.id === "committer-identity").detail).toContain("`git config --global user.name \"Your Name\"`");
   });
@@ -329,11 +330,26 @@ describe("gate readiness API", () => {
     let res = await call("GET", "/api/projects/acme-web/gate");
     expect(res.json.checks.find((c: any) => c.id === "push-credentials")).toMatchObject({ status: "warn", detail: expect.stringContaining("no credential helper") });
     expect(res.json.checks.find((c: any) => c.id === "push-credentials").detail).toContain("`gh auth setup-git`");
+    // The GitHub CLI can only set sign-in up for github.com, and this address is not.
+    expect(res.json.checks.find((c: any) => c.id === "push-credentials").fix).toBeUndefined();
     expect(res.json.checks.find((c: any) => c.id === "origin-absolute").status).toBe("pass");
 
     await gitconfig(`${IDENTITY}[credential "https://127.0.0.1:1"]\n\thelper = !true\n`);
     res = await call("GET", "/api/projects/acme-web/gate");
     expect(res.json.checks.find((c: any) => c.id === "push-credentials").status).toBe("pass");
+  });
+
+  it("offers the GitHub sign-in step for an https github.com origin with no helper, and offers no push when origin cannot be reached", async () => {
+    const checkout = await repo(null);
+    await sh("git", ["-C", checkout, "remote", "add", "origin", "https://github.com/acme/web.git"]);
+    // A proxy that refuses at once, so looking at github.com goes nowhere and takes no time.
+    await sh("git", ["-C", checkout, "config", "http.proxy", "http://127.0.0.1:1"]);
+    const res = await call("GET", "/api/projects/acme-web/gate");
+    const check = (id: string) => res.json.checks.find((c: any) => c.id === id);
+    expect(check("push-credentials")).toMatchObject({ status: "warn", fix: "setup-credentials" });
+    expect(check("default-branch-on-origin")).toMatchObject({ status: "fail", detail: expect.stringContaining("Could not reach origin") });
+    // It cannot be said that the branch is missing when origin was not reached, so pushing it is not offered.
+    expect(check("default-branch-on-origin").fix).toBeUndefined();
   });
 
   it("looks at the factory's own clone once it exists, which is where the gate is set up", async () => {
@@ -358,6 +374,9 @@ describe("gate readiness API", () => {
     const empty = await call("GET", "/api/projects/acme-web/gate");
     expect(empty.json.ready).toBe(false);
     expect(empty.json.checks.find((c: any) => c.id === "default-branch-on-origin").detail).toContain("no main branch yet. Push it first with `git push -u origin main`");
+    expect(empty.json.checks.find((c: any) => c.id === "default-branch-on-origin").fix).toBe("push-branch");
+    // A relative origin is for the person to decide about, so nothing is offered.
+    expect(empty.json.checks.every((c: any) => c.id === "default-branch-on-origin" || c.id === "committer-identity" || c.fix === undefined)).toBe(true);
 
     const checkout = path.join(base, "checkout");
     await sh("git", ["-C", checkout, "remote", "set-url", "origin", "../origin.git"]);
@@ -365,6 +384,7 @@ describe("gate readiness API", () => {
     expect(relative.json.ready).toBe(false);
     expect(relative.json.checks.find((c: any) => c.id === "origin-absolute").detail).toContain("relative path");
     expect(relative.json.checks.find((c: any) => c.id === "origin-absolute").detail).toContain("`git remote set-url origin <absolute address>`");
+    expect(relative.json.checks.find((c: any) => c.id === "origin-absolute").fix).toBeUndefined();
   });
 
   it("fails without an origin, and rejects unknown projects and projects without a checkout", async () => {
@@ -372,6 +392,7 @@ describe("gate readiness API", () => {
     const none = await call("GET", "/api/projects/acme-web/gate");
     expect(none.json.checks.find((c: any) => c.id === "origin-absolute").status).toBe("fail");
     expect(none.json.checks.find((c: any) => c.id === "origin-absolute").detail).toContain("`git remote add origin <address of the repository on GitHub>`");
+    expect(none.json.checks.find((c: any) => c.id === "origin-absolute").fix).toBe("create-repo");
     expect((await call("GET", "/api/projects/nope/gate")).json.code).toBe("project-invalid");
 
     await saveProject(home, { name: "nocheckout", remote: "r" });

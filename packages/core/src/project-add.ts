@@ -75,12 +75,12 @@ export async function registerProject(
     throw new FactoryError("project-invalid", `Not a folder: ${given}`);
   }
   const root = await git(given, ["rev-parse", "--show-toplevel"]);
-  if (root === null) throw new FactoryError("project-invalid", notARepositoryMessage(given));
+  if (root === null) throw new FactoryError("project-not-git", notARepositoryMessage(given));
 
   const rawRemote = await git(root, ["remote", "get-url", "origin"]);
   if (rawRemote === null) {
     const others = ((await git(root, ["remote"])) ?? "").split("\n").filter((r) => r !== "");
-    throw new FactoryError("project-invalid", noOriginMessage(others));
+    throw new FactoryError("project-no-origin", noOriginMessage(others));
   }
   const remote = stripCredentials(rawRemote);
 

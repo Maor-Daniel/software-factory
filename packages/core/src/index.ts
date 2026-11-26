@@ -7,6 +7,7 @@ export * from "./export";
 export * from "./folders";
 export * from "./fsx";
 export * from "./gate";
+export * from "./git-actions";
 export * from "./home";
 export * from "./import";
 export * from "./ledger";

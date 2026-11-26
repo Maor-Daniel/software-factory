@@ -4,10 +4,20 @@ import type { Project } from "./schemas";
 
 const execFileP = promisify(execFile);
 
+/** A step the screen can do for the person, which is what fixes the check it is attached to. */
+export type GateFix = "create-repo" | "push-branch" | "set-identity" | "setup-credentials";
+
 export interface GateCheck {
   id: "origin-absolute" | "default-branch-on-origin" | "trusted-config" | "committer-identity" | "push-credentials" | "gate-installed";
   status: "pass" | "warn" | "fail";
   detail: string;
+  /** Set when a step the screen offers fixes this. Left out when only the person can decide what to do. */
+  fix?: GateFix;
+}
+
+/** The GitHub CLI sets up git's sign-in for github.com, so that is the only address it can fix. */
+export function credentialFix(origin: string): GateFix | undefined {
+  return /^https?:\/\/(?:[^@/]+@)?github\.com\//i.test(origin) ? "setup-credentials" : undefined;
 }
 
 export interface GateReadiness {
@@ -52,7 +62,7 @@ export async function checkGateReadiness(project: Project, checkout: string, opt
 
   const origin = await git(checkout, ["remote", "get-url", "origin"], env);
   if (!origin.ok || origin.out === "") {
-    checks.push({ id: "origin-absolute", status: "fail", detail: "The checkout has no origin remote. Add one with `git remote add origin <address of the repository on GitHub>`" });
+    checks.push({ id: "origin-absolute", status: "fail", detail: "The checkout has no origin remote. Add one with `git remote add origin <address of the repository on GitHub>`", fix: "create-repo" });
   } else if (!isAbsoluteRemote(origin.out)) {
     checks.push({ id: "origin-absolute", status: "fail", detail: "origin is a relative path. no-mistakes needs an absolute URL or path. Change it with `git remote set-url origin <absolute address>`" });
   } else {
@@ -70,6 +80,7 @@ export async function checkGateReadiness(project: Project, checkout: string, opt
           detail: remoteHead.ok
             ? `origin has no ${branch} branch yet. Push it first with \`git push -u origin ${branch}\`, because no-mistakes reads its trusted config from there`
             : "Could not reach origin to look for the default branch",
+          ...(remoteHead.ok ? { fix: "push-branch" as const } : {}),
         },
   );
 
@@ -92,6 +103,7 @@ export async function checkGateReadiness(project: Project, checkout: string, opt
           id: "committer-identity",
           status: "fail",
           detail: "git has no committer name and email, and the gate's rebase step fails without them. Set them with `git config --global user.name \"Your Name\"` and `git config --global user.email you@example.com`",
+          fix: "set-identity",
         },
   );
 
@@ -104,6 +116,7 @@ export async function checkGateReadiness(project: Project, checkout: string, opt
             id: "push-credentials",
             status: "warn",
             detail: "git has no credential helper for origin, so the gate's push step may not be able to sign in on its own. If you use the GitHub CLI, `gh auth setup-git` sets one up",
+            ...(credentialFix(origin.out) ? { fix: credentialFix(origin.out) } : {}),
           },
     );
   } else {

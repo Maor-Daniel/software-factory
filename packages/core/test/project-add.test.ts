@@ -74,13 +74,13 @@ describe("registerProject", () => {
     const home = await FactoryHome.init(path.join(base, "home"));
     await mkdir(path.join(base, "plain"));
     await expect(registerProject(home, path.join(base, "plain"))).rejects.toMatchObject({
-      code: "project-invalid",
+      code: "project-not-git",
       message: expect.stringMatching(/plain is not a git repository, so it cannot be a project yet.*`git init`.*`git remote add origin/),
     });
     await expect(registerProject(home, path.join(base, "missing"))).rejects.toMatchObject({ code: "project-invalid" });
 
     const noRemote = await gitRepo(path.join(base, "no-remote"));
-    await expect(registerProject(home, noRemote)).rejects.toMatchObject({ code: "project-invalid", message: expect.stringMatching(/no remote yet.*`git remote add origin/) });
+    await expect(registerProject(home, noRemote)).rejects.toMatchObject({ code: "project-no-origin", message: expect.stringMatching(/no remote yet.*`git remote add origin/) });
 
     const a = await gitRepo(path.join(base, "a", "web"), "git@github.com:acme/web.git");
     const b = await gitRepo(path.join(base, "b", "web"), "git@github.com:other/web.git");
@@ -102,7 +102,7 @@ describe("a repository without a remote called origin", () => {
   it("is told it has no remote at all, and the command that adds one", async () => {
     const { home, dir } = await withRemotes("bare", {});
     const err = await registerProject(home, dir).catch((e) => e);
-    expect(err.code).toBe("project-invalid");
+    expect(err.code).toBe("project-no-origin");
     expect(err.message).toContain("no remote yet");
     expect(err.message).toContain("Add one with `git remote add origin <address of the repository on GitHub>`.");
     expect(err.message).not.toContain("only");
