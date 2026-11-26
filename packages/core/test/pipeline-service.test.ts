@@ -85,6 +85,12 @@ class FakeRunner implements MissionRunner {
     this.note("readReport", task);
     return this.report;
   }
+  /** The Lavish page the worker has open. */
+  boardOpen: { url: string; page: string } | null = null;
+  async board(task: string) {
+    this.note("board", task);
+    return this.boardOpen;
+  }
   async snapshot(): Promise<FleetSnapshot> {
     return { schema: "fm-fleet-snapshot.v1", generated: "t", tasks: this.snapshotRows };
   }
@@ -703,6 +709,30 @@ describe("a worker stopped at a dialog in its terminal", () => {
     expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
     expect(keys(ctx).filter((k) => k === "Enter")).toHaveLength(1);
     expect(screen.chosen).toBe("Yes, add it");
+  });
+});
+
+describe("the Lavish page a worker has open", () => {
+  it("gives the page the current worker has open, and nothing when it has none", async () => {
+    const ctx = await setup();
+    const { item } = await ctx.service.create(NEW);
+    await expect(ctx.service.board(item.id)).rejects.toMatchObject({ code: "pipeline-invalid" }); // no worker yet
+    expect(ctx.runner.of("board")).toEqual([]);
+
+    await ctx.service.start(item.id);
+    expect(await ctx.service.board(item.id)).toEqual({ board: null });
+    ctx.runner.boardOpen = { url: "http://127.0.0.1:4387/session/0bd6e5b739cdc365", page: "plan.html" };
+    expect(await ctx.service.board(item.id)).toEqual({ board: { url: "http://127.0.0.1:4387/session/0bd6e5b739cdc365", page: "plan.html" } });
+    expect(ctx.runner.of("board").at(-1)?.args).toEqual([`${item.id}-plan`]);
+  });
+
+  it("does not keep the address in the item's facts", async () => {
+    const ctx = await setup();
+    const { item } = await ctx.service.create(NEW);
+    await ctx.service.start(item.id);
+    ctx.runner.boardOpen = { url: "http://127.0.0.1:4387/session/0bd6e5b739cdc365", page: "plan.html" };
+    await ctx.service.board(item.id);
+    expect(JSON.stringify((await ctx.service.get(item.id)).events)).not.toContain("127.0.0.1");
   });
 });
 

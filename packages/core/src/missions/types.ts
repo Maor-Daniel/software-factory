@@ -1,4 +1,5 @@
 import type { Project } from "../schemas";
+import type { Board } from "./firstmate/board";
 import type { FleetSnapshot } from "./firstmate/snapshot";
 
 export interface PreflightCheck {
@@ -59,6 +60,8 @@ export interface MissionRunner {
   prMerge(task: string, pr: string): Promise<void>;
   /** The scout's report, if it wrote one. */
   readReport(task: string): Promise<string | null>;
+  /** The Lavish page the task has open for the person to review, if it has one. */
+  board(task: string): Promise<Board | null>;
   snapshot(): Promise<FleetSnapshot>;
   /** Makes the project's clone, the one workers branch from, and says where it is. A runner that has no such clone leaves this out. */
   prepareClone?(project: Project): Promise<string>;

@@ -4,6 +4,7 @@ import { FactoryError } from "../errors";
 import type { FactoryHome } from "../home";
 import type { LedgerRecord } from "../missions/firstmate/records";
 import { recordsFromSnapshotRow } from "../missions/firstmate/snapshot";
+import type { Board } from "../missions/firstmate/board";
 import type { MissionRunner, PreflightCheck } from "../missions/types";
 import { listProjects } from "../projects";
 import { listReferences, referenceFilePath } from "../references";
@@ -265,6 +266,11 @@ export class PipelineService {
 
   async peek(id: string, lines?: number): Promise<string> {
     return this.deps.runner.peek((await this.activeTask(id)).task, lines);
+  }
+
+  /** The Lavish page the current worker has open for the person to review, if it has one. A local address, found from the tools' own records. */
+  async board(id: string): Promise<{ board: Board | null }> {
+    return { board: await this.deps.runner.board((await this.activeTask(id)).task) };
   }
 
   /**

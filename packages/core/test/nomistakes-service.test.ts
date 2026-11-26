@@ -54,6 +54,9 @@ class FakeRunner implements MissionRunner {
   async readReport() {
     return "# plan";
   }
+  async board() {
+    return null;
+  }
   async snapshot(): Promise<FleetSnapshot> {
     this.snapshots++;
     return { schema: "fm-fleet-snapshot.v1", generated: "t", tasks: this.rows };

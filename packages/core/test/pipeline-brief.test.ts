@@ -163,6 +163,42 @@ describe("brief structure as firstmate reads it", () => {
   });
 });
 
+describe("a Lavish board in a plan scout's brief", () => {
+  const lavish = { name: "lavish", description: "Turn complex or visual agent responses into reviewable pages." };
+  const other = { name: "skill-creator", description: null };
+
+  it("tells the scout to open the board as well as arm it, and to put the address in its decision", () => {
+    const { specText } = buildBrief({ item: item({ skills: ["lavish"] }), role: "plan", references: [], skills: [lavish], plan: null });
+    expect(specText).toContain("### Showing the plan on a Lavish board");
+    expect(specText).toContain("open the board as well as arming it");
+    expect(specText).toContain("`lavish-axi <the html file>`");
+    expect(specText).toContain("before you arm the board");
+    expect(specText).toContain("Never run `lavish-axi poll` yourself");
+    expect(specText).toContain("Put that address in the needs-decision status");
+  });
+
+  it("says nothing about a board unless the lavish skill was asked for", () => {
+    for (const skills of [[], [other]]) {
+      const { specText } = buildBrief({ item: item(), role: "plan", references: [], skills, plan: null });
+      expect(specText).not.toContain("Lavish board");
+      expect(specText).not.toContain("lavish-axi");
+    }
+  });
+
+  it("says it to a plan scout and not to a build worker, which does not show its work on a board", () => {
+    const { specText } = buildBrief({ item: item({ skills: ["lavish"] }), role: "build", references: [], skills: [lavish], plan: "1. do it" });
+    expect(specText).not.toContain("Lavish board");
+  });
+
+  it("keeps the brief's own sections whole, so firstmate still accepts it", () => {
+    const { taskText, specText } = buildBrief({ item: item({ skills: ["lavish"] }), role: "plan", references: [], skills: [lavish], plan: null });
+    const parts = taskSubsections(fillBrief(realTemplate, taskText, specText));
+    expect(parts?.spec).toContain("### Showing the plan on a Lavish board");
+    expect(parts?.spec).toContain("### Skills to follow");
+    expect(parts?.spec).toContain("Do not change any code");
+  });
+});
+
 describe("references in a brief", () => {
   const base = { id: "r-0a1b2c3d", kind: "site" as const, url: "https://example.com/", tags: [], note: "", captured_at: "t" };
 

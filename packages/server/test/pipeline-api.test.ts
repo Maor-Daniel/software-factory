@@ -63,6 +63,12 @@ class FakeRunner implements MissionRunner {
   async prMerge(task: string, pr: string) {
     this.calls.push({ op: "prMerge", args: [task, pr] });
   }
+  /** The Lavish page the worker has open. */
+  boardOpen: { url: string; page: string } | null = null;
+  async board(task: string) {
+    this.calls.push({ op: "board", args: [task] });
+    return this.boardOpen;
+  }
   readonly reported: string[] = [];
   async readReport(task?: string) {
     if (task) this.reported.push(task);
@@ -130,6 +136,7 @@ describe("items API", () => {
       ["POST", "/api/items/w-00000000/steer"],
       ["GET", "/api/items/w-00000000/peek"],
       ["GET", "/api/items/w-00000000/report"],
+      ["GET", "/api/items/w-00000000/board"],
       ["GET", "/api/items/w-00000000/screen"],
       ["POST", "/api/items/w-00000000/screen/answer"],
       ["GET", "/api/items/w-00000000/gate"],
@@ -291,6 +298,17 @@ describe("items API", () => {
       [`${id}-plan`, "Enter"],
     ]);
     expect((await call("GET", `/api/items/${id}/screen`)).json).toEqual({ dialog: null });
+  });
+
+  it("gives the Lavish page the worker has open, only for a worker that is running", async () => {
+    const id = (await call("POST", "/api/items", NEW)).json.item.id as string;
+    expect((await call("GET", `/api/items/${id}/board`)).status).toBe(409); // nothing running yet
+    await call("POST", `/api/items/${id}/start`);
+    expect((await call("GET", `/api/items/${id}/board`)).json).toEqual({ board: null });
+
+    runner.boardOpen = { url: "http://127.0.0.1:4387/session/0bd6e5b739cdc365", page: "plan.html" };
+    expect((await call("GET", `/api/items/${id}/board`)).json).toEqual({ board: { url: "http://127.0.0.1:4387/session/0bd6e5b739cdc365", page: "plan.html" } });
+    expect(runner.of("board").at(-1)?.args).toEqual([`${id}-plan`]);
   });
 
   it("starts the plan over with a new scout, and only while the plan is being worked on", async () => {

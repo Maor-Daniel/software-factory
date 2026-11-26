@@ -12,6 +12,7 @@ import type { Project } from "../../schemas";
 import { readSettings } from "../../settings";
 import { gateEnv } from "../../nomistakes/client";
 import type { DispatchRequest, DispatchResult, GatePrep, MissionRunner, PreflightCheck, ScreenKey } from "../types";
+import { type Board, findBoard } from "./board";
 import { type ExecFn, FirstmateScripts, nodeExec } from "./scripts";
 import type { FleetSnapshot } from "./snapshot";
 
@@ -385,6 +386,10 @@ export class FirstmateRunner implements MissionRunner {
       return { schema: "fm-fleet-snapshot.v1", generated: new Date().toISOString(), tasks: [] };
     }
     return this.scripts.snapshot();
+  }
+
+  board(task: string): Promise<Board | null> {
+    return findBoard({ fmHome: this.fmHome, task, env: this.baseEnv });
   }
 
   async readReport(task: string): Promise<string | null> {

@@ -501,6 +501,24 @@ describe("steering and reading", () => {
     await expect(runner.pressKey("t1", "Down")).rejects.toMatchObject({ code: "mission-failed", message: expect.stringContaining("key not sent") });
   });
 
+  it("finds the Lavish page a task has open from firstmate's home and the home folder's Lavish records", async () => {
+    const { runner, base } = await setup();
+    const page = "/work/scratch/lav/plan.html";
+    await mkdir(path.join(runner.fmHome, "state", "procevent"), { recursive: true });
+    await writeFile(
+      path.join(runner.fmHome, "state", "procevent", "lavish-0bd6e5b739cdc365.source"),
+      ["adapter=lavish", "kind=task-owned", "owner_task=w-0a1b2c3d-plan", "argc=3", "argv:", "/fm/bin/fm-procevent-lavish.sh", "poll", page, ""].join("\n"),
+    );
+    expect(await runner.board("w-0a1b2c3d-plan")).toBeNull(); // Lavish has not opened it
+    await mkdir(path.join(base, ".lavish-axi"), { recursive: true });
+    await writeFile(
+      path.join(base, ".lavish-axi", "state.json"),
+      JSON.stringify({ sessions: { a: { file: page, url: "http://127.0.0.1:4387/session/0bd6e5b739cdc365", status: "open", updated_at: "2026-11-26T14:00:00.000Z" } } }),
+    );
+    expect(await runner.board("w-0a1b2c3d-plan")).toEqual({ url: "http://127.0.0.1:4387/session/0bd6e5b739cdc365", page: "plan.html" });
+    expect(await runner.board("w-0a1b2c3d-build")).toBeNull();
+  });
+
   it("peeks with colour codes removed and reads the snapshot", async () => {
     const { runner } = await setup();
     await mkdir(runner.fmHome, { recursive: true });
