@@ -40,8 +40,22 @@ function defaultName(checkout: string): string {
 }
 
 /**
+ * What to tell someone whose repository has no remote called origin, in words that say what to do about it.
+ * `others` are the names of the remotes it does have. The factory never edits a checkout, so the fix is a command for the person to run.
+ * The command is between backticks, so a screen can show it as code.
+ */
+export function noOriginMessage(others: string[]): string {
+  const why = "The factory needs one to tell repositories apart and to open pull requests.";
+  if (others.length === 0) {
+    return `This repository has no remote yet. ${why} Add one with \`git remote add origin <address of the repository on GitHub>\`.`;
+  }
+  const first = others[0] ?? "";
+  return `This repository has no remote named origin, only ${others.join(", ")}. ${why} Rename ${others.length === 1 ? "it" : "one of them"} with \`git remote rename ${first} origin\`.`;
+}
+
+/**
  * Register a local git checkout as a project.
- * The project is identified by its origin URL, which travels in exports; the checkout path is machine-local and stays in .local/.
+ * The project is identified by its origin URL, which travels in exports. The checkout path is machine-local and stays in .local/.
  */
 export async function registerProject(
   home: FactoryHome,
@@ -57,10 +71,8 @@ export async function registerProject(
 
   const rawRemote = await git(root, ["remote", "get-url", "origin"]);
   if (rawRemote === null) {
-    throw new FactoryError(
-      "project-invalid",
-      "The repository has no origin remote. The factory identifies repos by their remote URL so a project can move between machines",
-    );
+    const others = ((await git(root, ["remote"])) ?? "").split("\n").filter((r) => r !== "");
+    throw new FactoryError("project-invalid", noOriginMessage(others));
   }
   const remote = stripCredentials(rawRemote);
 

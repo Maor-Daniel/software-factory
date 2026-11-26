@@ -104,6 +104,8 @@ Things to know:
   It only downloads after you tick that you understand, and two clicks at once start one download.
 - Adding a project needs the full path of the checkout, or one that starts with `~/`, and the checkout needs an `origin` remote.
   A password in a remote address is dropped, and the checkout itself is never edited.
+  A repository with no remote cannot be added, because the factory tells repositories apart by their remote address and its last stages open a pull request there.
+  The error says whether the repository has no remote at all or only remotes with other names, and gives the `git remote add` or `git remote rename` command to run.
 - The Browse button next to the path finds the checkout by going through the folders of this machine, so nothing has to be typed.
   It opens at the path that is typed, or at your home folder, and marks the folders that are git checkouts with a Select button.
   Picking one only fills in the path, and nothing is registered until Add project is pressed.

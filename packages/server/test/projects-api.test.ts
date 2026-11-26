@@ -121,7 +121,7 @@ describe("POST /api/projects", () => {
       [{ path: "code/app" }, "full path"],
       [{ path: path.join(base, "does-not-exist") }, "Not a folder"],
       [{ path: notRepo }, "Not inside a git repository"],
-      [{ path: noOrigin }, "no origin remote"],
+      [{ path: noOrigin }, "no remote yet"],
       [{ path: await checkout("ok"), name: "bad name!" }, "Cannot use"],
     ];
     for (const [body, message] of cases) {

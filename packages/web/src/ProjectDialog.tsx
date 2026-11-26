@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { send } from "./api";
 import { FolderBrowser } from "./FolderBrowser";
 import { errorMessage } from "./skills-ui";
+import { codeParts } from "./text-ui";
 
 interface Props {
   onClose(): void;
@@ -105,7 +106,17 @@ export function ProjectDialog({ onClose, onAdded }: Props) {
 
         {error ? (
           <div role="alert" className="alert alert-error text-sm">
-            {error}
+            <span className="min-w-0 break-words">
+              {codeParts(error).map((part, i) =>
+                part.code ? (
+                  <code key={i} className="rounded bg-base-300 px-1.5 py-0.5 font-mono text-xs break-words text-base-content select-all">
+                    {part.text}
+                  </code>
+                ) : (
+                  <span key={i}>{part.text}</span>
+                ),
+              )}
+            </span>
           </div>
         ) : null}
 
