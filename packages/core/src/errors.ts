@@ -17,6 +17,8 @@ export type ErrorCode =
   | "skill-conflict"
   | "skill-unavailable"
   | "project-invalid"
+  | "folder-not-found"
+  | "folder-unreadable"
   | "item-not-found"
   | "pipeline-invalid"
   | "missions-unavailable"

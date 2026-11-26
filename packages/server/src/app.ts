@@ -51,6 +51,7 @@ import {
   installFirstmate,
   installSkill,
   inventory,
+  listFolders,
   listProjects,
   listUnmappedProjects,
   planInstall,
@@ -110,7 +111,9 @@ export interface AppOptions {
   installFirstmate?: () => Promise<FirstmateInstallResult>;
 }
 
-const STATUS: Partial<Record<ErrorCode, 404 | 409 | 502 | 503>> = {
+const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503>> = {
+  "folder-not-found": 404,
+  "folder-unreadable": 403,
   "skill-not-found": 404,
   "item-not-found": 404,
   "home-missing": 404,
@@ -172,6 +175,7 @@ const ImportFolderBody = z.object({ scope: SkillScopeSchema, path: z.string().mi
 const GithubDiscoverBody = z.object({ scope: SkillScopeSchema, source: z.string().min(1).max(300) }).strict();
 const GithubImportBody = z.object({ scope: SkillScopeSchema, source: z.string().min(1).max(300), names: z.array(z.string().max(100)).min(1).max(100) }).strict();
 const NewProjectBody = z.object({ path: z.string().min(1).max(4096), name: z.string().max(100).optional() }).strict();
+const FoldersQuery = z.object({ path: z.string().max(4096).optional(), hidden: z.enum(["0", "1"]).optional() }).strict();
 const SetupMissionsBody = z.object({ acknowledge: z.literal(true) }).strict();
 const ConfirmBody = z.object({ acknowledge: z.literal(true), permission_mode: z.enum(["auto", "skip-permissions"]).optional() }).strict();
 
@@ -241,6 +245,14 @@ export function createApp(opts: AppOptions): Hono {
     const { path: given, name } = await body(c, NewProjectBody);
     const project = await registerProject(home, checkoutPath(given), name !== undefined && name.trim() !== "" ? { name: name.trim() } : {});
     return c.json({ project, checkout: (await getLocalPaths(home))[project.name] ?? null }, 201);
+  });
+
+  // The folders inside a folder, so a project can be picked by browsing. Names only: no file is opened and no file is listed.
+  app.get("/api/folders", async (c) => {
+    const query = FoldersQuery.parse(c.req.query());
+    const given = query.path?.trim() ?? "";
+    const listing = await listFolders(given === "" ? homedir() : localPath(given, "folder"), { showHidden: query.hidden === "1" });
+    return c.json({ ...listing, home: homedir() });
   });
 
   app.get("/api/projects/:name/gate", async (c) => {

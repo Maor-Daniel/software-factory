@@ -4,6 +4,7 @@ export * from "./claude";
 export * from "./doctor";
 export * from "./errors";
 export * from "./export";
+export * from "./folders";
 export * from "./fsx";
 export * from "./gate";
 export * from "./home";
