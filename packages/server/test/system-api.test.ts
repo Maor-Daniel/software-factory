@@ -12,6 +12,8 @@ const TOKEN = "t".repeat(43);
 let base: string;
 let home: FactoryHome;
 let bin: string;
+/** Where downloads are made in these tests. It is theirs alone, so nothing else that runs at the same time can add to it or take from it. */
+let downloads: string;
 let app: ReturnType<typeof createApp>;
 
 beforeEach(async () => {
@@ -19,11 +21,13 @@ beforeEach(async () => {
   home = await FactoryHome.init(path.join(base, "home"));
   bin = path.join(base, "bin");
   await mkdir(bin);
+  downloads = path.join(base, "downloads");
+  await mkdir(downloads);
   for (const [name, line] of [["git", "git version 2.54.0"], ["no-mistakes", "no-mistakes version v1.111.0 (unknown) unknown"]]) {
     await writeFile(path.join(bin, name as string), `#!/bin/sh\nprintf '%s\\n' '${line}'\n`);
     await chmod(path.join(bin, name as string), 0o755);
   }
-  app = createApp({ home, token: TOKEN, allowedHosts: [HOST], supervisorStatus: () => null, version: "9.9.9", tools: { env: { PATH: bin } } });
+  app = createApp({ home, token: TOKEN, allowedHosts: [HOST], supervisorStatus: () => null, version: "9.9.9", tools: { env: { PATH: bin } }, downloadDir: downloads });
 });
 afterEach(async () => {
   await rm(base, { recursive: true, force: true });
@@ -106,7 +110,6 @@ describe("export", () => {
 
   it("downloads a bundle that is a real export, and leaves nothing behind in the temp folder", async () => {
     await createUrlReference(home, { url: "https://example.com/", title: "Example" });
-    const before = (await readdir(tmpdir())).filter((n) => n.startsWith("sf-download-")).length;
     const res = await app.request("/api/export/bundle", { headers: { host: HOST, authorization: `Bearer ${TOKEN}` } });
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toBe("application/gzip");
@@ -125,14 +128,13 @@ describe("export", () => {
     expect(await readdir(path.join(out, "home"))).not.toContain(".secret");
 
     // The temporary folder goes when the download has been read.
-    for (let i = 0; i < 40 && (await readdir(tmpdir())).filter((n) => n.startsWith("sf-download-")).length > before; i++) await new Promise((r) => setTimeout(r, 50));
-    expect((await readdir(tmpdir())).filter((n) => n.startsWith("sf-download-")).length).toBe(before);
+    for (let i = 0; i < 40 && (await readdir(downloads)).length > 0; i++) await new Promise((r) => setTimeout(r, 50));
+    expect(await readdir(downloads)).toEqual([]);
   });
 
   it("refuses to hand out a bundle when the secret scan finds something, naming where and never what", async () => {
     const secret = `ghp_${"a1B2c3D4e5".repeat(4)}`;
     await writeFile(home.resolve("config", "notes.txt"), `fine\ndeploy with ${secret}\n`);
-    const before = (await readdir(tmpdir())).filter((n) => n.startsWith("sf-download-")).length;
 
     const preview = await call("GET", "/api/export/preview");
     expect(preview.json.findings).toEqual([{ path: "config/notes.txt", line: 2, rule: "github-token" }]);
@@ -141,6 +143,13 @@ describe("export", () => {
     expect(res.status).toBe(409);
     expect(res.json).toMatchObject({ code: "export-blocked", findings: [{ path: "config/notes.txt", line: 2, rule: "github-token" }] });
     expect(JSON.stringify(res.json)).not.toContain(secret);
-    expect((await readdir(tmpdir())).filter((n) => n.startsWith("sf-download-")).length).toBe(before);
+    expect(await readdir(downloads)).toEqual([]);
+  });
+
+  it("makes the download in the folder it was given, so that a folder that is not there is an error and nothing is made elsewhere", async () => {
+    const missing = createApp({ home, token: TOKEN, allowedHosts: [HOST], supervisorStatus: () => null, downloadDir: path.join(base, "no-such-folder") });
+    const res = await missing.request("/api/export/bundle", { headers: { host: HOST, authorization: `Bearer ${TOKEN}` } });
+    expect(res.status).toBe(500);
+    expect(await readdir(downloads)).toEqual([]);
   });
 });

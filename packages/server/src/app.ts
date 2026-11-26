@@ -105,6 +105,8 @@ export interface AppOptions {
   version?: string;
   /** Where to look for the outside tools whose versions are pinned. Tests point it at stand-ins. */
   tools?: DetectOptions;
+  /** Where the export download is made. The system's temporary folder unless a test gives its own, so that tests do not count each other's folders. */
+  downloadDir?: string;
   /** Puts a GitHub repository's files in a folder, for importing skills. Defaults to a shallow git clone. Tests replace it, so none of them touches the network. */
   cloneSkills?: CloneFn;
   /** Fetches firstmate into the factory. Defaults to cloning it from GitHub. Tests replace it, so none of them touches the network. */
@@ -475,7 +477,7 @@ export function createApp(opts: AppOptions): Hono {
     return c.json({ settings: next.missions });
   });
 
-  registerSystemRoutes(app, { home, version: opts.version ?? "0.0.0", tools: opts.tools });
+  registerSystemRoutes(app, { home, version: opts.version ?? "0.0.0", tools: opts.tools, downloadDir: opts.downloadDir });
 
   app.all("/api/*", (c) => c.json({ error: "not found" }, 404));
 

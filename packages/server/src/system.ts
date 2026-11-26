@@ -23,6 +23,8 @@ export interface SystemRoutesOptions {
   version: string;
   /** Where to look for the outside tools. Tests point it at stand-ins. */
   tools?: DetectOptions;
+  /** The folder a download is made in, inside a folder of its own. It is the system's temporary folder unless a test gives one. */
+  downloadDir?: string;
 }
 
 const SettingsBody = z
@@ -61,7 +63,7 @@ export function registerSystemRoutes(app: Hono, opts: SystemRoutesOptions): void
 
   // The bundle is made in a folder of its own outside the home, streamed to the browser, and removed when the download ends.
   app.get("/api/export/bundle", async (c) => {
-    const dir = await mkdtemp(path.join(tmpdir(), "sf-download-"));
+    const dir = await mkdtemp(path.join(opts.downloadDir ?? tmpdir(), "sf-download-"));
     const cleanup = () => rm(dir, { recursive: true, force: true });
     try {
       const out = path.join(dir, `software-factory-${stamp()}.tar.gz`);
