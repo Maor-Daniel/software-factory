@@ -69,17 +69,26 @@ export interface InitIssue {
   text: string;
   /** What is missing is the git name and email, which the screen can set. */
   needsIdentity?: boolean;
+  /** It stops the first commit. A warning that does not is only something to know before going ahead. */
+  blocking: boolean;
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /** What stops a folder from being put under git, in the order a person would fix it. Empty when nothing does. */
-export function initIssues(p: Pick<InitPreview, "blocked" | "tooMany" | "limit" | "big" | "findings" | "identity">): InitIssue[] {
-  if (p.blocked !== null) return [{ text: p.blocked }];
+export function initIssues(p: Pick<InitPreview, "blocked" | "tooMany" | "limit" | "big" | "nested" | "findings" | "identity" | "identityMaybe">): InitIssue[] {
+  if (p.blocked !== null) return [{ text: p.blocked, blocking: true }];
   const issues: InitIssue[] = [];
-  if (p.tooMany) issues.push({ text: `There are more than ${p.limit} files to commit, which is too many. Add a .gitignore for what should stay out, such as node_modules, then try again.` });
+  if (p.tooMany) issues.push({ text: `There are more than ${p.limit} files to commit, which is too many. Add a .gitignore for what should stay out, such as node_modules, then try again.`, blocking: true });
   if (p.big.length > 0) {
-    issues.push({ text: `${plural(p.big.length, "file is", "files are")} too big for GitHub: ${p.big.slice(0, 3).join(", ")}. Add ${p.big.length === 1 ? "it" : "them"} to .gitignore, then try again.` });
+    issues.push({ text: `${plural(p.big.length, "file is", "files are")} too big for GitHub: ${p.big.slice(0, 3).join(", ")}. Add ${p.big.length === 1 ? "it" : "them"} to .gitignore, then try again.`, blocking: true });
+  }
+  if (p.nested.length > 0) {
+    const them = p.nested.length === 1 ? "it" : "them";
+    issues.push({
+      text: `${plural(p.nested.length, "folder inside is", "folders inside are")} a git repository of its own: ${p.nested.slice(0, 3).join(", ")}. git would keep only an empty link to ${them}, and none of the files. Move ${them} out, or add ${them} to .gitignore, then try again.`,
+      blocking: true,
+    });
   }
   if (p.findings.length > 0) {
     // Two rules that match the same line are one place.
@@ -90,11 +99,18 @@ export function initIssues(p: Pick<InitPreview, "blocked" | "tooMany" | "limit" 
       return `${path} line ${line} (${rules.join(", ")})`;
     });
     const files = new Set(p.findings.map((f) => f.path)).size;
-    issues.push({ text: `Something that looks like a secret was found in ${plural(files, "file", "files")}: ${where.slice(0, 5).join(", ")}${where.length > 5 ? " and more" : ""}. Remove it, or add the file to .gitignore, then try again.` });
+    issues.push({ text: `Something that looks like a secret was found in ${plural(files, "file", "files")}: ${where.slice(0, 5).join(", ")}${where.length > 5 ? " and more" : ""}. Remove it, or add the file to .gitignore, then try again.`, blocking: true });
   }
-  if (!p.identity) issues.push({ text: "git has no name and email to make the first commit with.", needsIdentity: true });
+  if (!p.identity) {
+    // A rule in git's settings may add one inside a repository, for a work folder for example. Then this is only a warning, and the first commit says if it was not so.
+    issues.push(
+      p.identityMaybe
+        ? { text: "git shows no name and email for this folder yet, but your git settings add them for some folders. If they apply to this one, go ahead. Otherwise set them first.", needsIdentity: true, blocking: false }
+        : { text: "git has no name and email to make the first commit with.", needsIdentity: true, blocking: true },
+    );
+  }
   return issues;
 }
 
-/** The first commit can be made as it is. */
-export const canInit = (p: Parameters<typeof initIssues>[0]): boolean => initIssues(p).length === 0;
+/** The first commit can be made as it is: nothing that stops it is left. A warning does not stop it. */
+export const canInit = (p: Parameters<typeof initIssues>[0]): boolean => initIssues(p).every((i) => !i.blocking);

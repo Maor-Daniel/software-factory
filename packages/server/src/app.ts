@@ -342,7 +342,8 @@ export function createApp(opts: AppOptions): Hono {
     if (!project) throw new FactoryError("project-invalid", `Unknown project: ${name}`);
     const checkout = (await getLocalPaths(home))[name];
     if (!checkout) throw new FactoryError("project-invalid", `${name} has no checkout on this machine`);
-    return c.json(await gitActions.push(checkout, project.default_branch));
+    // The address the project was added with is passed along, so a push cannot go somewhere else if origin was changed since.
+    return c.json(await gitActions.push(checkout, project.default_branch, project.remote));
   });
 
   // The person's own git name and email, and git's sign-in to GitHub. These change their global git settings.

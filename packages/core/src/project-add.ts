@@ -4,6 +4,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { parse } from "yaml";
 import { FactoryError } from "./errors";
+import { enclosingBare } from "./folders";
 import type { FactoryHome } from "./home";
 import { saveProject, setLocalPath } from "./projects";
 import { PROJECT_NAME, type Project, ProjectSchema } from "./schemas";
@@ -47,6 +48,11 @@ export function notARepositoryMessage(folder: string): string {
   return `${folder} is not a git repository, so it cannot be a project yet. To make it one, run \`git init\` in it, make a first commit and add a remote with \`git remote add origin <address of the repository on GitHub>\`.`;
 }
 
+/** What to tell someone who picked a bare repository, which holds a project's history and has no files to build in. */
+export function bareRepositoryMessage(folder: string): string {
+  return `${folder} is a bare git repository, or inside one. It holds the history of a project and has no files to build in. Clone it into a new folder with \`git clone\`, and add the clone.`;
+}
+
 /**
  * What to tell someone whose repository has no remote called origin, in words that say what to do about it.
  * `others` are the names of the remotes it does have. The factory never edits a checkout, so the fix is a command for the person to run.
@@ -75,7 +81,11 @@ export async function registerProject(
     throw new FactoryError("project-invalid", `Not a folder: ${given}`);
   }
   const root = await git(given, ["rev-parse", "--show-toplevel"]);
-  if (root === null) throw new FactoryError("project-not-git", notARepositoryMessage(given));
+  if (root === null) {
+    // A bare repository has no .git either, but running git init in it is exactly what must not be suggested.
+    if ((await enclosingBare(given)) !== null) throw new FactoryError("project-invalid", bareRepositoryMessage(given));
+    throw new FactoryError("project-not-git", notARepositoryMessage(given));
+  }
 
   const rawRemote = await git(root, ["remote", "get-url", "origin"]);
   if (rawRemote === null) {

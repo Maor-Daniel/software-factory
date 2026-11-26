@@ -25,6 +25,8 @@ export interface FolderListing {
   git: boolean;
   /** The root of the git checkout that holds this folder, this folder itself included. Null when it is not in one. */
   repo: string | null;
+  /** This folder is a bare git repository: the history of a project, with no files to build in. */
+  bare: boolean;
   folders: FolderEntry[];
   /** How many folders whose names start with a dot were left out. */
   hiddenCount: number;
@@ -75,6 +77,27 @@ export function systemPrivateFolders(home: string, platform: NodeJS.Platform = p
 export async function enclosingRepo(from: string): Promise<string | null> {
   for (let dir = from; ; dir = path.dirname(dir)) {
     if (await exists(path.join(dir, ".git"))) return dir;
+    if (path.dirname(dir) === dir) return null;
+  }
+}
+
+/**
+ * A bare git repository has no `.git` folder. It is the repository itself, with HEAD, objects and refs where a checkout has its files.
+ * Putting it under git, or building in it, would be wrong, so it has to be recognised.
+ */
+export async function isBareRepository(dir: string): Promise<boolean> {
+  const [head, objects, refs] = await Promise.all([
+    stat(path.join(dir, "HEAD")).then((s) => s.isFile(), () => false),
+    stat(path.join(dir, "objects")).then((s) => s.isDirectory(), () => false),
+    stat(path.join(dir, "refs")).then((s) => s.isDirectory(), () => false),
+  ]);
+  return head && objects && refs;
+}
+
+/** The bare repository that this folder is, or is inside. Null when there is none. */
+export async function enclosingBare(from: string): Promise<string | null> {
+  for (let dir = from; ; dir = path.dirname(dir)) {
+    if (await isBareRepository(dir)) return dir;
     if (path.dirname(dir) === dir) return null;
   }
 }
@@ -132,6 +155,7 @@ export async function listFolders(given: string, opts: ListFoldersOptions = {}):
     parent: up === real ? null : up,
     git: repo === real,
     repo,
+    bare: await isBareRepository(real),
     folders,
     hiddenCount,
     truncated: shown.length > kept.length,

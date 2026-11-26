@@ -70,7 +70,10 @@ export interface Footer {
  * What the folder browser says about the folder that is open, and what can be done with it.
  * A folder that cannot be a project says why, because a button that is only greyed out explains nothing.
  */
-export function footerFor(listing: Pick<Listing, "git" | "repo" | "folders">): Footer {
+export function footerFor(listing: Pick<Listing, "git" | "repo" | "folders" | "bare">): Footer {
+  if (listing.bare) {
+    return { text: "This folder is a bare git repository. It holds the history of a project and no files to build in. Clone it with `git clone` into a new folder, and use the clone.", useIt: false, checkout: null, makeRepo: false };
+  }
   if (listing.git) return { text: "This folder is a git checkout.", useIt: true, checkout: null, makeRepo: false };
   if (listing.repo !== null) {
     return { text: `This folder is inside the git checkout ${folderName(listing.repo)}, not a checkout of its own.`, useIt: false, checkout: listing.repo, makeRepo: false };

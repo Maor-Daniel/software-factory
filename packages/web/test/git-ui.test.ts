@@ -93,7 +93,7 @@ describe("ownerChoices", () => {
 });
 
 describe("initIssues", () => {
-  const ok = { blocked: null, tooMany: false, limit: 20000, big: [], findings: [], identity: true };
+  const ok = { blocked: null, tooMany: false, limit: 20000, big: [], nested: [], findings: [], identity: true, identityMaybe: false };
 
   it("finds nothing wrong with a folder that can be committed as it is", () => {
     expect(initIssues(ok)).toEqual([]);
@@ -102,7 +102,7 @@ describe("initIssues", () => {
 
   it("says only why a folder is blocked, because nothing else matters then", () => {
     const issues = initIssues({ ...ok, blocked: "This is your home folder", identity: false, tooMany: true });
-    expect(issues).toEqual([{ text: "This is your home folder" }]);
+    expect(issues).toEqual([{ text: "This is your home folder", blocking: true }]);
     expect(canInit({ ...ok, blocked: "x" })).toBe(false);
   });
 
@@ -143,14 +143,39 @@ describe("initIssues", () => {
     expect(initIssues({ ...ok, findings: merged })[0]?.text).not.toContain("and more");
   });
 
+  it("names a git repository inside, in the singular and the plural, and says it stops the first commit", () => {
+    const one = initIssues({ ...ok, nested: ["sub"] });
+    expect(one).toEqual([
+      { text: "1 folder inside is a git repository of its own: sub. git would keep only an empty link to it, and none of the files. Move it out, or add it to .gitignore, then try again.", blocking: true },
+    ]);
+    const many = initIssues({ ...ok, nested: ["a", "b", "c", "d"] })[0];
+    expect(many?.text).toContain("4 folders inside are a git repository of its own: a, b, c.");
+    expect(many?.text).toContain("empty link to them");
+    expect(canInit({ ...ok, nested: ["sub"] })).toBe(false);
+  });
+
+  it("warns, without stopping anything, when there is no name and email yet but git's settings may add one inside the folder", () => {
+    const issues = initIssues({ ...ok, identity: false, identityMaybe: true });
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatchObject({ needsIdentity: true, blocking: false });
+    expect(issues[0]?.text).toContain("add them for some folders");
+    expect(canInit({ ...ok, identity: false, identityMaybe: true })).toBe(true);
+  });
+
+  it("does not let a warning hide a problem that does stop the first commit", () => {
+    const both = initIssues({ ...ok, identity: false, identityMaybe: true, nested: ["sub"] });
+    expect(both.map((i) => i.blocking)).toEqual([true, false]);
+    expect(canInit({ ...ok, identity: false, identityMaybe: true, nested: ["sub"] })).toBe(false);
+  });
+
   it("says git has no name and email, and marks it as something the screen can set", () => {
-    expect(initIssues({ ...ok, identity: false })).toEqual([{ text: "git has no name and email to make the first commit with.", needsIdentity: true }]);
+    expect(initIssues({ ...ok, identity: false })).toEqual([{ text: "git has no name and email to make the first commit with.", needsIdentity: true, blocking: true }]);
     expect(initIssues({ ...ok, findings: [{ path: "a", line: 1, rule: "r" }], identity: false }).map((i) => i.needsIdentity === true)).toEqual([false, true]);
     expect(canInit({ ...ok, identity: false })).toBe(false);
   });
 
   it("uses no dashes or semicolons", () => {
-    const all = initIssues({ blocked: null, tooMany: true, limit: 9, big: ["x"], findings: [{ path: "p", line: 1, rule: "r" }], identity: false });
+    const all = initIssues({ blocked: null, tooMany: true, limit: 9, big: ["x"], nested: ["n"], findings: [{ path: "p", line: 1, rule: "r" }], identity: false, identityMaybe: true });
     for (const i of all) expect(i.text).not.toMatch(/[\u2013\u2014;]/);
   });
 });

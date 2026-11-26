@@ -18,6 +18,7 @@ export * from "./project-add";
 export * from "./projects";
 export * from "./references";
 export * from "./reindex";
+export * from "./run-command";
 export * from "./schemas";
 export * from "./secrets";
 export * from "./settings";

@@ -1,13 +1,13 @@
-import { spawn } from "node:child_process";
 import { mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { FactoryError } from "./errors";
-import { enclosingRepo } from "./folders";
+import { enclosingBare, enclosingRepo } from "./folders";
 import { cleanOutput } from "./missions/firstmate/scripts";
 import { stripCredentials } from "./project-add";
+import { type Run, type RunResult, runCommand } from "./run-command";
 import { serial } from "./queue";
-import { scanFile } from "./secrets";
+import { scanForPublishing } from "./secrets";
 
 /**
  * The steps that turn a folder into a project the factory can build in, done from the screen instead of a terminal: put a folder under git, give it a
@@ -15,72 +15,6 @@ import { scanFile } from "./secrets";
  * Every step is one that the person asks for after being told exactly what it does. Each one runs `git` or `gh` with a list of arguments and never a shell,
  * refuses what a rule says no to, and never forces anything.
  */
-
-export interface RunResult {
-  code: number;
-  stdout: string;
-  stderr: string;
-}
-
-export type Run = (bin: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; maxBuffer?: number }) => Promise<RunResult>;
-
-/**
- * Runs a command and says how it ended. It never throws.
- * The command gets no stdin and no controlling terminal, and runs in a group of its own, so one that wants to ask something, such as ssh asking for a passphrase,
- * fails at once instead of waiting for an answer in whatever terminal the factory was started from. A timeout or an output over the limit ends the whole group,
- * including whatever the command started, and says so.
- */
-export const runCommand: Run = (bin, args, opts) =>
-  new Promise((resolve) => {
-    const limit = opts.maxBuffer ?? 64 * 1024 * 1024;
-    const out: Buffer[] = [];
-    const err: Buffer[] = [];
-    let size = 0;
-    let why: "timeout" | "overflow" | null = null;
-    let done = false;
-
-    let child: ReturnType<typeof spawn>;
-    try {
-      child = spawn(bin, args, { cwd: opts.cwd, env: opts.env, detached: true, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-    } catch (e) {
-      return resolve({ code: 1, stdout: "", stderr: (e as Error).message });
-    }
-    const end = (code: number, note = "") => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      const stderr = Buffer.concat(err).toString("utf8");
-      resolve({ code, stdout: Buffer.concat(out).toString("utf8"), stderr: stderr.trim() === "" ? note : stderr });
-    };
-    const kill = () => {
-      try {
-        if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
-      } catch {
-        child.kill("SIGKILL");
-      }
-    };
-    const timer = setTimeout(() => {
-      why = "timeout";
-      kill();
-    }, opts.timeoutMs ?? 30_000);
-    const take = (into: Buffer[]) => (chunk: Buffer) => {
-      size += chunk.length;
-      if (size > limit) {
-        why = "overflow";
-        kill();
-        return;
-      }
-      into.push(chunk);
-    };
-    child.stdout?.on("data", take(out));
-    child.stderr?.on("data", take(err));
-    child.on("error", (e: NodeJS.ErrnoException) => end(e.code === "ENOENT" ? 127 : 1, e.message));
-    child.on("close", (code) => {
-      if (why === "overflow") return end(1, "stdout maxBuffer length exceeded");
-      if (why === "timeout") return end(124, "timed out");
-      end(code ?? 1);
-    });
-  });
 
 export interface InitFinding {
   path: string;
@@ -95,6 +29,10 @@ export interface InitPreview {
   files: number;
   /** The first few of them. */
   sample: string[];
+  /** Folders inside that are git repositories of their own. A first commit would keep only an empty link to each, so they stop it. */
+  nested: string[];
+  /** Files that were binary, or too big to read, and so were not looked into for secrets. */
+  unscanned: number;
   /** Places that look like a secret. Their text is never kept, only the file, the line and the rule. */
   findings: InitFinding[];
   /** Files over the size limit, which GitHub would refuse. */
@@ -105,6 +43,8 @@ export interface InitPreview {
   limit: number;
   /** git has a name and email to make the commit with. */
   identity: boolean;
+  /** There is none yet, but a rule in git's settings adds one only inside certain folders, so it cannot be said before the repository exists. */
+  identityMaybe: boolean;
   hasGitignore: boolean;
   /** Why this folder cannot be put under git, or null when it can. */
   blocked: string | null;
@@ -140,7 +80,7 @@ export interface GitActionsApi {
   init(folder: string): Promise<InitResult>;
   githubStatus(): Promise<GithubStatus>;
   createRepo(folder: string, req: { owner: string; name: string }): Promise<{ owner: string; name: string; url: string }>;
-  push(checkout: string, branch: string): Promise<PushResult>;
+  push(checkout: string, branch: string, expectedRemote?: string): Promise<PushResult>;
   identity(): Promise<{ name: string; email: string }>;
   setIdentity(identity: { name: string; email: string }): Promise<{ name: string; email: string }>;
   setupCredentials(): Promise<{ output: string }>;
@@ -165,12 +105,14 @@ export const MAX_INIT_FILE_BYTES = 50 * 1024 * 1024;
 export const MAX_LIST_BYTES = 8 * 1024 * 1024;
 
 export const REPO_NAME = /^[A-Za-z0-9._-]{1,100}$/;
-export const GITHUB_OWNER = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
+// An enterprise managed account is named like name_shortcode, so underscores are allowed.
+export const GITHUB_OWNER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,98}$/;
 export const BRANCH_NAME = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/;
 const CONTROL = /[\u0000-\u001f\u007f]/;
 const EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 
 const refused = (message: string) => new FactoryError("git-refused", message);
+const NO_IDENTITY = "git has no name and email to make the first commit with. Set them first.";
 const failed = (message: string) => new FactoryError("git-failed", message);
 
 /** What a tool said when it failed, short, with any address's password left out. */
@@ -223,16 +165,21 @@ export class GitActions implements GitActionsApi {
 
   async previewInit(folder: string): Promise<InitPreview> {
     const root = await this.folderOf(folder);
-    const empty = { folder: root, files: 0, sample: [], findings: [], big: [], tooMany: false, limit: this.maxFiles, identity: false, hasGitignore: false };
+    const empty = { folder: root, files: 0, sample: [], nested: [], unscanned: 0, findings: [], big: [], tooMany: false, limit: this.maxFiles, identity: false, identityMaybe: false, hasGitignore: false };
     const home = await realpath(this.home).catch(() => this.home);
 
-    const inside = await enclosingRepo(root);
+    const [inside, bare] = await Promise.all([enclosingRepo(root), enclosingBare(root)]);
     let blocked: string | null = null;
     if (root === home || path.dirname(root) === root) blocked = "This is your home folder, or the top of the disk, and not the folder of one project. Pick the folder of the project.";
-    else if (inside !== null) blocked = `This folder is already inside the git checkout ${inside}. Use that checkout.`;
+    else if (bare !== null) {
+      blocked = `This is a bare git repository${bare === root ? "" : ` (${bare})`}, or inside one. It holds the history of a project and no files, and putting it under git would damage it. Clone it with \`git clone\` into a new folder, and use the clone.`;
+    } else if (inside !== null) blocked = `This folder is already inside the git checkout ${inside}. Use that checkout.`;
     const [name, email] = await Promise.all([this.git(root, ["config", "user.name"]), this.git(root, ["config", "user.email"])]);
     const identity = name.stdout.trim() !== "" && email.stdout.trim() !== "";
-    if (blocked !== null) return { ...empty, identity, blocked };
+    // A rule such as includeIf "gitdir:~/work/" adds a name and email only once a repository exists there, so before that it can only be said that it may.
+    const rules = identity ? null : await this.git(root, ["config", "--get-regexp", "^includeif\\."]);
+    const identityMaybe = rules !== null && rules.code === 0 && rules.stdout.trim() !== "";
+    if (blocked !== null) return { ...empty, identity, identityMaybe, blocked };
 
     // Which files a first commit would hold, worked out without touching the folder: a throwaway git folder and this one as its work tree.
     const gitDir = await mkdtemp(path.join(tmpdir(), "sf-gitdir-"));
@@ -246,21 +193,25 @@ export class GitActions implements GitActionsApi {
         maxBuffer: this.maxListBytes,
       });
       // A listing that does not fit is a folder with far more files than may be committed, and it is said so instead of failing.
-      if (listed.code !== 0 && /maxBuffer/i.test(listed.stderr)) return { ...empty, identity, hasGitignore: await this.hasGitignore(root), files: this.maxFiles + 1, tooMany: true, blocked: null };
+      if (listed.code !== 0 && /maxBuffer/i.test(listed.stderr)) return { ...empty, identity, identityMaybe, hasGitignore: await this.hasGitignore(root), files: this.maxFiles + 1, tooMany: true, blocked: null };
       if (listed.code !== 0) throw failed(`git could not list the files in this folder: ${said(listed)}`);
       names = listed.stdout.split("\0").filter((n) => n !== "");
     } finally {
       await rm(gitDir, { recursive: true, force: true });
     }
 
+    // A git repository inside is listed as a folder, with a slash. A first commit would keep an empty link to it and none of its files.
+    const nested = names.filter((n) => n.endsWith("/")).map((n) => n.slice(0, -1));
+    const files = names.filter((n) => !n.endsWith("/"));
     const hasGitignore = await this.hasGitignore(root);
-    const base = { ...empty, identity, hasGitignore, files: names.length, sample: names.slice(0, 12) };
-    if (names.length === 0) return { ...base, blocked: "This folder has no files to commit, or .gitignore leaves out all of them." };
-    if (names.length > this.maxFiles) return { ...base, tooMany: true, blocked: null };
+    const base = { ...empty, identity, identityMaybe, hasGitignore, nested, files: files.length, sample: files.slice(0, 12) };
+    if (files.length === 0 && nested.length === 0) return { ...base, blocked: "This folder has no files to commit, or .gitignore leaves out all of them." };
+    if (files.length > this.maxFiles) return { ...base, tooMany: true, blocked: null };
 
     const findings: InitFinding[] = [];
     const big: string[] = [];
-    for (const rel of names) {
+    let unscanned = 0;
+    for (const rel of files) {
       const file = path.join(root, rel);
       const info = await stat(file).catch(() => null);
       if (info === null || !info.isFile()) continue;
@@ -268,9 +219,11 @@ export class GitActions implements GitActionsApi {
         big.push(rel);
         continue;
       }
-      for (const f of await scanFile(file).catch(() => [])) if (findings.length < 50) findings.push({ path: rel, rule: f.rule, line: f.line });
+      const scan = await scanForPublishing(file, this.maxFileBytes).catch(() => ({ findings: [], looked: false }));
+      if (!scan.looked) unscanned++;
+      for (const f of scan.findings) if (findings.length < 50) findings.push({ path: rel, rule: f.rule, line: f.line });
     }
-    return { ...base, findings, big, blocked: null };
+    return { ...base, findings, big, unscanned, blocked: null };
   }
 
   init(folder: string): Promise<InitResult> {
@@ -281,16 +234,24 @@ export class GitActions implements GitActionsApi {
       if (p.big.length > 0) {
         throw refused(`${p.big.length === 1 ? "A file is" : `${p.big.length} files are`} over ${Math.round(this.maxFileBytes / 1024 / 1024)} MB, which is too big for GitHub: ${p.big.slice(0, 3).join(", ")}. Add ${p.big.length === 1 ? "it" : "them"} to .gitignore, then try again.`);
       }
+      if (p.nested.length > 0) {
+        const them = p.nested.length === 1 ? "it" : "them";
+        throw refused(`${p.nested.length === 1 ? "A folder inside is" : `${p.nested.length} folders inside are`} a git repository of its own: ${p.nested.slice(0, 3).join(", ")}. git would keep only an empty link to ${them}, and none of the files. Move ${them} out, or add ${them} to .gitignore, then try again.`);
+      }
       if (p.findings.length > 0) {
         const first = p.findings[0] as InitFinding;
         throw refused(`Something that looks like a secret was found in ${new Set(p.findings.map((f) => f.path)).size} file${p.findings.length === 1 ? "" : "s"}, for example ${first.path} on line ${first.line} (${first.rule}). Remove it, or add the file to .gitignore, then try again.`);
       }
-      if (!p.identity) throw refused("git has no name and email to make the first commit with. Set them first.");
+      // Without a name and email, and with no rule in git's settings that could add one, there is no point in starting.
+      if (!p.identity && !p.identityMaybe) throw refused(NO_IDENTITY);
 
       const root = p.folder;
       const init = await this.git(root, ["init", "--quiet", "--initial-branch=main"]);
       if (init.code !== 0) throw failed(`git init failed: ${said(init)}`);
       try {
+        // A rule may have given one now that the repository exists. If it did not, this is where that is known.
+        const [name, email] = await Promise.all([this.git(root, ["config", "user.name"]), this.git(root, ["config", "user.email"])]);
+        if (name.stdout.trim() === "" || email.stdout.trim() === "") throw refused(NO_IDENTITY);
         const add = await this.git(root, ["add", "-A"], 120_000);
         if (add.code !== 0) throw failed(`git add failed: ${said(add)}`);
         const commit = await this.git(root, ["commit", "--quiet", "-m", "First commit"], 120_000);
@@ -344,7 +305,7 @@ export class GitActions implements GitActionsApi {
 
   // ---- 3. push the default branch ------------------------------------------------------------------------------------------------
 
-  async push(checkout: string, branch: string): Promise<PushResult> {
+  async push(checkout: string, branch: string, expectedRemote?: string): Promise<PushResult> {
     if (!BRANCH_NAME.test(branch) || branch.includes("..") || branch.endsWith("/") || branch.endsWith(".lock")) throw refused("That is not a branch name this can push.");
     const root = await this.folderOf(checkout);
     const top = (await this.git(root, ["rev-parse", "--show-toplevel"])).stdout.trim();
@@ -352,6 +313,10 @@ export class GitActions implements GitActionsApi {
     const origin = await this.git(top, ["remote", "get-url", "origin"]);
     const url = origin.stdout.trim();
     if (origin.code !== 0 || url === "") throw new FactoryError("project-no-origin", "This repository has no origin to push to. Create or add one first.");
+    // The screen names the address a project was added with. If origin was changed since, the push would go somewhere else than what was agreed to.
+    if (expectedRemote !== undefined && stripCredentials(url) !== stripCredentials(expectedRemote)) {
+      throw refused(`The origin of this checkout is ${stripCredentials(url)}, but the project was added with ${stripCredentials(expectedRemote)}. Nothing was pushed. Change origin back, or add the project again.`);
+    }
     if ((await this.git(top, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).code !== 0) {
       throw refused(`There is no local branch ${branch} to push. Make a commit on it first.`);
     }

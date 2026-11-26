@@ -119,17 +119,21 @@ Things to know:
   Opening one of them is your choice, and then it is looked into as usual.
 - The steps that turn a folder into a project can be done from the screen instead of a terminal.
   Each one says exactly what it will do, asks first, and runs `git` or `gh` with a list of arguments and never a shell.
+  The commands have no input and no terminal, so one that wants to ask something, such as ssh asking for a passphrase, fails at once instead of waiting in the terminal the factory was started from.
+  The gate readiness checks are run the same way.
   None of them forces anything, and the GitHub ones use the GitHub CLI's own sign-in.
   - Make it a git repository: for a folder that is not one.
     It lists the files that would go into the first commit, leaving out what `.gitignore` leaves out, and then runs `git init` on a branch called main, `git add -A` and one commit named First commit.
-    It refuses a folder with something that looks like a secret in a file it would commit, a file over 50 MB, more than 20000 files, your home folder, a folder inside a checkout, and a machine where git has no name and email.
+    It refuses a folder with something that looks like a secret in a file it would commit, a file over 50 MB, more than 20000 files, a git repository inside it (git would keep only an empty link to it), your home folder, a folder inside a checkout, a bare repository, and a machine where git has no name and email.
+    The secret scan reads text files up to the size limit, including UTF-16, and says how many binary files it did not look into.
+    A rule in git's settings that adds a name and email only inside certain folders, such as one for a work folder, is allowed for.
     If the commit fails it removes the `.git` it made.
   - Create a private GitHub repo: for a repository with no origin.
     It creates a private repository under your account or an organisation you belong to, and adds it as origin.
     It does not push, and a public repository cannot be chosen.
   - Push the default branch: for a project whose origin does not have its default branch yet.
     It sends that one branch from the project's checkout and sets its upstream.
-    It refuses when origin already has the branch, and it never forces.
+    It refuses when origin already has the branch, or when origin is no longer the address the project was added with, and it never forces.
   - Set git name and email, and Set up GitHub sign-in: for a machine where git has neither.
     These change your global git settings in `~/.gitconfig`, which the dialog says.
   In the Add project dialog, pressing Add project on a folder that is not a repository, or has no origin, offers the step that is missing and carries on once it is done.

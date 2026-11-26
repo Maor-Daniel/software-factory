@@ -583,3 +583,218 @@ describe("runCommand", () => {
     expect(res.stdout).toBe("\u00e9\u0000".repeat(3000));
   });
 });
+
+describe("what the review found", () => {
+  const env2 = (e: Record<string, string | undefined>) => ({ ...process.env, ...e }) as NodeJS.ProcessEnv;
+
+  describe("a bare repository", () => {
+    async function bareRepo() {
+      const s = await setup();
+      const bare = path.join(s.base, "remote.git");
+      await sh("git", ["init", "--quiet", "--bare", "-b", "main", bare]);
+      const work = path.join(s.base, "seed");
+      await mkdir(work);
+      await put(work, "real.txt", "the real history\n");
+      const e = env2(s.env);
+      await sh("git", ["-C", work, "init", "--quiet", "-b", "main"], { env: e });
+      await sh("git", ["-C", work, "add", "."], { env: e });
+      await sh("git", ["-C", work, "commit", "--quiet", "-m", "real commit"], { env: e });
+      await sh("git", ["-C", work, "push", "--quiet", bare, "main"], { env: e });
+      return { ...s, bare, e };
+    }
+
+    it("is not put under git, nor is a folder inside it, and the message says what to do", async () => {
+      const { actions, bare } = await bareRepo();
+      for (const folder of [bare, path.join(bare, "objects"), path.join(bare, "hooks")]) {
+        const p = await actions.previewInit(folder);
+        expect(p.blocked, folder).toContain("bare git repository");
+        expect(p.blocked, folder).toContain("`git clone`");
+      }
+    });
+
+    it("keeps its history, because nothing is made inside it", async () => {
+      const { actions, bare, base, e } = await bareRepo();
+      await expect(actions.init(bare)).rejects.toMatchObject({ code: "git-refused", message: expect.stringContaining("bare git repository") });
+      await expect(stat(path.join(bare, ".git"))).rejects.toBeDefined();
+      const clone = path.join(base, "clone");
+      await sh("git", ["clone", "--quiet", bare, clone], { env: e });
+      expect((await sh("git", ["-C", clone, "log", "--format=%s"], { env: e })).stdout.trim()).toBe("real commit");
+    });
+  });
+
+  describe("the secret scan", () => {
+    const secret = `AWS_SECRET_ACCESS_KEY=${"x".repeat(30)}\n`;
+
+    it("looks into a text file over 5 MB, up to the size limit", async () => {
+      const { actions, folder } = await setup();
+      await put(folder, "dump.sql", `${"INSERT INTO t VALUES (1, 'row');\n".repeat(200_000)}${secret}`);
+      expect((await actions.previewInit(folder)).findings).toEqual([{ path: "dump.sql", rule: "env-secret-assignment", line: 200_001 }]);
+    });
+
+    it("reads text saved as UTF-16 with a byte order mark, either way round, and without one", async () => {
+      const { actions, folder } = await setup();
+      const le = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("API_KEY=abcdefghijklmnop\n", "utf16le")]);
+      const be = Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from("API_KEY=abcdefghijklmnop\n", "utf16le").swap16()]);
+      const bare = Buffer.from("SECRET_TOKEN=abcdefghijklmnop\n", "utf16le");
+      await writeFile(path.join(folder, "le.env"), le);
+      await writeFile(path.join(folder, "be.env"), be);
+      await writeFile(path.join(folder, "nobom.env"), bare);
+      await put(folder, "ok.txt");
+      const p = await actions.previewInit(folder);
+      expect(p.findings.map((f) => f.path).sort()).toEqual(["be.env", "le.env", "nobom.env"]);
+      expect(p.unscanned).toBe(0);
+    });
+
+    it("says how many files were binary and not looked into, and finds nothing in them", async () => {
+      const { actions, folder } = await setup();
+      await writeFile(path.join(folder, "image.bin"), Buffer.concat([Buffer.from([0, 1, 2, 0, 3]), Buffer.from("API_KEY=abcdefghijklmnop")]));
+      await writeFile(path.join(folder, "other.dat"), Buffer.from([0, 0, 0, 7, 0, 0]));
+      await put(folder, "ok.txt");
+      const p = await actions.previewInit(folder);
+      expect(p).toMatchObject({ findings: [], unscanned: 2, files: 3 });
+    });
+
+    it("still refuses to commit a file it found a secret in, whatever its size or encoding", async () => {
+      const { actions, folder } = await setup();
+      await writeFile(path.join(folder, "wide.env"), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("API_KEY=abcdefghijklmnop\n", "utf16le")]));
+      await expect(actions.init(folder)).rejects.toMatchObject({ code: "git-refused", message: expect.stringContaining("wide.env") });
+      await expect(stat(path.join(folder, ".git"))).rejects.toBeDefined();
+    });
+  });
+
+  describe("a git repository inside the folder", () => {
+    it("is named, not counted as a file, and stops the first commit, because git would keep only an empty link to it", async () => {
+      const { actions, folder, env } = await setup();
+      await put(folder, "top.txt");
+      await put(folder, "sub/inner.txt");
+      await sh("git", ["-C", path.join(folder, "sub"), "init", "--quiet", "-b", "main"], { env: env2(env) });
+      const p = await actions.previewInit(folder);
+      expect(p).toMatchObject({ nested: ["sub"], files: 1, blocked: null });
+      await expect(actions.init(folder)).rejects.toMatchObject({ code: "git-refused", message: expect.stringMatching(/repository of its own.*sub/) });
+      await expect(stat(path.join(folder, ".git"))).rejects.toBeDefined();
+    });
+
+    it("is not a reason for a folder with only that in it to be called empty", async () => {
+      const { actions, folder, env } = await setup();
+      await put(folder, "sub/inner.txt");
+      await sh("git", ["-C", path.join(folder, "sub"), "init", "--quiet", "-b", "main"], { env: env2(env) });
+      const p = await actions.previewInit(folder);
+      expect(p.nested).toEqual(["sub"]);
+      expect(p.blocked).toBeNull();
+    });
+  });
+
+  describe("the git name and email", () => {
+    it("is not demanded when a rule in git's settings adds one inside a repository, as one for a work folder does", async () => {
+      const { actions, folder, base, gitconfig } = await setup({ identity: false });
+      const work = path.join(await realpath(base), "work");
+      const proj = path.join(work, "proj");
+      await mkdir(proj, { recursive: true });
+      await put(proj, "a.txt");
+      const included = path.join(base, "work.gitconfig");
+      await writeFile(included, "[user]\n\tname = Work Me\n\temail = work@example.invalid\n");
+      await writeFile(gitconfig, `[includeIf "gitdir:${work}/"]\n\tpath = ${included}\n`);
+      const p = await actions.previewInit(proj);
+      expect(p).toMatchObject({ identity: false, identityMaybe: true, blocked: null });
+      const res = await actions.init(proj);
+      expect(res.files).toBe(1);
+      expect((await git(proj, "log", "--format=%an <%ae>")).stdout.trim()).toBe("Work Me <work@example.invalid>");
+      void folder;
+    });
+
+    it("is still demanded when nothing could add one, and then the folder is not even touched", async () => {
+      const { actions, folder, seen } = await setup({ identity: false });
+      await put(folder, "a.txt");
+      const p = await actions.previewInit(folder);
+      expect(p).toMatchObject({ identity: false, identityMaybe: false });
+      await expect(actions.init(folder)).rejects.toMatchObject({ code: "git-refused", message: expect.stringContaining("no name and email") });
+      await expect(stat(path.join(folder, ".git"))).rejects.toBeDefined();
+      // Not made and then removed: never made. The only `git init` is the throwaway one used to list the files.
+      expect(seen.filter((s) => s.args.includes("init") && !s.args.includes("--bare"))).toEqual([]);
+    });
+
+    it("is not called a maybe when there already is one, whatever rules git's settings hold", async () => {
+      const { actions, folder, gitconfig } = await setup();
+      await put(folder, "a.txt");
+      await writeFile(gitconfig, `[user]\n\tname = Test Person\n\temail = test@example.invalid\n[includeIf "gitdir:/somewhere/else/"]\n\tpath = /nonexistent\n`);
+      expect(await actions.previewInit(folder)).toMatchObject({ identity: true, identityMaybe: false });
+    });
+
+    it("is refused, and the repository removed, when the rule gives only a name and no email", async () => {
+      const { actions, base, gitconfig } = await setup({ identity: false });
+      const work = path.join(await realpath(base), "work");
+      const proj = path.join(work, "proj");
+      await mkdir(proj, { recursive: true });
+      await put(proj, "a.txt");
+      const included = path.join(base, "half.gitconfig");
+      await writeFile(included, "[user]\n\tname = Only A Name\n");
+      await writeFile(gitconfig, `[includeIf "gitdir:${work}/"]\n\tpath = ${included}\n`);
+      expect(await actions.previewInit(proj)).toMatchObject({ identity: false, identityMaybe: true });
+      await expect(actions.init(proj)).rejects.toMatchObject({ code: "git-refused", message: expect.stringContaining("no name and email") });
+      await expect(stat(path.join(proj, ".git"))).rejects.toBeDefined();
+    });
+
+    it("is refused after the repository exists, and the repository is removed, when the rule did not apply after all", async () => {
+      const { actions, folder, base, gitconfig } = await setup({ identity: false });
+      await put(folder, "a.txt");
+      const included = path.join(base, "elsewhere.gitconfig");
+      await writeFile(included, "[user]\n\tname = Nobody\n\temail = nobody@example.invalid\n");
+      // A rule for another folder: it makes the answer "maybe", and it does not apply here.
+      await writeFile(gitconfig, `[includeIf "gitdir:/somewhere/else/"]\n\tpath = ${included}\n`);
+      expect((await actions.previewInit(folder)).identityMaybe).toBe(true);
+      await expect(actions.init(folder)).rejects.toMatchObject({ code: "git-refused", message: expect.stringContaining("no name and email") });
+      await expect(stat(path.join(folder, ".git"))).rejects.toBeDefined();
+    });
+  });
+
+  describe("a GitHub account whose name has an underscore", () => {
+    it("can own the new repository, as an enterprise managed account can", async () => {
+      const { actions, gh, base, env } = await setup();
+      await gh.put("login", "octo_corp\n");
+      await gh.put("orgs", "acme_emu\n");
+      const folder = path.join(base, "emu");
+      await mkdir(folder);
+      await put(folder, "a.txt");
+      await sh("git", ["-C", folder, "init", "--quiet", "-b", "main"], { env: env2(env) });
+      expect((await actions.githubStatus()).orgs).toEqual(["acme_emu"]);
+      expect((await actions.createRepo(folder, { owner: "octo_corp", name: "x" })).owner).toBe("octo_corp");
+    });
+  });
+
+  describe("the address a push goes to", () => {
+    async function withOrigin2() {
+      const s = await setup();
+      const origin = path.join(s.base, "origin.git");
+      await sh("git", ["init", "--quiet", "--bare", "-b", "main", origin]);
+      await put(s.folder, "a.txt");
+      const e = env2(s.env);
+      await sh("git", ["-C", s.folder, "init", "--quiet", "-b", "main"], { env: e });
+      await sh("git", ["-C", s.folder, "add", "."], { env: e });
+      await sh("git", ["-C", s.folder, "commit", "--quiet", "-m", "one"], { env: e });
+      await sh("git", ["-C", s.folder, "remote", "add", "origin", origin], { env: e });
+      return { ...s, origin, e };
+    }
+
+    it("is checked against the address the project was added with, and a changed origin stops the push", async () => {
+      const { actions, folder, origin, e, base } = await withOrigin2();
+      const other = path.join(base, "other.git");
+      await sh("git", ["init", "--quiet", "--bare", "-b", "main", other]);
+      await sh("git", ["-C", folder, "remote", "set-url", "origin", other], { env: e });
+      await expect(actions.push(folder, "main", origin)).rejects.toMatchObject({
+        code: "git-refused",
+        message: expect.stringMatching(new RegExp(`origin of this checkout is ${other.replace(/[.*+?^${"$"}{}()|[\]\\]/g, "\\$&")}.*added with ${origin.replace(/[.*+?^${"$"}{}()|[\]\\]/g, "\\$&")}`)),
+      });
+      expect((await sh("git", ["-C", other, "branch", "--format=%(refname:short)"], { env: e })).stdout.trim()).toBe("");
+    });
+
+    it("goes ahead when origin is still that address", async () => {
+      const { actions, folder, origin } = await withOrigin2();
+      expect((await actions.push(folder, "main", origin)).remote).toBe(origin);
+    });
+
+    it("is not checked when no address is given", async () => {
+      const { actions, folder, origin } = await withOrigin2();
+      expect((await actions.push(folder, "main")).remote).toBe(origin);
+    });
+  });
+});

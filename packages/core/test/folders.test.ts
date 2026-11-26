@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { FactoryError, MAX_FOLDERS, compareFolderNames, isPermissionDenied, listFolders, systemPrivateFolders } from "../src";
+import { FactoryError, MAX_FOLDERS, compareFolderNames, enclosingBare, isBareRepository, isPermissionDenied, listFolders, systemPrivateFolders } from "../src";
 
 const sh = promisify(execFile);
 
@@ -247,5 +247,51 @@ describe("systemPrivateFolders", () => {
       const isPrivate = systemPrivateFolders("/home/me", platform);
       for (const f of ["/home/me/Documents", "/home/me/Desktop", "/Volumes/Backup"]) expect(isPrivate(f), `${platform} ${f}`).toBe(false);
     }
+  });
+});
+
+describe("bare repositories", () => {
+  it("are recognised by HEAD, objects and refs together, and not by any one of them", async () => {
+    await dir("bare", "objects");
+    await dir("bare", "refs");
+    expect(await isBareRepository(path.join(base, "bare"))).toBe(false);
+    await writeFile(path.join(base, "bare", "HEAD"), "ref: refs/heads/main\n");
+    expect(await isBareRepository(path.join(base, "bare"))).toBe(true);
+    for (const missing of ["HEAD", "objects", "refs"]) {
+      await dir("partial");
+      for (const part of ["HEAD", "objects", "refs"]) {
+        if (part === missing) continue;
+        if (part === "HEAD") await writeFile(path.join(base, "partial", "HEAD"), "x");
+        else await dir("partial", part);
+      }
+      expect(await isBareRepository(path.join(base, "partial")), `without ${missing}`).toBe(false);
+      await rm(path.join(base, "partial"), { recursive: true });
+    }
+  });
+
+  it("are not mistaken for a folder that has HEAD as a folder, or for a checkout", async () => {
+    await dir("odd", "HEAD");
+    await dir("odd", "objects");
+    await dir("odd", "refs");
+    expect(await isBareRepository(path.join(base, "odd"))).toBe(false);
+    await dir("checkout");
+    await sh("git", ["-C", path.join(base, "checkout"), "init", "--quiet", "-b", "main"]);
+    expect(await isBareRepository(path.join(base, "checkout"))).toBe(false);
+  });
+
+  it("are found from a folder inside one, and the closest is the one that is named", async () => {
+    await sh("git", ["init", "--quiet", "--bare", "-b", "main", path.join(base, "remote.git")]);
+    expect(await enclosingBare(path.join(base, "remote.git"))).toBe(path.join(base, "remote.git"));
+    expect(await enclosingBare(path.join(base, "remote.git", "objects", "pack"))).toBe(path.join(base, "remote.git"));
+    await dir("plain", "sub");
+    expect(await enclosingBare(path.join(base, "plain", "sub"))).toBeNull();
+  });
+
+  it("are said to be one in the listing of the folder, and only of that folder", async () => {
+    await sh("git", ["init", "--quiet", "--bare", "-b", "main", path.join(base, "remote.git")]);
+    await dir("plain");
+    expect((await listFolders(path.join(base, "remote.git"))).bare).toBe(true);
+    expect((await listFolders(path.join(base, "plain"))).bare).toBe(false);
+    expect((await listFolders(base)).bare).toBe(false);
   });
 });

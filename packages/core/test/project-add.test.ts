@@ -3,7 +3,7 @@ import { mkdir, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
-import { FactoryHome, getLocalPaths, listProjects, noOriginMessage, notARepositoryMessage, registerProject, stripCredentials } from "../src";
+import { FactoryHome, bareRepositoryMessage, getLocalPaths, listProjects, noOriginMessage, notARepositoryMessage, registerProject, stripCredentials } from "../src";
 import { cleanupTempDirs, tempDir } from "./helpers";
 
 cleanupTempDirs();
@@ -155,5 +155,38 @@ describe("notARepositoryMessage", () => {
     expect(text).toContain("`git remote add origin <address of the repository on GitHub>`");
     expect(text).not.toMatch(/[\u2013\u2014;]/);
     expect(text.match(/`[^`]+`/g)).toHaveLength(2);
+  });
+});
+
+describe("a bare repository", () => {
+  it("is not a project, and is not told to run git init in it, which would damage it", async () => {
+    const base = await tempDir();
+    const home = await FactoryHome.init(path.join(base, "home"));
+    const bare = path.join(base, "remote.git");
+    await run("git", ["init", "-q", "--bare", "-b", "main", bare]);
+    for (const folder of [bare, path.join(bare, "objects")]) {
+      const err = await registerProject(home, folder).catch((e) => e);
+      expect(err.code, folder).toBe("project-invalid");
+      expect(err.message).toContain("bare git repository");
+      expect(err.message).toContain("`git clone`");
+      expect(err.message).not.toContain("git init");
+    }
+    expect(await listProjects(home)).toEqual([]);
+  });
+
+  it("is told apart from a folder that is just not a repository", async () => {
+    const base = await tempDir();
+    const home = await FactoryHome.init(path.join(base, "home"));
+    await mkdir(path.join(base, "plain"));
+    await expect(registerProject(home, path.join(base, "plain"))).rejects.toMatchObject({ code: "project-not-git" });
+  });
+});
+
+describe("bareRepositoryMessage", () => {
+  it("names the folder and what to do, with no dashes or semicolons and one command", () => {
+    const text = bareRepositoryMessage("/srv/git/web.git");
+    expect(text).toContain("/srv/git/web.git is a bare git repository");
+    expect(text).not.toMatch(/[\u2013\u2014;]/);
+    expect(text.match(/`[^`]+`/g)).toEqual(["`git clone`"]);
   });
 });

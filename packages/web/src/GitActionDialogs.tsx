@@ -63,6 +63,11 @@ export function InitRepoDialog({ path, onDone, onClose }: { path: string; onDone
                   {preview.files} {preview.files === 1 ? "file" : "files"} would go into the first commit.
                   {preview.hasGitignore ? " What .gitignore leaves out is not counted." : " There is no .gitignore, so everything is counted, including things such as node_modules."}
                 </p>
+                {preview.unscanned > 0 ? (
+                  <p className="text-xs opacity-70">
+                    {preview.unscanned} {preview.unscanned === 1 ? "file is" : "files are"} binary, so {preview.unscanned === 1 ? "it was" : "they were"} not looked into for secrets.
+                  </p>
+                ) : null}
                 {preview.sample.length > 0 ? (
                   <ul aria-label="Files that would be committed" className="max-h-32 overflow-y-auto rounded-box bg-base-200 p-2 font-mono text-xs">
                     {preview.sample.map((f) => (

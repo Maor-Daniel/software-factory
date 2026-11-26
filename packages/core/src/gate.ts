@@ -1,8 +1,5 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { runCommand } from "./run-command";
 import type { Project } from "./schemas";
-
-const execFileP = promisify(execFile);
 
 /** A step the screen can do for the person, which is what fixes the check it is attached to. */
 export type GateFix = "create-repo" | "push-branch" | "set-identity" | "setup-credentials";
@@ -26,13 +23,13 @@ export interface GateReadiness {
   checks: GateCheck[];
 }
 
+/**
+ * Runs git in a checkout. It may be asked about a remote, so it is told never to stop and ask for a name or password, and it has no terminal to ask on.
+ * Without that, a check of a remote that wants a sign-in would put a prompt in the terminal the factory was started from.
+ */
 async function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv, timeout = 15_000): Promise<{ ok: boolean; out: string }> {
-  try {
-    const { stdout } = await execFileP("git", ["-C", cwd, ...args], { timeout, windowsHide: true, env });
-    return { ok: true, out: stdout.trim() };
-  } catch {
-    return { ok: false, out: "" };
-  }
+  const res = await runCommand("git", ["-C", cwd, ...args], { env: { ...(env ?? process.env), GIT_TERMINAL_PROMPT: "0" }, timeoutMs: timeout });
+  return { ok: res.code === 0, out: res.stdout.trim() };
 }
 
 /** A URL or path git can resolve from anywhere. no-mistakes refuses a relative origin, and its error does not say so. */

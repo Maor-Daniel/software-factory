@@ -14,7 +14,7 @@ let calls: { method: string; args: unknown[] }[];
 let fail: Error | null;
 let app: ReturnType<typeof createApp>;
 
-const PREVIEW = { folder: "/f", files: 3, sample: ["a"], findings: [], big: [], tooMany: false, limit: 20000, identity: true, hasGitignore: false, blocked: null };
+const PREVIEW = { folder: "/f", files: 3, sample: ["a"], nested: [], unscanned: 0, findings: [], big: [], tooMany: false, limit: 20000, identity: true, identityMaybe: false, hasGitignore: false, blocked: null };
 
 function fakeActions(): GitActionsApi {
   const record = <T>(method: string, result: T) => async (...args: unknown[]): Promise<T> => {
@@ -156,7 +156,8 @@ describe("POST /api/projects/:name/git/push", () => {
     await project(true);
     const res = await call("POST", "/api/projects/acme-web/git/push", YES);
     expect(res).toEqual({ status: 200, json: { remote: "https://github.com/octocat/x.git", branch: "main", commits: 2 } });
-    expect(calls).toEqual([{ method: "push", args: [path.join(base, "checkout"), "trunk"] }]);
+    // The address the project was added with goes along, so that a changed origin stops the push.
+    expect(calls).toEqual([{ method: "push", args: [path.join(base, "checkout"), "trunk", "git@github.com:acme/web.git"] }]);
     // The branch and the folder are not the caller's to name.
     for (const body of [{ ...YES, branch: "other" }, { ...YES, path: "/etc" }, { ...YES, force: true }]) {
       expect((await call("POST", "/api/projects/acme-web/git/push", body)).status).toBe(400);
