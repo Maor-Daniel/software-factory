@@ -15,7 +15,8 @@ const SYSTEM_PATH = "/usr/bin:/bin";
 async function setup(opts: { identity?: boolean; gh?: boolean | "signed-out"; hooksFail?: boolean; maxFiles?: number; maxFileBytes?: number } = {}) {
   const base = await tempDir();
   const gh = await fakeGh(base);
-  if (opts.gh !== false && opts.gh !== "signed-out") await gh.put("login", "octocat\n");
+  if (opts.gh === false) await gh.put("missing");
+  else if (opts.gh !== "signed-out") await gh.put("login", "octocat\n");
   const gitconfig = path.join(base, "gitconfig");
   const hooks = path.join(base, "hooks");
   let text = opts.identity === false ? "" : "[user]\n\tname = Test Person\n\temail = test@example.invalid\n";
@@ -26,7 +27,8 @@ async function setup(opts: { identity?: boolean; gh?: boolean | "signed-out"; ho
     text += `[core]\n\thooksPath = ${hooks}\n`;
   }
   await writeFile(gitconfig, text);
-  const env = { PATH: opts.gh === false ? SYSTEM_PATH : `${gh.bin}:${SYSTEM_PATH}`, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: "1", GH_FAKE: gh.dir, HOME: base };
+  // The stand-in is always first, so what gh does never depends on whether the machine running the tests has one. A CI runner does.
+  const env = { PATH: `${gh.bin}:${SYSTEM_PATH}`, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: "1", GH_FAKE: gh.dir, HOME: base };
   const seen: { bin: string; args: string[] }[] = [];
   const run: Run = (bin, args, o) =>
     new Promise((resolve) => {

@@ -4,6 +4,7 @@ import path from "node:path";
 /**
  * A stand-in `gh` for tests, so nothing reaches GitHub. What it answers is set by files in the folder named by $GH_FAKE:
  *
+ *   missing               every call says "command not found" and exits 127, like a machine that has no gh, whatever it really has installed
  *   login                 the account it is "signed in" to. Without the file `gh api user` fails, like a CLI that is not signed in.
  *   orgs                  the organisations of that account, one a line
  *   repo-exists           `repo create` fails because the name is taken
@@ -16,6 +17,7 @@ const SCRIPT = `#!/bin/bash
 F="$GH_FAKE"
 mkdir -p "$F"
 { for a in "$@"; do printf '%s\\t' "$a"; done; printf '\\n'; } >> "$F/calls.log"
+if [ -e "$F/missing" ]; then echo "gh: command not found" >&2; exit 127; fi
 case "$1" in
   --version) echo "gh version 2.103.3 (fake)"; exit 0 ;;
   api)
