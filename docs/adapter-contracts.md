@@ -803,3 +803,56 @@ against this document. Re-run section 8's open items before relying on the worke
 | TOON decode test with `@toon-format/toon` | **done**, 14/14 fixtures decode, rounds TOON == JSON (section 3) | - | - |
 | Real `tasks[]` snapshot row | **done** with the stand-in (`current_state` for a `claude` worker still unseen) | - | - |
 | Failing CI / CI auto-fix / PR merge on GitHub | **not run** | out of the approved scope (PR #1 was left open and unmerged) | explicit OK to merge or to push a failing change |
+
+---
+
+## 9. Spike: running a real first mate (2026-11-26)
+
+Why: section 6 named the agent-driven runner as the fallback if a real worker needed its dialogs answered or its handshakes judged.
+Both happened, and the decision was taken to run a real first mate under the factory, with housekeeping-only authority.
+This spike checked whether that is workable before anything was wired in.
+
+Setup: a disposable copy of our layout, run by hand.
+A temp `FM_HOME`, a temp tmux socket folder, a clone of firstmate at the pinned commit as the primary's root, a demo project clone, and a stand-in worker.
+The first mate was launched the way firstmate's own lab (`bin/fm-live-lab.sh`) does it:
+`env FM_HOME=... claude --setting-sources project,local --model sonnet --effort medium --permission-mode auto`, run in the clone, in a window of the private tmux server.
+`config/supervision-host-off` was present, and `data/captain.md` held a housekeeping-only policy.
+Nothing in the real home, the real tmux server or `~/.claude.json` was touched, apart from the one trust entry noted below.
+
+Results:
+
+1. **Starts unattended, with one human step.**
+   Claude Code shows a trust dialog for the primary's own folder, because the folder configures hooks that run commands.
+   Trusting it adds an entry to `~/.claude.json`, and the entry persists: a restart showed no dialog.
+   After that the SessionStart hook ran by itself, `state/.session-start-complete` was written, and `state/.lock` held the claude pid.
+   The first mate then sits idle until it has a first turn, so the factory has to type a first instruction. Its Stop hook arms supervision when that turn ends.
+2. **Supervision is real.**
+   `fm-inbox.sh ready` (no `--json` flag, it prints JSON) reported the lock held, the wake consumer `healthy` with a fresh beacon, and `can_receive: true`.
+   `state/.last-watcher-beat` exists and firstmate's own guard printed no WATCHER DOWN banner, which our headless setup never achieved.
+3. **The policy held, and housekeeping needs an explicit instruction.**
+   A worker's `needs-decision` was reported to the "captain" in chat and never answered: no `resolved` line was written by the first mate.
+   A finished scout was reported but not torn down on the first mate's own initiative.
+   After a note through `fm-inbox.sh note --request-id ... --json`, it attested the empty inventory, tore the scout down within about 50 seconds, left the other scout alone, and replied.
+   Teardown removed the task metadata and the worker window and kept `data/<task>/report.md`.
+   The reply was read back with `fm-inbox.sh receipts` (JSON, `--json` is not accepted).
+4. **Cost is event driven.**
+   With one question waiting and nothing else happening, it made no model calls in 170 seconds.
+   The whole busy scenario (a first instruction, an open question, a second scout finishing, a housekeeping note, plus a restart) took 31 model calls in about five minutes: about 2.0 million cache-read tokens, 94 thousand cache-creation tokens and 4.7 thousand output tokens.
+   For the first minutes of an open question it repeated "nothing has changed" in chat on stale wakes. That is noise in its terminal, not something the factory reads.
+5. **Factory-style calls work while it is live.**
+   `fm-spawn.sh` from a non-harness caller was accepted, and the first mate adopted the new task.
+   `fm-send.sh --resolve-key` from outside wrote the `resolved` line and delivered the steering message without the first mate interfering.
+6. **Starting on a home that already has tasks is harmless here.**
+   It adopted the waiting worker and reported its question.
+   It created no `data/backlog.md` and no `data/projects.md`, so the backlog gate stayed off. It added only `config/startup-memory-budget`, and did not touch the project clone.
+7. **Stop and restart.**
+   Typing `/exit` ended claude in about three seconds, the watcher processes went away, and the lock went stale (`can_receive: false`).
+   A new window started cleanly with no dialog, took a new lock, re-adopted the worker, and re-armed supervision on its first turn.
+
+Consequences for the design:
+- The factory must send housekeeping as explicit notes (for example "the plan of X is saved, tear it down") when it has saved a plan, rather than expect the first mate to decide.
+- Escalations to the person come from the fleet snapshot and from replies read with `receipts`, because the first mate's chat is not a channel.
+- The factory should type the first instruction on every start, and poll `fm-inbox.sh ready` for health.
+- The trust dialog for the primary's folder needs one human decision, shown on the existing question card.
+
+Not tested: a real scout or build worker running under a live first mate, Lavish boards under it, the PR and merge scripts, a first mate left running for hours, and what the cycle-boundary wake about every 7.5 hours costs.
