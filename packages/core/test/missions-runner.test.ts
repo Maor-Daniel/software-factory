@@ -720,6 +720,51 @@ describe("the Claude account in the preflight", () => {
     });
   });
 
+  describe("the first mate", () => {
+    async function firstMate(opts: { claude?: boolean; scripts?: string[] } = {}) {
+      const ctx = await withClaude(SUBSCRIPTION);
+      await updateMissionsSettings(ctx.home, { supervision: "first-mate" });
+      if (opts.claude === false) await rm(path.join(ctx.fake.bin, "claude"));
+      for (const name of opts.scripts ?? ["fm-inbox.sh", "fm-session-start.sh"]) {
+        await writeFile(path.join(ctx.fake.root, "bin", name), "#!/bin/sh\n");
+        await chmod(path.join(ctx.fake.root, "bin", name), 0o755);
+      }
+      return ctx;
+    }
+
+    it("is not asked about while the factory supervises", async () => {
+      const { runner } = await withClaude(SUBSCRIPTION);
+      const checks = await runner.preflight();
+      expect(byId(checks, "first-mate-claude")).toBeUndefined();
+      expect(byId(checks, "first-mate-scripts")).toBeUndefined();
+    });
+
+    it("needs Claude Code and firstmate's inbox and session-start scripts, and says so when they are there", async () => {
+      const { runner } = await firstMate();
+      const checks = await runner.preflight();
+      expect(byId(checks, "first-mate-claude")).toMatchObject({ ok: true, required: true });
+      expect(byId(checks, "first-mate-scripts")).toMatchObject({ ok: true, required: true, detail: "firstmate has the scripts a first mate needs" });
+    });
+
+    it("blocks, naming what is missing, when a script is not there or Claude Code is not installed", async () => {
+      const noScripts = await firstMate({ scripts: ["fm-session-start.sh"] });
+      expect(byId(await noScripts.runner.preflight(), "first-mate-scripts")).toMatchObject({ ok: false, required: true, detail: expect.stringContaining("fm-inbox.sh") });
+      const none = await firstMate({ scripts: [] });
+      expect(byId(await none.runner.preflight(), "first-mate-scripts")?.detail).toContain("fm-inbox.sh, fm-session-start.sh");
+      const noClaude = await firstMate({ claude: false });
+      expect(byId(await noClaude.runner.preflight(), "first-mate-claude")).toMatchObject({ ok: false, required: true, detail: expect.stringContaining("Install the claude CLI") });
+    });
+
+    it("also asks whether Claude Code is signed in when the workers use another program, because the first mate always runs on it", async () => {
+      const ctx = await firstMate();
+      await updateMissionsSettings(ctx.home, { harness: "stub-worker.sh {id}" });
+      expect(byId(await ctx.runner.preflight(), "claude-login")).toMatchObject({ ok: true });
+      // With claude as the worker the login is already asked about, and only once.
+      const same = await firstMate();
+      expect((await same.runner.preflight()).filter((c) => c.id === "claude-login")).toHaveLength(1);
+    });
+  });
+
   it("only warns when it is signed in some other way, because that still works", async () => {
     const { runner } = await withClaude(JSON.stringify({ loggedIn: true, authMethod: "apiKey", apiProvider: "firstParty" }));
     expect(byId(await runner.preflight(), "claude-login")).toMatchObject({ ok: false, required: false, detail: expect.stringContaining("apiKey") });

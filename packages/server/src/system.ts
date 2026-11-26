@@ -31,7 +31,7 @@ const SettingsBody = z
   .object({
     port: z.number().int().min(1024).max(65535).optional(),
     // Only the safer direction is accepted here. See updateSettings.
-    missions: z.object({ permission_mode: z.literal("auto").optional(), real_workers_confirmed: z.literal(false).optional() }).strict().optional(),
+    missions: z.object({ permission_mode: z.literal("auto").optional(), real_workers_confirmed: z.literal(false).optional(), supervision: z.literal("factory").optional() }).strict().optional(),
   })
   .strict();
 

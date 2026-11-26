@@ -1,4 +1,5 @@
 import { stat } from "node:fs/promises";
+import { chooseDialogOption } from "../claude/choose";
 import { type ScreenDialog, parseScreenDialog } from "../claude/screen";
 import { FactoryError } from "../errors";
 import type { FactoryHome } from "../home";
@@ -35,12 +36,6 @@ export const NUDGE_GATE_TEXT =
 
 /** How much of a worker's terminal is read to see whether it is stopped at a dialog. */
 const SCREEN_LINES = 60;
-/** How often, and how many times, the screen is looked at after a key press to see the highlight move. Claude Code redraws within a moment. */
-const HIGHLIGHT_LOOKS = 8;
-const HIGHLIGHT_WAIT_MS = 150;
-
-const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-
 export interface ItemSummary {
   id: string;
   project: string;
@@ -301,20 +296,13 @@ export class PipelineService {
     const { task } = await this.activeTask(id);
     const item = await this.load(id);
     await serial(itemQueueKey(this.home, id), async () => {
-      const changed = () => new FactoryError("pipeline-invalid", "The worker's screen has changed. Look at it again before you choose");
-      let dialog = await this.readDialog(task);
-      if (!dialog || dialog.id !== dialogId) throw changed();
-      const target = dialog.options.findIndex((o) => o.label === option);
-      if (target < 0) throw changed();
-      let at = dialog.options.findIndex((o) => o.selected);
-      while (at !== target) {
-        const step = target > at ? 1 : -1;
-        await this.deps.runner.pressKey(task, step > 0 ? "Down" : "Up");
-        dialog = await this.waitForHighlight(task, dialogId, at + step);
-        if (!dialog) throw new FactoryError("pipeline-invalid", "The worker's screen did not move as expected, so nothing was chosen");
-        at += step;
-      }
-      await this.deps.runner.pressKey(task, "Enter");
+      await chooseDialogOption({
+        read: () => this.readDialog(task),
+        press: (key) => this.deps.runner.pressKey(task, key),
+        dialogId,
+        option,
+        sleep: this.deps.sleep,
+      });
       await appendStageEvents(this.home, item, [{ type: "note", text: "Answered a question the worker had stopped at in its terminal" }]);
     });
     this.publish(item);
@@ -328,16 +316,6 @@ export class PipelineService {
       if (err instanceof FactoryError && err.code === "mission-failed") return null;
       throw err;
     }
-  }
-
-  /** The dialog once its highlight is on the option expected, or null when it did not get there after a few looks. */
-  private async waitForHighlight(task: string, dialogId: string, expected: number): Promise<ScreenDialog | null> {
-    for (let look = 1; look <= HIGHLIGHT_LOOKS; look++) {
-      const dialog = await this.readDialog(task);
-      if (dialog?.id === dialogId && dialog.options.findIndex((o) => o.selected) === expected) return dialog;
-      if (look < HIGHLIGHT_LOOKS) await (this.deps.sleep ?? wait)(HIGHLIGHT_WAIT_MS);
-    }
-    return null;
   }
 
   async control(id: string, action: "interrupt" | "exit" | "relaunch"): Promise<void> {

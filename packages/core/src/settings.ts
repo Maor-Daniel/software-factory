@@ -33,13 +33,16 @@ export async function updateMissionsSettings(home: FactoryHome, patch: Partial<M
  */
 export interface SettingsPatch {
   port?: number;
-  missions?: { permission_mode?: "auto"; real_workers_confirmed?: false };
+  missions?: { permission_mode?: "auto"; real_workers_confirmed?: false; supervision?: "factory" };
 }
 
 export async function updateSettings(home: FactoryHome, patch: SettingsPatch): Promise<Settings> {
-  const loose = patch.missions as { permission_mode?: string; real_workers_confirmed?: boolean } | undefined;
+  const loose = patch.missions as { permission_mode?: string; real_workers_confirmed?: boolean; supervision?: string } | undefined;
   if (loose?.real_workers_confirmed === true || (loose?.permission_mode !== undefined && loose.permission_mode !== "auto")) {
     throw new FactoryError("missions-not-confirmed", "Real workers, and skipping permission prompts, are turned on by acknowledging the warning on the Pipeline page");
+  }
+  if (loose?.supervision !== undefined && loose.supervision !== "factory") {
+    throw new FactoryError("missions-not-confirmed", "The first mate runs an AI with shell access, so it is turned on by acknowledging the warning, not from the settings");
   }
   const current = await readSettings(home);
   const next = SettingsSchema.parse({

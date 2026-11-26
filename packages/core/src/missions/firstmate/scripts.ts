@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import path from "node:path";
 import { FactoryError } from "../../errors";
 import type { ScreenKey } from "../types";
+import { type InboxNote, type InboxReceipts, type PrimaryReady, REQUEST_ID, parseNote, parseReady, parseReceipts } from "./inbox";
 import { type FleetSnapshot, parseSnapshot } from "./snapshot";
 
 export interface ExecResult {
@@ -135,6 +136,35 @@ export class FirstmateScripts {
     const res = await this.run("fm-peek.sh", [task, String(lines)]);
     if (res.code !== 0) throw this.fail("fm-peek.sh", res);
     return res.stdout.replace(ANSI, "");
+  }
+
+  /**
+   * Whether a first mate is live and can take a note. Null when nothing could be read, which is what a home with no first mate looks like.
+   * It never takes the session lock, and it prints JSON on its own (it takes no flag).
+   */
+  async ready(): Promise<PrimaryReady | null> {
+    const res = await this.run("fm-inbox.sh", ["ready"], 20_000);
+    return parseReady(res.stdout);
+  }
+
+  /** Leaves a note for the first mate. A repeat of the same request id is answered "replay" and leaves nothing new. Exit 3 is saved but not announced. */
+  async inboxNote(requestId: string, text: string): Promise<InboxNote> {
+    if (!REQUEST_ID.test(requestId)) throw new FactoryError("mission-failed", `Not a request id firstmate accepts: ${requestId}`);
+    const body = text.replace(/\r/g, "").trim();
+    if (body === "") throw new FactoryError("mission-failed", "A note to the first mate cannot be empty");
+    // The -- keeps a note that starts with a dash from being read as an option.
+    const res = await this.run("fm-inbox.sh", ["note", "--request-id", requestId, "--json", "--", body.slice(0, 4000)]);
+    const note = parseNote(res.stdout);
+    if (!note?.saved) throw this.fail("fm-inbox.sh", res);
+    return note;
+  }
+
+  /** What the first mate has done with the notes left for it: notes waiting, notes handled, and its replies after `after`. */
+  async inboxReceipts(after?: string): Promise<InboxReceipts> {
+    const res = await this.run("fm-inbox.sh", ["receipts", ...(after ? ["--after", after] : [])], 20_000);
+    const receipts = parseReceipts(res.stdout);
+    if (!receipts) throw this.fail("fm-inbox.sh", res);
+    return receipts;
   }
 
   /** One named key, through firstmate's own key path, which finds the task's window and refuses a window that is not that task's. */

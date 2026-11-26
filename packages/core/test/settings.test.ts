@@ -35,6 +35,24 @@ describe("updateSettings", () => {
     expect(next.missions).toMatchObject({ real_workers_confirmed: false, permission_mode: "auto" });
   });
 
+  it("has the factory supervise by default, can go back to that from anywhere, and never turns the first mate on over the settings", async () => {
+    const home = await newHome();
+    expect((await readSettings(home)).missions.supervision).toBe("factory");
+
+    await updateMissionsSettings(home, { supervision: "first-mate" }); // the acknowledged path, not the settings screen
+    expect((await readSettings(home)).missions.supervision).toBe("first-mate");
+    const back = await updateSettings(home, { missions: { supervision: "factory" } });
+    expect(back.missions.supervision).toBe("factory");
+
+    for (const supervision of ["first-mate", "anything else", ""]) {
+      await expect(updateSettings(home, { missions: { supervision } } as never)).rejects.toMatchObject({ code: "missions-not-confirmed" });
+    }
+    expect((await readSettings(home)).missions.supervision).toBe("factory");
+    // Another change leaves the choice as it was.
+    await updateMissionsSettings(home, { supervision: "first-mate" });
+    expect((await updateSettings(home, { port: 4555 })).missions.supervision).toBe("first-mate");
+  });
+
   it("does not turn real workers on, or skip permission prompts, whatever the caller types", async () => {
     const home = await newHome();
     for (const missions of [{ real_workers_confirmed: true }, { permission_mode: "skip-permissions" }, { real_workers_confirmed: true, permission_mode: "auto" }]) {

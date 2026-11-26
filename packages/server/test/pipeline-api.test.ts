@@ -352,7 +352,7 @@ describe("missions API", () => {
     const res = await call("GET", "/api/missions");
     expect(res.status).toBe(200);
     expect(res.json.checks[0]).toMatchObject({ id: "tmux", ok: false });
-    expect(res.json.settings).toEqual({ harness: "claude", real_workers_confirmed: false, permission_mode: "auto" });
+    expect(res.json.settings).toEqual({ harness: "claude", real_workers_confirmed: false, permission_mode: "auto", supervision: "factory" });
     expect(res.json.supervisor).toBeNull();
   });
 
@@ -362,7 +362,7 @@ describe("missions API", () => {
     expect((await call("POST", "/api/missions/confirm", { acknowledge: true, extra: 1 })).status).toBe(400);
 
     const ok = await call("POST", "/api/missions/confirm", { acknowledge: true });
-    expect(ok.json.settings).toEqual({ harness: "claude", real_workers_confirmed: true, permission_mode: "auto" });
+    expect(ok.json.settings).toEqual({ harness: "claude", real_workers_confirmed: true, permission_mode: "auto", supervision: "factory" });
     expect(await readFile(home.resolve("config", "settings.yaml"), "utf8")).toContain("real_workers_confirmed: true");
 
     const risky = await call("POST", "/api/missions/confirm", { acknowledge: true, permission_mode: "skip-permissions" });

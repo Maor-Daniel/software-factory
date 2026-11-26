@@ -13,6 +13,7 @@ import { readSettings } from "../../settings";
 import { gateEnv } from "../../nomistakes/client";
 import type { DispatchRequest, DispatchResult, GatePrep, MissionRunner, PreflightCheck, ScreenKey } from "../types";
 import { type Board, findBoard } from "./board";
+import { FirstMatePrimary } from "./primary";
 import { type ExecFn, FirstmateScripts, nodeExec } from "./scripts";
 import type { FleetSnapshot } from "./snapshot";
 
@@ -111,6 +112,8 @@ export class FirstmateRunner implements MissionRunner {
   readonly root: string;
   readonly fmHome: string;
   readonly scripts: FirstmateScripts;
+  /** A real first mate, for when the settings say it supervises the crew. */
+  readonly primary: FirstMatePrimary;
   private readonly exec: ExecFn;
   private readonly env: NodeJS.ProcessEnv;
   private readonly tmux: string;
@@ -132,6 +135,7 @@ export class FirstmateRunner implements MissionRunner {
     this.env = missionEnv(opts.home, opts.env, this.tmux);
     this.login = opts.login ?? new ClaudeLoginReader({ env: this.baseEnv, exec: this.exec });
     this.scripts = new FirstmateScripts(this.root, this.env, this.exec, opts.sleep);
+    this.primary = new FirstMatePrimary({ root: this.root, fmHome: this.fmHome, tmuxDir: this.tmux, env: this.env, exec: this.exec, scripts: this.scripts, sleep: opts.sleep });
   }
 
   /** What has to be true before a mission can start. A failing required check blocks dispatch. */
@@ -192,7 +196,27 @@ export class FirstmateRunner implements MissionRunner {
           : "Real workers are not enabled yet. They edit trust entries in ~/.claude.json and run unattended, so they need your explicit OK",
       });
     }
+    if (settings.missions.supervision === "first-mate") checks.push(...(await this.firstMateChecks(path_, harness)));
     if (this.gate) checks.push(...(await this.gate.preflight()));
+    return checks;
+  }
+
+  /** What the first mate needs on top of what workers need: Claude Code itself, signed in, and firstmate's inbox scripts. */
+  private async firstMateChecks(path_: string, harness: string): Promise<PreflightCheck[]> {
+    const checks: PreflightCheck[] = [];
+    const claude = await findOnPath("claude", path_);
+    checks.push({ id: "first-mate-claude", ok: claude !== null, required: true, detail: claude ? "claude found for the first mate" : "claude not found. The first mate is a Claude Code session. Install the claude CLI" });
+    const scripts = ["fm-inbox.sh", "fm-session-start.sh"];
+    const missing: string[] = [];
+    for (const name of scripts) if (!(await stat(this.scripts.script(name)).then((s) => s.isFile(), () => false))) missing.push(name);
+    checks.push({
+      id: "first-mate-scripts",
+      ok: missing.length === 0,
+      required: true,
+      detail: missing.length === 0 ? "firstmate has the scripts a first mate needs" : `firstmate is missing ${missing.join(", ")}. Run \`factory missions setup\``,
+    });
+    // Workers with another harness would not have asked about the Claude account, and the first mate always runs on it.
+    if (claude !== null && harness !== "claude") checks.push(...(await this.claudeAccountChecks()));
     return checks;
   }
 

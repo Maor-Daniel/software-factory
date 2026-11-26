@@ -52,13 +52,19 @@ export const MissionsSettingsSchema = z.object({
   real_workers_confirmed: z.boolean().default(false),
   /** "auto" keeps Claude Code's permission prompts on. "skip-permissions" launches workers with --dangerously-skip-permissions. */
   permission_mode: z.enum(["auto", "skip-permissions"]).default("auto"),
+  /**
+   * Who supervises the workers. "factory" is the factory itself, calling firstmate's scripts with no agent. "first-mate" runs a real first mate,
+   * a Claude Code session in the firstmate clone that supervises the crew with housekeeping-only authority, while the factory stays the person's
+   * only interface. It runs an AI with shell access, so it is only turned on by acknowledging that, never over the settings API.
+   */
+  supervision: z.enum(["factory", "first-mate"]).default("factory"),
 });
 export type MissionsSettings = z.infer<typeof MissionsSettingsSchema>;
 
 export const SettingsSchema = z.object({
   port: z.number().int().min(1024).max(65535).default(4400),
   agents: z.array(z.enum(AGENTS)).min(1).default(["claude"]),
-  missions: MissionsSettingsSchema.default({ harness: "claude", real_workers_confirmed: false, permission_mode: "auto" }),
+  missions: MissionsSettingsSchema.default({ harness: "claude", real_workers_confirmed: false, permission_mode: "auto", supervision: "factory" }),
 });
 export type Settings = z.infer<typeof SettingsSchema>;
 
