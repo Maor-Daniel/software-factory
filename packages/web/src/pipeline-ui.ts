@@ -1,5 +1,5 @@
 import type { StageId, StageStatus } from "@factory/core";
-import { subscribe } from "./api";
+import { ApiError, subscribe } from "./api";
 
 export const STAGE_TITLE: Record<StageId, string> = {
   brief: "Brief",
@@ -50,3 +50,6 @@ export function onItemEvents(onChange: (itemId: string) => void): () => void {
   );
   return () => controller.abort();
 }
+
+/** The server refused to start a worker because real workers have not been turned on. The person can turn them on, and then it can go ahead. */
+export const isConsentError = (err: unknown): boolean => err instanceof ApiError && err.code === "missions-not-confirmed";

@@ -228,6 +228,7 @@ describe("items API", () => {
     const refused = await call("POST", `/api/items/${id}/start`, undefined, true, real);
     expect(refused.status).toBe(409);
     expect(refused.json.code).toBe("missions-not-confirmed");
+    expect(refused.json.error).toContain("Review and enable on the Pipeline page");
     expect((await call("GET", `/api/items/${id}`, undefined, true, real)).json.state.stages.plan.status).toBe("pending");
   });
 });

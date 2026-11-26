@@ -143,6 +143,9 @@ Things to know:
 - Install `tmux`, `treehouse` and `jq` yourself (`missions status` prints the exact commands).
 - Real workers are coding agents such as Claude Code that run unattended.
 - Starting one edits trust entries in `~/.claude.json`, so the factory refuses to start any until you say yes.
+  You say yes on the Pipeline page with Review and enable, which shows the warning and needs a ticked box, or with `factory missions enable-real-workers --yes`.
+  The Settings screen can only turn them off again.
+  When a job is refused because they are off, the job dialog says so and has a Review and enable real workers button, and once you have said yes it goes ahead with what you had asked for.
 - By default Claude Code keeps its permission prompts on.
 - Set `permission_mode: skip-permissions` under `missions` in `config/settings.yaml` only if you want `--dangerously-skip-permissions`.
 - Workers branch from a clone kept in `.local/fm-home/projects`, never from your own checkout.

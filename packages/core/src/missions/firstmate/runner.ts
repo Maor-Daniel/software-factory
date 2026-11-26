@@ -288,7 +288,7 @@ export class FirstmateRunner implements MissionRunner {
     if (!/\s/.test(harness) && !settings.missions.real_workers_confirmed) {
       throw new FactoryError(
         "missions-not-confirmed",
-        "Real workers are not enabled. They edit trust entries in ~/.claude.json and run unattended. Enable them in Missions settings first",
+        "Real workers are not enabled. They edit trust entries in ~/.claude.json and run unattended. Turn them on by acknowledging the warning with Review and enable on the Pipeline page, or run `factory missions enable-real-workers --yes`",
       );
     }
     const blocking = (await this.preflight()).filter((c) => c.required && !c.ok);

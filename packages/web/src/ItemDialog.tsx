@@ -1,8 +1,10 @@
 import type { ItemView, StageId } from "@factory/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, send } from "./api";
+import { CodeText } from "./CodeText";
+import { EnableRealWorkersDialog } from "./EnableRealWorkersDialog";
 import { GatePanel } from "./GatePanel";
-import { STAGE_ORDER, STAGE_TITLE, STATUS, onItemEvents, safePrUrl } from "./pipeline-ui";
+import { STAGE_ORDER, STAGE_TITLE, STATUS, isConsentError, onItemEvents, safePrUrl } from "./pipeline-ui";
 import { errorMessage } from "./skills-ui";
 
 type Tab = "pipeline" | "plan" | "gate" | "activity";
@@ -21,6 +23,9 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // The action that was refused because real workers are off, kept so it can go ahead once they are on.
+  const [refused, setRefused] = useState<{ label: string; work: () => Promise<unknown> } | null>(null);
+  const [enabling, setEnabling] = useState(false);
   const [rejecting, setRejecting] = useState<StageId | null>(null);
   const [reason, setReason] = useState("");
   const [message, setMessage] = useState("");
@@ -60,6 +65,7 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
     setBusy(true);
     setError(null);
     setNotice(null);
+    setRefused(null);
     try {
       await work();
       // Whatever was half done (a reject being typed out) is over once an action went through.
@@ -70,6 +76,7 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
       await reload();
     } catch (err) {
       setError(errorMessage(err));
+      if (isConsentError(err)) setRefused({ label, work });
     } finally {
       setBusy(false);
     }
@@ -97,240 +104,264 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
   const rejected = state?.stopped ? state.rejected : null;
 
   return (
-    <dialog ref={ref} className="modal" aria-labelledby="item-title" onClose={onClose}>
-      <div className="modal-box flex h-[min(90vh,48rem)] w-11/12 max-w-3xl flex-col gap-4">
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0">
-            <h2 id="item-title" className="truncate text-xl font-bold">
-              {view?.item.title ?? "Item"}
-            </h2>
-            <div className="mt-1 flex flex-wrap items-center gap-2 text-sm">
-              {view ? <span className="badge badge-ghost">{view.item.project}</span> : null}
-              {cur && current ? <span className={`badge ${STATUS[cur.status].cls}`}>{STAGE_TITLE[current]}: {STATUS[cur.status].text}</span> : null}
-              {state && current === null ? <span className="badge badge-soft badge-success">Merged</span> : null}
-              {state?.stopped ? <span className="badge badge-soft badge-error">Stopped</span> : null}
-              {pr ? (
-                <a className="link link-primary" href={pr} target="_blank" rel="noopener noreferrer">
-                  Pull request
-                </a>
-              ) : null}
+    <>
+      <dialog ref={ref} className="modal" aria-labelledby="item-title" onClose={onClose}>
+        <div className="modal-box flex h-[min(90vh,48rem)] w-11/12 max-w-3xl flex-col gap-4">
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <h2 id="item-title" className="truncate text-xl font-bold">
+                {view?.item.title ?? "Item"}
+              </h2>
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-sm">
+                {view ? <span className="badge badge-ghost">{view.item.project}</span> : null}
+                {cur && current ? <span className={`badge ${STATUS[cur.status].cls}`}>{STAGE_TITLE[current]}: {STATUS[cur.status].text}</span> : null}
+                {state && current === null ? <span className="badge badge-soft badge-success">Merged</span> : null}
+                {state?.stopped ? <span className="badge badge-soft badge-error">Stopped</span> : null}
+                {pr ? (
+                  <a className="link link-primary" href={pr} target="_blank" rel="noopener noreferrer">
+                    Pull request
+                  </a>
+                ) : null}
+              </div>
             </div>
+            <form method="dialog">
+              <button type="submit" className="btn btn-sm btn-circle btn-ghost" aria-label="Close">
+                &#10005;
+              </button>
+            </form>
           </div>
-          <form method="dialog">
-            <button type="submit" className="btn btn-sm btn-circle btn-ghost" aria-label="Close">
-              &#10005;
-            </button>
-          </form>
-        </div>
 
-        {loadError ? (
-          <div role="alert" className="alert alert-error">
-            {loadError}
-          </div>
-        ) : null}
-        {!view && !loadError ? <div className="py-10 text-center text-sm opacity-60">Loading...</div> : null}
-
-        {view && state ? (
-          <>
-            <div role="tablist" className="tabs tabs-border">
-              <TabButton id="pipeline" tab={tab} setTab={setTab}>
-                Pipeline
-              </TabButton>
-              <TabButton id="plan" tab={tab} setTab={setTab}>
-                Plan{view.plan ? "" : " (none yet)"}
-              </TabButton>
-              <TabButton id="gate" tab={tab} setTab={setTab}>
-                Gate
-                {gateOpen ? <span role="img" aria-label="Needs you" title="Needs you" className="status status-warning ml-2" /> : null}
-              </TabButton>
-              <TabButton id="activity" tab={tab} setTab={setTab}>
-                Activity <span className="badge badge-sm badge-ghost ml-2">{view.events.length}</span>
-              </TabButton>
+          {loadError ? (
+            <div role="alert" className="alert alert-error">
+              {loadError}
             </div>
+          ) : null}
+          {!view && !loadError ? <div className="py-10 text-center text-sm opacity-60">Loading...</div> : null}
 
-            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
-              {tab === "pipeline" ? (
-                <>
-                  <ol className="space-y-1">
-                    {STAGE_ORDER.map((stage) => {
-                      const s = state.stages[stage];
-                      return (
-                        <li key={stage} className={`flex flex-wrap items-center gap-3 rounded-box px-3 py-2 ${stage === current ? "bg-base-200" : ""}`}>
-                          <span className="w-20 text-sm font-medium">{STAGE_TITLE[stage]}</span>
-                          <span className={`badge badge-sm ${STATUS[s.status].cls}`}>{STATUS[s.status].text}</span>
-                          <span className="min-w-0 flex-1 text-xs opacity-70">{s.detail}</span>
-                        </li>
-                      );
-                    })}
-                  </ol>
+          {view && state ? (
+            <>
+              <div role="tablist" className="tabs tabs-border">
+                <TabButton id="pipeline" tab={tab} setTab={setTab}>
+                  Pipeline
+                </TabButton>
+                <TabButton id="plan" tab={tab} setTab={setTab}>
+                  Plan{view.plan ? "" : " (none yet)"}
+                </TabButton>
+                <TabButton id="gate" tab={tab} setTab={setTab}>
+                  Gate
+                  {gateOpen ? <span role="img" aria-label="Needs you" title="Needs you" className="status status-warning ml-2" /> : null}
+                </TabButton>
+                <TabButton id="activity" tab={tab} setTab={setTab}>
+                  Activity <span className="badge badge-sm badge-ghost ml-2">{view.events.length}</span>
+                </TabButton>
+              </div>
 
-                  {current === "plan" && (cur?.status === "pending" || cur?.status === "failed") && !state.stopped ? (
-                    <div className="rounded-box border border-base-300 p-4">
-                      <p className="mb-3 text-sm">A scout reads the repository and writes a plan. Nothing is changed in your code.</p>
-                      <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void act("Plan started", () => send("POST", `${base}/start`))}>
-                        {busy ? <span className="loading loading-spinner loading-xs" /> : null}
-                        Start plan
-                      </button>
-                    </div>
-                  ) : null}
+              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
+                {tab === "pipeline" ? (
+                  <>
+                    <ol className="space-y-1">
+                      {STAGE_ORDER.map((stage) => {
+                        const s = state.stages[stage];
+                        return (
+                          <li key={stage} className={`flex flex-wrap items-center gap-3 rounded-box px-3 py-2 ${stage === current ? "bg-base-200" : ""}`}>
+                            <span className="w-20 text-sm font-medium">{STAGE_TITLE[stage]}</span>
+                            <span className={`badge badge-sm ${STATUS[s.status].cls}`}>{STATUS[s.status].text}</span>
+                            <span className="min-w-0 flex-1 text-xs opacity-70">{s.detail}</span>
+                          </li>
+                        );
+                      })}
+                    </ol>
 
-                  {awaiting && !state.stopped ? (
-                    <div className="rounded-box border border-warning/50 bg-warning/10 p-4">
-                      <h3 className="font-semibold">{awaiting === "build" ? "Approve the plan to start building" : "Approve to merge the PR"}</h3>
-                      <p className="mt-1 text-sm opacity-80">
-                        {awaiting === "build" ? "Read the Plan tab first. Approving starts a worker that writes the code." : "The PR is ready and its checks are green. Approving merges it."}
-                      </p>
-                      {rejecting === awaiting ? (
-                        <div className="mt-3 space-y-2">
-                          <input className="input input-sm w-full" placeholder="Why? (optional)" value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
-                          <div className="flex gap-2">
-                            <button type="button" className="btn btn-sm btn-error" disabled={busy} onClick={() => void act("Rejected", () => send("POST", `${base}/reject`, { stage: awaiting, reason: reason || undefined }))}>
-                              Confirm reject
-                            </button>
-                            <button type="button" className="btn btn-sm btn-ghost" onClick={() => setRejecting(null)}>
-                              Cancel
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="mt-3 flex gap-2">
-                          <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => void act(awaiting === "build" ? "Worker started" : "Merge started", () => send("POST", `${base}/approve`, { stage: awaiting }))}>
-                            {busy ? <span className="loading loading-spinner loading-xs" /> : null}
-                            {awaiting === "build" ? "Approve and build" : "Approve and merge"}
-                          </button>
-                          <button type="button" className="btn btn-sm btn-ghost text-error" disabled={busy} onClick={() => setRejecting(awaiting)}>
-                            Reject
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  ) : null}
-
-                  {rejected ? (
-                    <div className="rounded-box border border-error/40 bg-error/10 p-4">
-                      <h3 className="font-semibold">Rejected at {STAGE_TITLE[rejected]}</h3>
-                      <p className="mt-1 text-sm opacity-80">
-                        Nothing moves until you reopen it. Reopening puts {STAGE_TITLE[rejected]} back to waiting for your approval.
-                      </p>
-                      <button
-                        type="button"
-                        className="btn btn-sm mt-3"
-                        disabled={busy}
-                        onClick={() => void act("Reopened", () => send("POST", `${base}/reopen`, { stage: rejected }))}
-                      >
-                        {busy ? <span className="loading loading-spinner loading-xs" /> : null}
-                        Reopen
-                      </button>
-                    </div>
-                  ) : null}
-
-                  {gateOpen ? (
-                    <div className="rounded-box border border-warning/50 bg-warning/10 p-4">
-                      <h3 className="font-semibold">The review gate needs a decision</h3>
-                      <p className="mt-1 text-sm opacity-80">The findings and the choices are in the Gate tab. You can also answer in your own words below.</p>
-                      <button type="button" className="btn btn-sm btn-primary mt-3" onClick={() => setTab("gate")}>
-                        Review and decide
-                      </button>
-                    </div>
-                  ) : null}
-
-                  {hasWorker ? (
-                    <div className="space-y-3 rounded-box border border-base-300 p-4">
-                      <h3 className="font-semibold">{gateOpen ? "Answer the gate" : "Message the worker"}</h3>
-                      <textarea className="textarea h-20 w-full text-sm" aria-label="Message to the worker" value={message} maxLength={4000} onChange={(e) => setMessage(e.target.value)} placeholder={gateOpen ? "For example: fix the first finding and ignore the second" : "Steer the worker, or answer a question it asked"} />
-                      <div className="flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-primary"
-                          disabled={busy || message.trim() === ""}
-                          onClick={() => void act("Sent", async () => { await send("POST", `${base}/steer`, { text: message, answers_gate: gateOpen || undefined }); setMessage(""); })}
-                        >
-                          {gateOpen ? "Send answer to the gate" : "Send"}
-                        </button>
-                        <button type="button" className="btn btn-sm" disabled={peeking} onClick={() => void showPeek()}>
-                          {peeking ? <span className="loading loading-spinner loading-xs" /> : null}
-                          {peek === null ? "Show worker terminal" : "Refresh terminal"}
-                        </button>
-                        <button type="button" className="btn btn-sm btn-ghost text-error" disabled={busy} onClick={() => void act("Interrupted", () => send("POST", `${base}/control`, { action: "interrupt" }))}>
-                          Interrupt
+                    {current === "plan" && (cur?.status === "pending" || cur?.status === "failed") && !state.stopped ? (
+                      <div className="rounded-box border border-base-300 p-4">
+                        <p className="mb-3 text-sm">A scout reads the repository and writes a plan. Nothing is changed in your code.</p>
+                        <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void act("Plan started", () => send("POST", `${base}/start`))}>
+                          {busy ? <span className="loading loading-spinner loading-xs" /> : null}
+                          Start plan
                         </button>
                       </div>
-                      {peek !== null ? (
-                        <>
-                          <p className="text-xs opacity-60">Output from the worker, shown as plain text.</p>
-                          <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-box bg-base-200 p-3 text-xs">{peek || "(nothing yet)"}</pre>
-                        </>
-                      ) : null}
-                    </div>
-                  ) : null}
+                    ) : null}
 
-                  {current === null ? <p className="text-sm opacity-70">Every stage is done.</p> : null}
-                </>
-              ) : null}
-
-              {tab === "plan" ? (
-                view.plan ? (
-                  <pre className="whitespace-pre-wrap break-words rounded-box bg-base-200 p-3 text-sm">{view.plan}</pre>
-                ) : (
-                  <p className="py-6 text-center text-sm opacity-60">The scout has not written a plan yet.</p>
-                )
-              ) : null}
-
-              {tab === "gate" ? <GatePanel base={base} refreshKey={view.events.length} onChanged={onChanged} /> : null}
-
-              {tab === "activity" ? (
-                <ul className="divide-y divide-base-200 text-sm">
-                  {view.events.map((e, i) => (
-                    <li key={i} className="flex flex-wrap gap-x-3 gap-y-1 py-2">
-                      <span className="w-40 shrink-0 text-xs opacity-60">{new Date(e.ts).toLocaleString()}</span>
-                      <span className="min-w-0 flex-1">
-                        {e.type === "stage.status" ? (
-                          <>
-                            <b>{STAGE_TITLE[e.stage]}</b> {STATUS[e.status].text.toLowerCase()}
-                            {e.detail ? <span className="opacity-70">: {e.detail}</span> : null}
-                          </>
-                        ) : e.type === "approval" ? (
-                          <>
-                            <b>{STAGE_TITLE[e.stage]}</b> {e.decision}
-                            {e.reason ? <span className="opacity-70">: {e.reason}</span> : null}
-                          </>
+                    {awaiting && !state.stopped ? (
+                      <div className="rounded-box border border-warning/50 bg-warning/10 p-4">
+                        <h3 className="font-semibold">{awaiting === "build" ? "Approve the plan to start building" : "Approve to merge the PR"}</h3>
+                        <p className="mt-1 text-sm opacity-80">
+                          {awaiting === "build" ? "Read the Plan tab first. Approving starts a worker that writes the code." : "The PR is ready and its checks are green. Approving merges it."}
+                        </p>
+                        {rejecting === awaiting ? (
+                          <div className="mt-3 space-y-2">
+                            <input className="input input-sm w-full" placeholder="Why? (optional)" value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
+                            <div className="flex gap-2">
+                              <button type="button" className="btn btn-sm btn-error" disabled={busy} onClick={() => void act("Rejected", () => send("POST", `${base}/reject`, { stage: awaiting, reason: reason || undefined }))}>
+                                Confirm reject
+                              </button>
+                              <button type="button" className="btn btn-sm btn-ghost" onClick={() => setRejecting(null)}>
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
                         ) : (
-                          <span className="opacity-80">{e.text}</span>
+                          <div className="mt-3 flex gap-2">
+                            <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => void act(awaiting === "build" ? "Worker started" : "Merge started", () => send("POST", `${base}/approve`, { stage: awaiting }))}>
+                              {busy ? <span className="loading loading-spinner loading-xs" /> : null}
+                              {awaiting === "build" ? "Approve and build" : "Approve and merge"}
+                            </button>
+                            <button type="button" className="btn btn-sm btn-ghost text-error" disabled={busy} onClick={() => setRejecting(awaiting)}>
+                              Reject
+                            </button>
+                          </div>
                         )}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
+                      </div>
+                    ) : null}
+
+                    {rejected ? (
+                      <div className="rounded-box border border-error/40 bg-error/10 p-4">
+                        <h3 className="font-semibold">Rejected at {STAGE_TITLE[rejected]}</h3>
+                        <p className="mt-1 text-sm opacity-80">
+                          Nothing moves until you reopen it. Reopening puts {STAGE_TITLE[rejected]} back to waiting for your approval.
+                        </p>
+                        <button
+                          type="button"
+                          className="btn btn-sm mt-3"
+                          disabled={busy}
+                          onClick={() => void act("Reopened", () => send("POST", `${base}/reopen`, { stage: rejected }))}
+                        >
+                          {busy ? <span className="loading loading-spinner loading-xs" /> : null}
+                          Reopen
+                        </button>
+                      </div>
+                    ) : null}
+
+                    {gateOpen ? (
+                      <div className="rounded-box border border-warning/50 bg-warning/10 p-4">
+                        <h3 className="font-semibold">The review gate needs a decision</h3>
+                        <p className="mt-1 text-sm opacity-80">The findings and the choices are in the Gate tab. You can also answer in your own words below.</p>
+                        <button type="button" className="btn btn-sm btn-primary mt-3" onClick={() => setTab("gate")}>
+                          Review and decide
+                        </button>
+                      </div>
+                    ) : null}
+
+                    {hasWorker ? (
+                      <div className="space-y-3 rounded-box border border-base-300 p-4">
+                        <h3 className="font-semibold">{gateOpen ? "Answer the gate" : "Message the worker"}</h3>
+                        <textarea className="textarea h-20 w-full text-sm" aria-label="Message to the worker" value={message} maxLength={4000} onChange={(e) => setMessage(e.target.value)} placeholder={gateOpen ? "For example: fix the first finding and ignore the second" : "Steer the worker, or answer a question it asked"} />
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-primary"
+                            disabled={busy || message.trim() === ""}
+                            onClick={() => void act("Sent", async () => { await send("POST", `${base}/steer`, { text: message, answers_gate: gateOpen || undefined }); setMessage(""); })}
+                          >
+                            {gateOpen ? "Send answer to the gate" : "Send"}
+                          </button>
+                          <button type="button" className="btn btn-sm" disabled={peeking} onClick={() => void showPeek()}>
+                            {peeking ? <span className="loading loading-spinner loading-xs" /> : null}
+                            {peek === null ? "Show worker terminal" : "Refresh terminal"}
+                          </button>
+                          <button type="button" className="btn btn-sm btn-ghost text-error" disabled={busy} onClick={() => void act("Interrupted", () => send("POST", `${base}/control`, { action: "interrupt" }))}>
+                            Interrupt
+                          </button>
+                        </div>
+                        {peek !== null ? (
+                          <>
+                            <p className="text-xs opacity-60">Output from the worker, shown as plain text.</p>
+                            <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-box bg-base-200 p-3 text-xs">{peek || "(nothing yet)"}</pre>
+                          </>
+                        ) : null}
+                      </div>
+                    ) : null}
+
+                    {current === null ? <p className="text-sm opacity-70">Every stage is done.</p> : null}
+                  </>
+                ) : null}
+
+                {tab === "plan" ? (
+                  view.plan ? (
+                    <pre className="whitespace-pre-wrap break-words rounded-box bg-base-200 p-3 text-sm">{view.plan}</pre>
+                  ) : (
+                    <p className="py-6 text-center text-sm opacity-60">The scout has not written a plan yet.</p>
+                  )
+                ) : null}
+
+                {tab === "gate" ? <GatePanel base={base} refreshKey={view.events.length} onChanged={onChanged} /> : null}
+
+                {tab === "activity" ? (
+                  <ul className="divide-y divide-base-200 text-sm">
+                    {view.events.map((e, i) => (
+                      <li key={i} className="flex flex-wrap gap-x-3 gap-y-1 py-2">
+                        <span className="w-40 shrink-0 text-xs opacity-60">{new Date(e.ts).toLocaleString()}</span>
+                        <span className="min-w-0 flex-1">
+                          {e.type === "stage.status" ? (
+                            <>
+                              <b>{STAGE_TITLE[e.stage]}</b> {STATUS[e.status].text.toLowerCase()}
+                              {e.detail ? <span className="opacity-70">: {e.detail}</span> : null}
+                            </>
+                          ) : e.type === "approval" ? (
+                            <>
+                              <b>{STAGE_TITLE[e.stage]}</b> {e.decision}
+                              {e.reason ? <span className="opacity-70">: {e.reason}</span> : null}
+                            </>
+                          ) : (
+                            <span className="opacity-80">{e.text}</span>
+                          )}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+
+              {error ? (
+                <div role="alert" className="alert alert-error text-sm">
+                  <div className="min-w-0 space-y-2">
+                    <div className="break-words">
+                      <CodeText text={error} />
+                    </div>
+                    {refused ? (
+                      <button type="button" className="btn btn-sm" onClick={() => setEnabling(true)}>
+                        Review and enable real workers
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
               ) : null}
-            </div>
+              {notice ? (
+                <div role="status" className="alert alert-success alert-soft text-sm">
+                  {notice}
+                </div>
+              ) : null}
+            </>
+          ) : null}
 
-            {error ? (
-              <div role="alert" className="alert alert-error text-sm">
-                {error}
-              </div>
-            ) : null}
-            {notice ? (
-              <div role="status" className="alert alert-success alert-soft text-sm">
-                {notice}
-              </div>
-            ) : null}
-          </>
-        ) : null}
-
-        <div className="modal-action mt-0">
-          <form method="dialog">
-            <button type="submit" className="btn btn-sm">
-              Close
-            </button>
-          </form>
+          <div className="modal-action mt-0">
+            <form method="dialog">
+              <button type="submit" className="btn btn-sm">
+                Close
+              </button>
+            </form>
+          </div>
         </div>
-      </div>
-      <form method="dialog" className="modal-backdrop">
-        <button type="submit" aria-label="Close dialog">
-          close
-        </button>
-      </form>
-    </dialog>
+        <form method="dialog" className="modal-backdrop">
+          <button type="submit" aria-label="Close dialog">
+            close
+          </button>
+        </form>
+      </dialog>
+
+      {enabling ? (
+        <EnableRealWorkersDialog
+          onClose={() => setEnabling(false)}
+          onEnabled={() => {
+            setEnabling(false);
+            const again = refused;
+            setRefused(null);
+            // The person asked for this action before it was refused, and has now said yes to the warning, so it goes ahead.
+            if (again) void act(again.label, again.work);
+          }}
+        />
+      ) : null}
+    </>
   );
 }
 

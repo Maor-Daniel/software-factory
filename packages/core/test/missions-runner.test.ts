@@ -198,6 +198,12 @@ describe("dispatch", () => {
     await expect(runner.dispatch(req(project))).rejects.toMatchObject({ code: "missions-not-confirmed" });
     expect(await fake.calls(runner.fmHome)).toEqual([]);
 
+    // It says where to turn them on, and the place it names is one that can: the Settings screen can only turn them off.
+    const err = await runner.dispatch(req(project)).catch((e) => e);
+    expect(err.message).toContain("Review and enable on the Pipeline page");
+    expect(err.message).toContain("`factory missions enable-real-workers --yes`");
+    expect(err.message).not.toContain("Missions settings");
+
     await updateMissionsSettings(home, { real_workers_confirmed: true });
     await expect(runner.dispatch(req(project))).rejects.toMatchObject({ code: "missions-unavailable", message: expect.stringContaining("claude") });
     expect(await fake.calls(runner.fmHome)).toEqual([]);
