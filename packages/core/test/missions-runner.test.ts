@@ -521,8 +521,10 @@ describe("gate preparation", () => {
 describe("the Claude account in the preflight", () => {
   const SUBSCRIPTION = JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty", subscriptionType: "max" });
 
-  async function withClaude(status: string, env: NodeJS.ProcessEnv = {}, harness = "claude") {
+  /** `firstRun` is what Claude Code's settings file says: false leaves the flag out, and a string is written as the file's own text. */
+  async function withClaude(status: string, env: NodeJS.ProcessEnv = {}, harness = "claude", firstRun: boolean | string = true) {
     const ctx = await setup();
+    await writeFile(path.join(ctx.base, ".claude.json"), typeof firstRun === "string" ? firstRun : JSON.stringify(firstRun ? { hasCompletedOnboarding: true } : { projects: {} }));
     await writeFile(path.join(ctx.fake.bin, "claude"), "#!/bin/sh\n");
     await chmod(path.join(ctx.fake.bin, "claude"), 0o755);
     await updateMissionsSettings(ctx.home, { harness, real_workers_confirmed: true });
@@ -556,6 +558,72 @@ describe("the Claude account in the preflight", () => {
     expect(byId(await runner.preflight(), "claude-login")).toMatchObject({ ok: false, required: true, detail: expect.stringContaining("claude auth login") });
     await expect(runner.dispatch(req(project))).rejects.toMatchObject({ code: "missions-unavailable", message: expect.stringContaining("not signed in") });
     expect(await fake.calls(runner.fmHome)).toEqual([]); // nothing was started
+  });
+
+  describe("the first-run setup of Claude Code", () => {
+    it("is happy when Claude Code records that it has been through its first screens", async () => {
+      const { runner } = await withClaude(SUBSCRIPTION);
+      expect(byId(await runner.preflight(), "claude-first-run")).toEqual({ id: "claude-first-run", ok: true, required: true, detail: "Claude Code has finished its first-run setup" });
+    });
+
+    it("blocks starting a worker that would stop at the welcome screen, and starts nothing", async () => {
+      const { runner, project, fake } = await withClaude(SUBSCRIPTION, {}, "claude", false);
+      const check = byId(await runner.preflight(), "claude-first-run");
+      expect(check).toMatchObject({ ok: false, required: true });
+      expect(check?.detail).toContain("welcome screen");
+      expect(check?.detail).toContain("Run `claude` once in a terminal");
+      await expect(runner.dispatch(req(project))).rejects.toMatchObject({ code: "missions-unavailable", message: expect.stringContaining("first-run setup") });
+      expect(await fake.calls(runner.fmHome)).toEqual([]);
+    });
+
+    it("counts anything but the flag being true as not set up: no file, no JSON, false, and the word true", async () => {
+      for (const text of ["not json at all", "[]", "null", JSON.stringify({ hasCompletedOnboarding: false }), JSON.stringify({ hasCompletedOnboarding: "true" }), JSON.stringify({ hasCompletedOnboarding: 1 }), "{}"]) {
+        const { runner } = await withClaude(SUBSCRIPTION, {}, "claude", text);
+        expect(byId(await runner.preflight(), "claude-first-run"), text).toMatchObject({ ok: false, required: true });
+      }
+      const none = await withClaude(SUBSCRIPTION);
+      await rm(path.join(none.base, ".claude.json"));
+      expect(byId(await none.runner.preflight(), "claude-first-run")).toMatchObject({ ok: false, required: true });
+    });
+
+    it("looks in the folder CLAUDE_CONFIG_DIR names when it is set, and only there", async () => {
+      const elsewhere = await withClaude(SUBSCRIPTION, {}, "claude", true);
+      const dir = path.join(elsewhere.base, "claude-config");
+      await mkdir(dir);
+      // The home folder says yes, and the folder that is named says nothing, so it is not set up.
+      const named = new FirstmateRunner({
+        home: elsewhere.home,
+        root: elsewhere.fake.root,
+        env: { PATH: testPath(elsewhere.fake.bin), HOME: elsewhere.base, CLAUDE_CONFIG_DIR: dir },
+        tmuxDir: path.join(elsewhere.base, "tmux"),
+        sleep: noSleep,
+        login: new ClaudeLoginReader({ env: {}, exec: async () => ({ code: 0, stdout: SUBSCRIPTION, stderr: "" }) }),
+      });
+      expect(byId(await named.preflight(), "claude-first-run")).toMatchObject({ ok: false });
+      await writeFile(path.join(dir, ".claude.json"), JSON.stringify({ hasCompletedOnboarding: true }));
+      expect(byId(await named.preflight(), "claude-first-run")).toMatchObject({ ok: true });
+    });
+
+    it("can be switched off with FACTORY_SKIP_CLAUDE_FIRST_RUN=1 and by nothing else, and says so", async () => {
+      const off = await withClaude(SUBSCRIPTION, { FACTORY_SKIP_CLAUDE_FIRST_RUN: "1" }, "claude", false);
+      expect(byId(await off.runner.preflight(), "claude-first-run")).toMatchObject({ ok: true, required: true, detail: expect.stringContaining("switched off by FACTORY_SKIP_CLAUDE_FIRST_RUN=1") });
+      for (const value of ["0", "true", "yes", ""]) {
+        const still = await withClaude(SUBSCRIPTION, { FACTORY_SKIP_CLAUDE_FIRST_RUN: value }, "claude", false);
+        expect(byId(await still.runner.preflight(), "claude-first-run"), value).toMatchObject({ ok: false });
+      }
+    });
+
+    it("reads that flag and nothing else, so nothing else in the file can reach a screen", async () => {
+      const text = JSON.stringify({ hasCompletedOnboarding: true, oauthAccount: { emailAddress: "private.person@example.invalid" }, projects: { "/secret/folder": {} }, userID: "abc123userid" });
+      const { runner } = await withClaude(SUBSCRIPTION, {}, "claude", text);
+      const shown = JSON.stringify(await runner.preflight());
+      for (const secret of ["private.person", "/secret/folder", "abc123userid", "oauthAccount"]) expect(shown).not.toContain(secret);
+    });
+
+    it("is not asked about when a stand-in worker is used or Claude Code is missing", async () => {
+      const standIn = await withClaude(SUBSCRIPTION, {}, "stub-worker.sh {id}", false);
+      expect(byId(await standIn.runner.preflight(), "claude-first-run")).toBeUndefined();
+    });
   });
 
   it("only warns when it is signed in some other way, because that still works", async () => {

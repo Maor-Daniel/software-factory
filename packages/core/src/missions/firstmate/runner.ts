@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { claudeFirstRunDone } from "../../claude/firstrun";
 import { ClaudeLoginReader, KEEP_API_ENV, apiEnvPresent } from "../../claude/login";
 import { findOnPath } from "../../doctor";
 import { FactoryError } from "../../errors";
@@ -60,6 +61,9 @@ export function missionEnv(home: FactoryHome, base: NodeJS.ProcessEnv = process.
 }
 
 const MODE_ARG = { "no-mistakes": "no-mistakes", "direct-pr": "direct-PR", "local-only": "local-only" } as const;
+
+/** Set to 1 to skip the check that Claude Code has finished its first-run setup, for a setup the factory cannot see. */
+export const SKIP_FIRST_RUN_CHECK = "FACTORY_SKIP_CLAUDE_FIRST_RUN";
 
 const TASK_ID = /^[a-z0-9][a-z0-9-]{1,60}$/;
 
@@ -205,6 +209,19 @@ export class FirstmateRunner implements MissionRunner {
       detail: login.subscription
         ? `Claude Code is signed in to the claude.ai subscription${login.plan ? ` (${login.plan})` : ""}`
         : (login.problem ?? "Claude Code is not signed in to the claude.ai subscription"),
+    });
+    // The command line Claude Code may never have been opened by hand, even when it is signed in. Its first screen then waits for a person.
+    const skipped = this.baseEnv[SKIP_FIRST_RUN_CHECK] === "1";
+    const firstRun = skipped || (await claudeFirstRunDone(this.baseEnv));
+    checks.push({
+      id: "claude-first-run",
+      ok: firstRun,
+      required: true,
+      detail: firstRun
+        ? skipped
+          ? `The check that Claude Code has finished its first-run setup is switched off by ${SKIP_FIRST_RUN_CHECK}=1`
+          : "Claude Code has finished its first-run setup"
+        : `Claude Code does not record that it has finished its first-run setup, so a worker would stop at its welcome screen and wait for someone to answer it. Run \`claude\` once in a terminal, answer its prompts and exit it. If it is set up already, ${SKIP_FIRST_RUN_CHECK}=1 skips this check`,
     });
     const names = apiEnvPresent(this.baseEnv);
     if (names.length > 0) {

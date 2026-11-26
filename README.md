@@ -142,6 +142,11 @@ Things to know:
   They need the token, and every one that changes something needs a plain `{"acknowledge": true}`.
 - Install `tmux`, `treehouse` and `jq` yourself (`missions status` prints the exact commands).
 - Real workers are coding agents such as Claude Code that run unattended.
+- Claude Code has to have been opened by hand once, because its first screens (the text style and the welcome) wait for a person, and a worker would stop there for good.
+  The factory reads one flag from Claude Code's settings file, `hasCompletedOnboarding`, and nothing else in it.
+  When it is missing, `missions status` and the Pipeline page say so and no worker is started.
+  Run `claude` once in a terminal, answer its prompts and exit it.
+  `FACTORY_SKIP_CLAUDE_FIRST_RUN=1` skips the check, for a setup the factory cannot see.
 - Starting one edits trust entries in `~/.claude.json`, so the factory refuses to start any until you say yes.
   You say yes on the Pipeline page with Review and enable, which shows the warning and needs a ticked box, or with `factory missions enable-real-workers --yes`.
   The Settings screen can only turn them off again.
