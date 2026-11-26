@@ -169,6 +169,7 @@ const RejectBody = z.object({ stage: Stage, reason: z.string().max(500).optional
 const ReopenBody = z.object({ stage: Stage }).strict();
 const SteerBody = z.object({ text: z.string().min(1).max(4000), answers_gate: z.boolean().optional() }).strict();
 const ControlBody = z.object({ action: z.enum(["interrupt", "exit", "relaunch"]) }).strict();
+const ScreenAnswerBody = z.object({ dialog: z.string().min(1).max(64), option: z.string().min(1).max(300) }).strict();
 const ActivityQuery = z.object({
   project: z.string().min(1).max(100).optional(),
   source: z.enum(["all", "ci", "factory"]).optional(),
@@ -482,6 +483,16 @@ export function createApp(opts: AppOptions): Hono {
 
   // What the worker wrote, for a person to read when it is waiting for a decision. The worker's own words: shown as text, never acted on.
   app.get("/api/items/:id/report", async (c) => c.json({ text: await pipeline.report(c.req.param("id")) }));
+
+  // The dialog a worker's terminal is stopped at, if it is one of Claude Code's. It is the worker's own screen: shown as text, never acted on.
+  app.get("/api/items/:id/screen", async (c) => c.json(await pipeline.screen(c.req.param("id"))));
+
+  // Choose an option of that dialog, by the name of the dialog and of the option as they were shown. Presses nothing if the screen has changed.
+  app.post("/api/items/:id/screen/answer", async (c) => {
+    const { dialog, option } = await body(c, ScreenAnswerBody);
+    await pipeline.answerScreen(c.req.param("id"), dialog, option);
+    return c.json({ ok: true });
+  });
 
   app.post("/api/items/:id/control", async (c) => {
     const { action } = await body(c, ControlBody);

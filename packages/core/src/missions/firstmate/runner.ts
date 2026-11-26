@@ -11,7 +11,7 @@ import { serial } from "../../queue";
 import type { Project } from "../../schemas";
 import { readSettings } from "../../settings";
 import { gateEnv } from "../../nomistakes/client";
-import type { DispatchRequest, DispatchResult, GatePrep, MissionRunner, PreflightCheck } from "../types";
+import type { DispatchRequest, DispatchResult, GatePrep, MissionRunner, PreflightCheck, ScreenKey } from "../types";
 import { type ExecFn, FirstmateScripts, nodeExec } from "./scripts";
 import type { FleetSnapshot } from "./snapshot";
 
@@ -354,6 +354,9 @@ export class FirstmateRunner implements MissionRunner {
   }
   control(task: string, action: "interrupt" | "exit" | "relaunch"): Promise<void> {
     return this.scripts.control(task, action);
+  }
+  pressKey(task: string, key: ScreenKey): Promise<void> {
+    return this.scripts.key(task, key);
   }
   teardown(task: string, opts?: { force?: boolean }): Promise<void> {
     return this.scripts.teardown(task, opts?.force);

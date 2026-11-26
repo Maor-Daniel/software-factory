@@ -425,6 +425,32 @@ describe("steering and reading", () => {
     ]);
   });
 
+  it("presses only Down, Up and Enter in a worker's terminal, through firstmate's key path", async () => {
+    const { runner, fake } = await setup();
+    await mkdir(runner.fmHome, { recursive: true });
+    await runner.pressKey("t1", "Down");
+    await runner.pressKey("t1", "Up");
+    await runner.pressKey("t1", "Enter");
+    expect(await fake.calls(runner.fmHome)).toEqual([
+      ["fm-send.sh", "t1", "--key", "Down"],
+      ["fm-send.sh", "t1", "--key", "Up"],
+      ["fm-send.sh", "t1", "--key", "Enter"],
+    ]);
+
+    // Anything else, such as a key that closes the worker or text that would be typed into it, never reaches the script.
+    for (const key of ["C-c", "Escape", "y", "Enter Enter", "-l"]) {
+      await expect(runner.pressKey("t1", key as never)).rejects.toMatchObject({ code: "mission-failed" });
+    }
+    expect((await fake.calls(runner.fmHome)).length).toBe(3);
+  });
+
+  it("says so when firstmate cannot press the key", async () => {
+    const { runner, fake } = await setup();
+    await mkdir(runner.fmHome, { recursive: true });
+    await writeFile(path.join(fake.root, "bin", "fm-send.sh"), '#!/bin/bash\necho "error: key not sent to firstmate:fm-t1" >&2\nexit 1\n');
+    await expect(runner.pressKey("t1", "Down")).rejects.toMatchObject({ code: "mission-failed", message: expect.stringContaining("key not sent") });
+  });
+
   it("peeks with colour codes removed and reads the snapshot", async () => {
     const { runner } = await setup();
     await mkdir(runner.fmHome, { recursive: true });

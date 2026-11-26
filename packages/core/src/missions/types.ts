@@ -37,6 +37,9 @@ export interface GatePrep {
   preflight(): Promise<PreflightCheck[]>;
 }
 
+/** The only keys the factory presses in a worker's terminal: to move the highlight in one of Claude Code's dialogs, and to choose. Never typed text. */
+export type ScreenKey = "Down" | "Up" | "Enter";
+
 /** What the pipeline needs from a mission runner. firstmate (headless) is the implementation. */
 export interface MissionRunner {
   preflight(): Promise<PreflightCheck[]>;
@@ -44,6 +47,8 @@ export interface MissionRunner {
   steer(task: string, text: string, opts?: { resolveKey?: string }): Promise<void>;
   peek(task: string, lines?: number): Promise<string>;
   control(task: string, action: "interrupt" | "exit" | "relaunch"): Promise<void>;
+  /** Presses one key in the worker's terminal. Firstmate's own steering can only send Enter, Escape and Ctrl-C, which cannot move a dialog's highlight. */
+  pressKey(task: string, key: ScreenKey): Promise<void>;
   teardown(task: string, opts?: { force?: boolean }): Promise<void>;
   prCheck(task: string, pr: string): Promise<void>;
   prMerge(task: string, pr: string): Promise<void>;

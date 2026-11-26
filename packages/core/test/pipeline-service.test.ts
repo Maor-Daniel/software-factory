@@ -53,9 +53,17 @@ class FakeRunner implements MissionRunner {
   async steer(task: string, text: string, opts?: { resolveKey?: string }) {
     this.note("steer", task, text, opts?.resolveKey);
   }
+  /** What the worker's terminal shows. */
+  pane = "pane output";
+  /** Runs for each key pressed, so a test can make the screen react like a dialog does. */
+  onKey: ((key: string) => void) | null = null;
   async peek(task: string, lines?: number) {
     this.note("peek", task, lines);
-    return "pane output";
+    return this.pane;
+  }
+  async pressKey(task: string, key: string) {
+    this.note("pressKey", task, key);
+    this.onKey?.(key);
   }
   async control(task: string, action: string) {
     this.note("control", task, action);
@@ -85,7 +93,7 @@ async function setup() {
   await setLocalPath(home, "acme-web", path.join(base, "code"));
   const runner = new FakeRunner();
   const published: PipelineEvent[] = [];
-  const service = new PipelineService({ home, runner, globalSkillsDir: path.join(base, "skills"), publish: (e) => published.push(e) });
+  const service = new PipelineService({ home, runner, globalSkillsDir: path.join(base, "skills"), publish: (e) => published.push(e), sleep: async () => {} });
   return { base, home, runner, service, published };
 }
 
@@ -436,6 +444,261 @@ describe("steering", () => {
     ctx.runner.report = "SECRET-WORDS-FROM-THE-WORKER";
     await ctx.service.report(item.id);
     expect(JSON.stringify((await ctx.service.get(item.id)).events)).not.toContain("SECRET-WORDS");
+  });
+});
+
+const DIALOG_RULE = "─".repeat(66);
+const FOLDER_OPTIONS = ["No, exit", "Yes, add it"];
+
+/** A worker's terminal stopped at a Claude Code dialog, with the highlight on one option. The folder is made up. */
+function dialogPane(options: string[], selected: number): string {
+  return [
+    "$ export FM_TASK_ID=w-1234-plan",
+    DIALOG_RULE,
+    " Adding a new directory:",
+    " /home/example/fm-home/state/operational-inbox",
+    " Is this a directory you created or one you trust?",
+    "",
+    ...options.map((o, i) => (i === selected ? ` ❯ ${o}` : `   ${o}`)),
+    "",
+    " Enter to confirm · Esc to cancel",
+  ].join("\n");
+}
+
+/** Makes the fake terminal behave like the dialog: Down and Up move the highlight, and Enter chooses and moves on. */
+function actAsDialog(runner: FakeRunner, options: string[], selected: number) {
+  const state = { selected, chosen: null as string | null };
+  runner.pane = dialogPane(options, state.selected);
+  runner.onKey = (key) => {
+    if (key === "Down") state.selected = Math.min(options.length - 1, state.selected + 1);
+    if (key === "Up") state.selected = Math.max(0, state.selected - 1);
+    if (key === "Enter") {
+      state.chosen = options[state.selected] ?? null;
+      runner.pane = "⏺ Reading 1 file…";
+    } else {
+      runner.pane = dialogPane(options, state.selected);
+    }
+  };
+  return state;
+}
+
+describe("a worker stopped at a dialog in its terminal", () => {
+  async function running() {
+    const ctx = await setup();
+    const { item } = await ctx.service.create(NEW);
+    await ctx.service.start(item.id);
+    return { ...ctx, id: item.id, task: `${item.id}-plan` };
+  }
+  const keys = (ctx: { runner: FakeRunner }) => ctx.runner.of("pressKey").map((c) => c.args[1]);
+
+  it("shows the dialog the worker is stopped at, read from the end of its terminal", async () => {
+    const ctx = await running();
+    actAsDialog(ctx.runner, FOLDER_OPTIONS, 0);
+    const { dialog } = await ctx.service.screen(ctx.id);
+    expect(dialog?.options).toEqual([
+      { label: "No, exit", selected: true },
+      { label: "Yes, add it", selected: false },
+    ]);
+    expect(dialog?.text).toContain("Adding a new directory:");
+    expect(ctx.runner.of("peek").at(-1)?.args).toEqual([ctx.task, 60]);
+    expect(keys(ctx)).toEqual([]);
+  });
+
+  it("shows nothing when the worker is at its normal prompt, or when its window cannot be read", async () => {
+    const ctx = await running();
+    expect(await ctx.service.screen(ctx.id)).toEqual({ dialog: null });
+    actAsDialog(ctx.runner, FOLDER_OPTIONS, 0);
+    ctx.runner.failing.add("peek");
+    expect(await ctx.service.screen(ctx.id)).toEqual({ dialog: null });
+  });
+
+  it("does not hide a failure that is not the window being gone", async () => {
+    const ctx = await running();
+    ctx.runner.peek = async () => {
+      throw new Error("the disk is full");
+    };
+    await expect(ctx.service.screen(ctx.id)).rejects.toThrow("the disk is full");
+  });
+
+  it("has nothing to show for an item with no worker yet, and does not keep the worker's words in the item's facts", async () => {
+    const ctx = await setup();
+    const { item } = await ctx.service.create(NEW);
+    await expect(ctx.service.screen(item.id)).rejects.toMatchObject({ code: "pipeline-invalid" });
+
+    await ctx.service.start(item.id);
+    actAsDialog(ctx.runner, FOLDER_OPTIONS, 0);
+    const { dialog } = await ctx.service.screen(item.id);
+    await ctx.service.answerScreen(item.id, dialog?.id ?? "", "Yes, add it");
+    const facts = JSON.stringify((await ctx.service.get(item.id)).events);
+    expect(facts).not.toContain("operational-inbox");
+    expect(facts).not.toContain("Yes, add it");
+  });
+
+  it("moves the highlight down to the option that was chosen, and only then presses Enter", async () => {
+    const ctx = await running();
+    const screen = actAsDialog(ctx.runner, FOLDER_OPTIONS, 0);
+    const { dialog } = await ctx.service.screen(ctx.id);
+    await ctx.service.answerScreen(ctx.id, dialog?.id ?? "", "Yes, add it");
+    expect(keys(ctx)).toEqual(["Down", "Enter"]);
+    expect(screen.chosen).toBe("Yes, add it");
+    expect(ctx.runner.of("pressKey").every((c) => c.args[0] === ctx.task)).toBe(true);
+  });
+
+  it("looks at the screen after each key, so Enter comes only after the highlight was seen on the chosen option", async () => {
+    const ctx = await running();
+    actAsDialog(ctx.runner, FOLDER_OPTIONS, 0);
+    const { dialog } = await ctx.service.screen(ctx.id);
+    ctx.runner.calls.length = 0;
+    await ctx.service.answerScreen(ctx.id, dialog?.id ?? "", "Yes, add it");
+    expect(ctx.runner.calls.map((c) => (c.op === "pressKey" ? `key ${c.args[1]}` : c.op)).filter((o) => o !== "readReport")).toEqual([
+      "peek",
+      "key Down",
+      "peek",
+      "key Enter",
+    ]);
+  });
+
+  it("presses only Enter when the highlight is already on the chosen option", async () => {
+    const ctx = await running();
+    const screen = actAsDialog(ctx.runner, FOLDER_OPTIONS, 1);
+    const { dialog } = await ctx.service.screen(ctx.id);
+    await ctx.service.answerScreen(ctx.id, dialog?.id ?? "", "Yes, add it");
+    expect(keys(ctx)).toEqual(["Enter"]);
+    expect(screen.chosen).toBe("Yes, add it");
+  });
+
+  it("moves up, and over several options, when the chosen one is above the highlight", async () => {
+    const ctx = await running();
+    const options = ["Yes", "Yes, and do not ask again", "No, and say what to do instead"];
+    const screen = actAsDialog(ctx.runner, options, 2);
+    const { dialog } = await ctx.service.screen(ctx.id);
+    await ctx.service.answerScreen(ctx.id, dialog?.id ?? "", "Yes");
+    expect(keys(ctx)).toEqual(["Up", "Up", "Enter"]);
+    expect(screen.chosen).toBe("Yes");
+  });
+
+  it("can choose the option the dialog opened on, such as saying no", async () => {
+    const ctx = await running();
+    const screen = actAsDialog(ctx.runner, FOLDER_OPTIONS, 0);
+    const { dialog } = await ctx.service.screen(ctx.id);
+    await ctx.service.answerScreen(ctx.id, dialog?.id ?? "", "No, exit");
+    expect(keys(ctx)).toEqual(["Enter"]);
+    expect(screen.chosen).toBe("No, exit");
+  });
+
+  it("records that an answer was given, in the factory's words, and tells listeners", async () => {
+    const ctx = await running();
+    actAsDialog(ctx.runner, FOLDER_OPTIONS, 0);
+    const { dialog } = await ctx.service.screen(ctx.id);
+    const before = ctx.published.length;
+    await ctx.service.answerScreen(ctx.id, dialog?.id ?? "", "Yes, add it");
+    const notes = (await ctx.service.get(ctx.id)).events.filter((e) => e.type === "note");
+    expect(notes.at(-1)).toMatchObject({ text: "Answered a question the worker had stopped at in its terminal" });
+    expect(ctx.published.length).toBeGreaterThan(before);
+  });
+
+  it("presses nothing when the screen is not the one that was shown", async () => {
+    const ctx = await running();
+    actAsDialog(ctx.runner, FOLDER_OPTIONS, 0);
+    const { dialog } = await ctx.service.screen(ctx.id);
+
+    // The worker moved on to a different dialog.
+    ctx.runner.pane = dialogPane(["Allow", "Deny"], 0);
+    await expect(ctx.service.answerScreen(ctx.id, dialog?.id ?? "", "Yes, add it")).rejects.toMatchObject({ code: "pipeline-invalid" });
+    await expect(ctx.service.answerScreen(ctx.id, dialog?.id ?? "", "Allow")).rejects.toMatchObject({ code: "pipeline-invalid" });
+
+    // The worker is no longer at any dialog.
+    ctx.runner.pane = "⏺ Reading 1 file…";
+    await expect(ctx.service.answerScreen(ctx.id, dialog?.id ?? "", "Yes, add it")).rejects.toMatchObject({
+      message: expect.stringContaining("screen has changed"),
+    });
+    expect(keys(ctx)).toEqual([]);
+  });
+
+  it("presses nothing for an option that is not on the screen, even when the dialog is the one that was shown", async () => {
+    const ctx = await running();
+    actAsDialog(ctx.runner, FOLDER_OPTIONS, 0);
+    const { dialog } = await ctx.service.screen(ctx.id);
+    await expect(ctx.service.answerScreen(ctx.id, dialog?.id ?? "", "Yes, add everything")).rejects.toMatchObject({ code: "pipeline-invalid" });
+    await expect(ctx.service.answerScreen(ctx.id, dialog?.id ?? "", "yes, add it")).rejects.toMatchObject({ code: "pipeline-invalid" });
+    expect(keys(ctx)).toEqual([]);
+  });
+
+  it("does not press Enter when the highlight does not move, so it can never choose the option it was on", async () => {
+    const ctx = await running();
+    actAsDialog(ctx.runner, FOLDER_OPTIONS, 0);
+    ctx.runner.onKey = () => undefined; // the screen ignores the key
+    const { dialog } = await ctx.service.screen(ctx.id);
+    await expect(ctx.service.answerScreen(ctx.id, dialog?.id ?? "", "Yes, add it")).rejects.toMatchObject({
+      code: "pipeline-invalid",
+      message: expect.stringContaining("did not move"),
+    });
+    expect(keys(ctx)).toEqual(["Down"]);
+  });
+
+  it("does not press Enter when the highlight lands somewhere other than the next option", async () => {
+    const ctx = await running();
+    const options = ["One", "Two", "Three"];
+    actAsDialog(ctx.runner, options, 0);
+    ctx.runner.onKey = () => {
+      ctx.runner.pane = dialogPane(options, 2); // jumps two places
+    };
+    const { dialog } = await ctx.service.screen(ctx.id);
+    await expect(ctx.service.answerScreen(ctx.id, dialog?.id ?? "", "Two")).rejects.toMatchObject({ message: expect.stringContaining("did not move") });
+    expect(keys(ctx)).toEqual(["Down"]);
+  });
+
+  it("does not press Enter when another dialog has taken the place of the one being moved, even with its highlight where it was expected", async () => {
+    const ctx = await running();
+    actAsDialog(ctx.runner, FOLDER_OPTIONS, 0);
+    ctx.runner.onKey = () => {
+      ctx.runner.pane = dialogPane(["Deny", "Allow"], 1); // a different question, highlighted on its second option
+    };
+    const { dialog } = await ctx.service.screen(ctx.id);
+    await expect(ctx.service.answerScreen(ctx.id, dialog?.id ?? "", "Yes, add it")).rejects.toMatchObject({ code: "pipeline-invalid" });
+    expect(keys(ctx)).toEqual(["Down"]);
+  });
+
+  it("waits for a slow redraw: the highlight is looked for a few times before giving up", async () => {
+    const ctx = await running();
+    const screen = actAsDialog(ctx.runner, FOLDER_OPTIONS, 0);
+    const { dialog } = await ctx.service.screen(ctx.id);
+    const onKey = ctx.runner.onKey;
+    let redraws = 0;
+    ctx.runner.onKey = (key) => {
+      onKey?.(key);
+      if (key === "Down") ctx.runner.pane = dialogPane(FOLDER_OPTIONS, 0); // still shows the old highlight for now
+    };
+    const realPeek = ctx.runner.peek.bind(ctx.runner);
+    ctx.runner.peek = async (task: string, lines?: number) => {
+      if (screen.selected === 1 && redraws++ === 3) ctx.runner.pane = dialogPane(FOLDER_OPTIONS, 1); // and then redraws
+      return realPeek(task, lines);
+    };
+    await ctx.service.answerScreen(ctx.id, dialog?.id ?? "", "Yes, add it");
+    expect(keys(ctx)).toEqual(["Down", "Enter"]);
+  });
+
+  it("gives up after a bounded number of looks", async () => {
+    const ctx = await running();
+    actAsDialog(ctx.runner, FOLDER_OPTIONS, 0);
+    ctx.runner.onKey = () => undefined;
+    const { dialog } = await ctx.service.screen(ctx.id);
+    ctx.runner.calls.length = 0;
+    await expect(ctx.service.answerScreen(ctx.id, dialog?.id ?? "", "Yes, add it")).rejects.toMatchObject({ code: "pipeline-invalid" });
+    expect(ctx.runner.of("peek").length).toBe(1 + 8);
+  });
+
+  it("presses Enter once when two answers are sent at the same moment", async () => {
+    const ctx = await running();
+    const screen = actAsDialog(ctx.runner, FOLDER_OPTIONS, 0);
+    const { dialog } = await ctx.service.screen(ctx.id);
+    const results = await Promise.allSettled([
+      ctx.service.answerScreen(ctx.id, dialog?.id ?? "", "Yes, add it"),
+      ctx.service.answerScreen(ctx.id, dialog?.id ?? "", "Yes, add it"),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(keys(ctx).filter((k) => k === "Enter")).toHaveLength(1);
+    expect(screen.chosen).toBe("Yes, add it");
   });
 });
 

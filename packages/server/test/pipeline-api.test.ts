@@ -38,9 +38,17 @@ class FakeRunner implements MissionRunner {
   async steer(task: string, text: string, opts?: { resolveKey?: string }) {
     this.calls.push({ op: "steer", args: [task, text, opts?.resolveKey] });
   }
+  /** What the worker's terminal shows. */
+  pane = "line one\nline two";
+  /** Runs for each key pressed, so a test can make the screen react like a dialog does. */
+  onKey: ((key: string) => void) | null = null;
   async peek(task: string, lines?: number) {
     this.calls.push({ op: "peek", args: [task, lines] });
-    return "line one\nline two";
+    return this.pane;
+  }
+  async pressKey(task: string, key: string) {
+    this.calls.push({ op: "pressKey", args: [task, key] });
+    this.onKey?.(key);
   }
   async control(task: string, action: string) {
     this.calls.push({ op: "control", args: [task, action] });
@@ -116,6 +124,8 @@ describe("items API", () => {
       ["POST", "/api/items/w-00000000/steer"],
       ["GET", "/api/items/w-00000000/peek"],
       ["GET", "/api/items/w-00000000/report"],
+      ["GET", "/api/items/w-00000000/screen"],
+      ["POST", "/api/items/w-00000000/screen/answer"],
       ["GET", "/api/items/w-00000000/gate"],
       ["POST", "/api/items/w-00000000/gate/decision"],
       ["GET", "/api/missions"],
@@ -228,6 +238,53 @@ describe("items API", () => {
     expect((await call("POST", `/api/items/${id}/control`, { action: "interrupt" })).status).toBe(200);
     expect(runner.of("control").at(-1)?.args).toEqual([`${id}-plan`, "interrupt"]);
     expect((await call("POST", `/api/items/${id}/control`, { action: "rm -rf" })).status).toBe(400);
+  });
+
+  it("shows the dialog a worker is stopped at, and chooses an option of it only when the screen is still the one that was shown", async () => {
+    const id = (await call("POST", "/api/items", NEW)).json.item.id as string;
+    expect((await call("GET", `/api/items/${id}/screen`)).status).toBe(409); // nothing running yet
+    await call("POST", `/api/items/${id}/start`);
+
+    // At its normal prompt there is nothing to answer.
+    expect((await call("GET", `/api/items/${id}/screen`)).json).toEqual({ dialog: null });
+
+    const options = ["No, exit", "Yes, add it"];
+    let selected = 0;
+    const draw = () =>
+      ["─".repeat(40), " Adding a new directory:", " /home/example/inbox", "", ...options.map((o, i) => (i === selected ? ` ❯ ${o}` : `   ${o}`)), "", " Enter to confirm · Esc to cancel"].join("\n");
+    runner.pane = draw();
+    runner.onKey = (key) => {
+      if (key === "Down") selected = Math.min(1, selected + 1);
+      runner.pane = key === "Enter" ? "⏺ Working…" : draw();
+    };
+
+    const shown = await call("GET", `/api/items/${id}/screen`);
+    expect(shown.status).toBe(200);
+    expect(shown.json.dialog.options).toEqual([
+      { label: "No, exit", selected: true },
+      { label: "Yes, add it", selected: false },
+    ]);
+    expect(shown.json.dialog.text).toContain("Adding a new directory:");
+    expect(shown.json.dialog.id).toMatch(/^[0-9a-f]{12}$/);
+    expect(runner.of("peek").at(-1)?.args).toEqual([`${id}-plan`, 60]);
+
+    // A request that does not name the dialog and the option as shown is refused outright, and nothing is pressed.
+    for (const bad of [{}, { dialog: shown.json.dialog.id }, { option: "Yes, add it" }, { dialog: "", option: "x" }, { dialog: shown.json.dialog.id, option: "Yes", extra: 1 }]) {
+      expect((await call("POST", `/api/items/${id}/screen/answer`, bad)).status, JSON.stringify(bad)).toBe(400);
+    }
+    expect((await call("POST", `/api/items/${id}/screen/answer`, { dialog: "0".repeat(65), option: "Yes" })).status).toBe(400);
+    expect((await call("POST", `/api/items/${id}/screen/answer`, { dialog: shown.json.dialog.id, option: "x".repeat(301) })).status).toBe(400);
+    expect((await call("POST", `/api/items/${id}/screen/answer`, { dialog: "0".repeat(12), option: "Yes, add it" })).status).toBe(409);
+    expect((await call("POST", `/api/items/${id}/screen/answer`, { dialog: shown.json.dialog.id, option: "Yes, add everything" })).status).toBe(409);
+    expect(runner.of("pressKey")).toEqual([]);
+
+    const chosen = await call("POST", `/api/items/${id}/screen/answer`, { dialog: shown.json.dialog.id, option: "Yes, add it" });
+    expect(chosen.json).toEqual({ ok: true });
+    expect(runner.of("pressKey").map((c) => c.args)).toEqual([
+      [`${id}-plan`, "Down"],
+      [`${id}-plan`, "Enter"],
+    ]);
+    expect((await call("GET", `/api/items/${id}/screen`)).json).toEqual({ dialog: null });
   });
 
   it("refuses to start a real worker until the user has said yes, through the real runner", async () => {

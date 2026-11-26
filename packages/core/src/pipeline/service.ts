@@ -1,4 +1,5 @@
 import { stat } from "node:fs/promises";
+import { type ScreenDialog, parseScreenDialog } from "../claude/screen";
 import { FactoryError } from "../errors";
 import type { FactoryHome } from "../home";
 import type { LedgerRecord } from "../missions/firstmate/records";
@@ -31,6 +32,14 @@ import { type ItemState, type StageEvent, type StageId, type WorkItem, parseTask
 export const NUDGE_GATE_TEXT =
   "Your build is finished. Run /no-mistakes on your branch now and escalate every ask-user finding as needs-decision. Never pass --yes.";
 
+/** How much of a worker's terminal is read to see whether it is stopped at a dialog. */
+const SCREEN_LINES = 60;
+/** How often, and how many times, the screen is looked at after a key press to see the highlight move. Claude Code redraws within a moment. */
+const HIGHLIGHT_LOOKS = 8;
+const HIGHLIGHT_WAIT_MS = 150;
+
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 export interface ItemSummary {
   id: string;
   project: string;
@@ -61,6 +70,8 @@ export interface PipelineDeps {
   /** Where the global skill folder is, for reading skill descriptions into briefs. */
   globalSkillsDir: string;
   publish?: (event: PipelineEvent) => void;
+  /** Waits between looks at a worker's screen. Tests pass one that does not wait. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 function summarize(item: WorkItem, state: ItemState): ItemSummary {
@@ -226,6 +237,65 @@ export class PipelineService {
    */
   async report(id: string): Promise<string | null> {
     return this.deps.runner.readReport((await this.activeTask(id)).task);
+  }
+
+  /**
+   * What a worker's terminal is stopped at, when it is one of Claude Code's selection dialogs (a folder to trust, a command to allow).
+   * A worker cannot be unstuck from here by firstmate, whose own steering has no arrow keys, and the person has no terminal open.
+   * It is the worker's own screen: read when someone looks, shown as text, and never kept in the item's facts.
+   */
+  async screen(id: string): Promise<{ dialog: ScreenDialog | null }> {
+    const { task } = await this.activeTask(id);
+    return { dialog: await this.readDialog(task) };
+  }
+
+  /**
+   * Chooses the option of the dialog that the person clicked. The highlight is moved there one key at a time, with a look at the screen after
+   * each, and Enter is pressed only once the highlight is on that option. Dialogs open with the cursor on the safe choice, such as "No, exit",
+   * so a press of Enter alone would be the wrong answer. If the screen is no longer the one that was shown, or does not move as expected,
+   * nothing is chosen.
+   */
+  async answerScreen(id: string, dialogId: string, option: string): Promise<void> {
+    const { task } = await this.activeTask(id);
+    const item = await this.load(id);
+    await serial(itemQueueKey(this.home, id), async () => {
+      const changed = () => new FactoryError("pipeline-invalid", "The worker's screen has changed. Look at it again before you choose");
+      let dialog = await this.readDialog(task);
+      if (!dialog || dialog.id !== dialogId) throw changed();
+      const target = dialog.options.findIndex((o) => o.label === option);
+      if (target < 0) throw changed();
+      let at = dialog.options.findIndex((o) => o.selected);
+      while (at !== target) {
+        const step = target > at ? 1 : -1;
+        await this.deps.runner.pressKey(task, step > 0 ? "Down" : "Up");
+        dialog = await this.waitForHighlight(task, dialogId, at + step);
+        if (!dialog) throw new FactoryError("pipeline-invalid", "The worker's screen did not move as expected, so nothing was chosen");
+        at += step;
+      }
+      await this.deps.runner.pressKey(task, "Enter");
+      await appendStageEvents(this.home, item, [{ type: "note", text: "Answered a question the worker had stopped at in its terminal" }]);
+    });
+    this.publish(item);
+  }
+
+  private async readDialog(task: string): Promise<ScreenDialog | null> {
+    try {
+      return parseScreenDialog(await this.deps.runner.peek(task, SCREEN_LINES));
+    } catch (err) {
+      // A window that is gone has no dialog.
+      if (err instanceof FactoryError && err.code === "mission-failed") return null;
+      throw err;
+    }
+  }
+
+  /** The dialog once its highlight is on the option expected, or null when it did not get there after a few looks. */
+  private async waitForHighlight(task: string, dialogId: string, expected: number): Promise<ScreenDialog | null> {
+    for (let look = 1; look <= HIGHLIGHT_LOOKS; look++) {
+      const dialog = await this.readDialog(task);
+      if (dialog?.id === dialogId && dialog.options.findIndex((o) => o.selected) === expected) return dialog;
+      if (look < HIGHLIGHT_LOOKS) await (this.deps.sleep ?? wait)(HIGHLIGHT_WAIT_MS);
+    }
+    return null;
   }
 
   async control(id: string, action: "interrupt" | "exit" | "relaunch"): Promise<void> {

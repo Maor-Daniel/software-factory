@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import path from "node:path";
 import { FactoryError } from "../../errors";
+import type { ScreenKey } from "../types";
 import { type FleetSnapshot, parseSnapshot } from "./snapshot";
 
 export interface ExecResult {
@@ -134,6 +135,13 @@ export class FirstmateScripts {
     const res = await this.run("fm-peek.sh", [task, String(lines)]);
     if (res.code !== 0) throw this.fail("fm-peek.sh", res);
     return res.stdout.replace(ANSI, "");
+  }
+
+  /** One named key, through firstmate's own key path, which finds the task's window and refuses a window that is not that task's. */
+  async key(task: string, key: ScreenKey): Promise<void> {
+    if (key !== "Down" && key !== "Up" && key !== "Enter") throw new FactoryError("mission-failed", `Not a key the factory presses: ${String(key)}`);
+    const res = await this.run("fm-send.sh", [task, "--key", key]);
+    if (res.code !== 0) throw this.fail("fm-send.sh", res);
   }
 
   async control(task: string, action: "interrupt" | "exit" | "relaunch"): Promise<void> {
