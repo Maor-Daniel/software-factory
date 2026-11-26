@@ -53,3 +53,11 @@ export function onItemEvents(onChange: (itemId: string) => void): () => void {
 
 /** The server refused to start a worker because real workers have not been turned on. The person can turn them on, and then it can go ahead. */
 export const isConsentError = (err: unknown): boolean => err instanceof ApiError && err.code === "missions-not-confirmed";
+
+/**
+ * A worker has stopped and is waiting for the person to decide something, and the review gate is not what it is waiting on, which has its own screen.
+ * Then the dialog says so, shows what the worker asks, and puts the answer box right under it.
+ */
+export function waitsForDecision(current: StageId | null, status: StageStatus | undefined, gateOpen: boolean): boolean {
+  return current !== null && current !== "brief" && status === "needs-human" && !gateOpen;
+}

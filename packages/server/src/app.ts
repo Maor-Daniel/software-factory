@@ -480,6 +480,9 @@ export function createApp(opts: AppOptions): Hono {
     return c.json({ text: await pipeline.peek(c.req.param("id"), lines) });
   });
 
+  // What the worker wrote, for a person to read when it is waiting for a decision. The worker's own words: shown as text, never acted on.
+  app.get("/api/items/:id/report", async (c) => c.json({ text: await pipeline.report(c.req.param("id")) }));
+
   app.post("/api/items/:id/control", async (c) => {
     const { action } = await body(c, ControlBody);
     await pipeline.control(c.req.param("id"), action);

@@ -50,7 +50,9 @@ class FakeRunner implements MissionRunner {
   async prMerge(task: string, pr: string) {
     this.calls.push({ op: "prMerge", args: [task, pr] });
   }
-  async readReport() {
+  readonly reported: string[] = [];
+  async readReport(task?: string) {
+    if (task) this.reported.push(task);
     return "# Plan\n\nDo the thing.";
   }
   async snapshot(): Promise<FleetSnapshot> {
@@ -113,6 +115,7 @@ describe("items API", () => {
       ["POST", "/api/items/w-00000000/approve"],
       ["POST", "/api/items/w-00000000/steer"],
       ["GET", "/api/items/w-00000000/peek"],
+      ["GET", "/api/items/w-00000000/report"],
       ["GET", "/api/items/w-00000000/gate"],
       ["POST", "/api/items/w-00000000/gate/decision"],
       ["GET", "/api/missions"],
@@ -203,6 +206,8 @@ describe("items API", () => {
   it("steers, peeks and controls the worker that is running", async () => {
     const id = (await call("POST", "/api/items", NEW)).json.item.id as string;
     expect((await call("POST", `/api/items/${id}/steer`, { text: "hi" })).status).toBe(409); // nothing running yet
+    expect((await call("GET", `/api/items/${id}/report`)).status).toBe(409);
+    expect(runner.reported).toEqual([]);
     await call("POST", `/api/items/${id}/start`);
 
     expect((await call("POST", `/api/items/${id}/steer`, { text: "focus on the API" })).json).toEqual({ ok: true });
@@ -210,6 +215,10 @@ describe("items API", () => {
     expect((await call("POST", `/api/items/${id}/steer`, { text: "x", answers_gate: true })).status).toBe(409);
     expect((await call("POST", `/api/items/${id}/steer`, { text: "" })).status).toBe(400);
     expect((await call("POST", `/api/items/${id}/steer`, { text: "x".repeat(5000) })).status).toBe(400);
+
+    // What the worker wrote, for a person to read: from the worker that is running, and not before there is one.
+    expect((await call("GET", `/api/items/${id}/report`)).json).toEqual({ text: "# Plan\n\nDo the thing." });
+    expect(runner.reported.at(-1)).toBe(`${id}-plan`);
 
     expect((await call("GET", `/api/items/${id}/peek?lines=5000`)).json).toEqual({ text: "line one\nline two" });
     expect(runner.of("peek").at(-1)?.args).toEqual([`${id}-plan`, 200]); // clamped

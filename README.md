@@ -99,6 +99,10 @@ When firstmate is not installed it has a Set up firstmate button.
 
 Things to know:
 
+- A worker that stops because it needs a decision shows as Needs you.
+  Open the job: it says the worker is waiting, shows the report the worker wrote, as formatted text that is never run, and has the box for your answer right under it.
+  Your answer goes to the worker, which goes on with it.
+  The report is the worker's own words, so the factory reads it when you open the job and never keeps it in the job's facts.
 - `missions setup` is a deliberate step, because firstmate is third-party code that the factory will run.
   The button asks first, and shows where it downloads from, which commit and into which folder.
   It only downloads after you tick that you understand, and two clicks at once start one download.

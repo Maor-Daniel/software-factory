@@ -413,6 +413,30 @@ describe("steering", () => {
 
     await expect(ctx.service.steer(item.id, "x", { answersGate: true })).rejects.toMatchObject({ message: expect.stringContaining("No gate decision") });
   });
+
+  it("gives the report of the worker that is doing the current stage, as it wrote it, and only when there is one", async () => {
+    const ctx = await setup();
+    const { item } = await ctx.service.create(NEW);
+    await expect(ctx.service.report(item.id)).rejects.toMatchObject({ code: "pipeline-invalid" });
+    expect(ctx.runner.of("readReport")).toEqual([]);
+
+    await ctx.service.start(item.id);
+    ctx.runner.report = "# What I found\n\nDecisions for the captain:\n1. On or off?";
+    expect(await ctx.service.report(item.id)).toBe("# What I found\n\nDecisions for the captain:\n1. On or off?");
+    expect(ctx.runner.of("readReport").at(-1)?.args).toEqual([`${item.id}-plan`]);
+
+    ctx.runner.report = null;
+    expect(await ctx.service.report(item.id)).toBeNull();
+  });
+
+  it("does not keep what the worker wrote in the item's facts when the report is read", async () => {
+    const ctx = await setup();
+    const { item } = await ctx.service.create(NEW);
+    await ctx.service.start(item.id);
+    ctx.runner.report = "SECRET-WORDS-FROM-THE-WORKER";
+    await ctx.service.report(item.id);
+    expect(JSON.stringify((await ctx.service.get(item.id)).events)).not.toContain("SECRET-WORDS");
+  });
 });
 
 describe("reconcile", () => {

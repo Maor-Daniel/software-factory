@@ -220,6 +220,14 @@ export class PipelineService {
     return this.deps.runner.peek((await this.activeTask(id)).task, lines);
   }
 
+  /**
+   * The worker's own report, as it wrote it: what it found, and what it asks of the person when it has stopped for a decision.
+   * It is the worker's words and is never kept in the item's facts, so it is read when someone asks. Null when it has written none.
+   */
+  async report(id: string): Promise<string | null> {
+    return this.deps.runner.readReport((await this.activeTask(id)).task);
+  }
+
   async control(id: string, action: "interrupt" | "exit" | "relaunch"): Promise<void> {
     await this.deps.runner.control((await this.activeTask(id)).task, action);
   }

@@ -4,7 +4,8 @@ import { api, send } from "./api";
 import { CodeText } from "./CodeText";
 import { EnableRealWorkersDialog } from "./EnableRealWorkersDialog";
 import { GatePanel } from "./GatePanel";
-import { STAGE_ORDER, STAGE_TITLE, STATUS, isConsentError, onItemEvents, safePrUrl } from "./pipeline-ui";
+import { Markdown } from "./MarkdownView";
+import { STAGE_ORDER, STAGE_TITLE, STATUS, isConsentError, onItemEvents, safePrUrl, waitsForDecision } from "./pipeline-ui";
 import { errorMessage } from "./skills-ui";
 
 type Tab = "pipeline" | "plan" | "gate" | "activity";
@@ -31,6 +32,9 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
   const [message, setMessage] = useState("");
   const [peek, setPeek] = useState<string | null>(null);
   const [peeking, setPeeking] = useState(false);
+  // What the worker wrote, when it is waiting for a decision. Undefined until it has been asked for.
+  const [report, setReport] = useState<string | null | undefined>(undefined);
+  const [reporting, setReporting] = useState(false);
 
   const base = `/api/items/${encodeURIComponent(id)}`;
 
@@ -102,6 +106,27 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
   const awaiting = current && cur?.status === "awaiting-approval" ? current : null;
   const gateOpen = state?.stages.gate.status === "needs-human" && state.stages.gate.gate_key !== null;
   const rejected = state?.stopped ? state.rejected : null;
+  const decision = waitsForDecision(current, cur?.status, gateOpen);
+
+  async function loadReport() {
+    setReporting(true);
+    try {
+      setReport((await api<{ text: string | null }>(`${base}/report`)).text);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setReporting(false);
+    }
+  }
+
+  // A worker that has stopped for a decision has written down what it asks, so it is shown without having to be asked for.
+  useEffect(() => {
+    if (!decision) {
+      setReport(undefined);
+      return;
+    }
+    void loadReport();
+  }, [decision, current]);
 
   return (
     <>
@@ -242,10 +267,36 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
                       </div>
                     ) : null}
 
+                    {decision ? (
+                      <div className="space-y-3 rounded-box border border-warning/50 bg-warning/10 p-4">
+                        <h3 className="font-semibold">The worker is waiting for your decision</h3>
+                        <p className="text-sm opacity-80">It has stopped and asked for something only you can decide. What it wrote is below, and your answer goes in the box under it.</p>
+                        {reporting && report === undefined ? (
+                          <div role="status" className="flex items-center gap-2 text-sm opacity-70">
+                            <span className="loading loading-spinner loading-xs" />
+                            Reading what it wrote
+                          </div>
+                        ) : null}
+                        {report !== undefined ? (
+                          <div className="space-y-2">
+                            <div className="max-h-72 overflow-y-auto rounded-box bg-base-100 p-3 text-sm">
+                              {report !== null && report.trim() !== "" ? <Markdown source={report} /> : <p className="opacity-70">It has not written a report. Show its terminal below to see what it says.</p>}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-3 text-xs opacity-70">
+                              <span>This is the worker&apos;s own report, shown as text. Nothing in it is run.</span>
+                              <button type="button" className="btn btn-xs" disabled={reporting} onClick={() => void loadReport()}>
+                                Refresh
+                              </button>
+                            </div>
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+
                     {hasWorker ? (
-                      <div className="space-y-3 rounded-box border border-base-300 p-4">
-                        <h3 className="font-semibold">{gateOpen ? "Answer the gate" : "Message the worker"}</h3>
-                        <textarea className="textarea h-20 w-full text-sm" aria-label="Message to the worker" value={message} maxLength={4000} onChange={(e) => setMessage(e.target.value)} placeholder={gateOpen ? "For example: fix the first finding and ignore the second" : "Steer the worker, or answer a question it asked"} />
+                      <div className={`space-y-3 rounded-box border p-4 ${decision ? "border-warning/50" : "border-base-300"}`}>
+                        <h3 className="font-semibold">{gateOpen ? "Answer the gate" : decision ? "Your answer to the worker" : "Message the worker"}</h3>
+                        <textarea className="textarea h-20 w-full text-sm" aria-label="Message to the worker" value={message} maxLength={4000} onChange={(e) => setMessage(e.target.value)} placeholder={gateOpen ? "For example: fix the first finding and ignore the second" : decision ? "Answer what it asks, for example: 1. Off by default. 2. Wait for the answers. 3. Keep the cap at 12." : "Steer the worker, or answer a question it asked"} />
                         <div className="flex flex-wrap gap-2">
                           <button
                             type="button"
@@ -253,7 +304,7 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
                             disabled={busy || message.trim() === ""}
                             onClick={() => void act("Sent", async () => { await send("POST", `${base}/steer`, { text: message, answers_gate: gateOpen || undefined }); setMessage(""); })}
                           >
-                            {gateOpen ? "Send answer to the gate" : "Send"}
+                            {gateOpen ? "Send answer to the gate" : decision ? "Send my answer" : "Send"}
                           </button>
                           <button type="button" className="btn btn-sm" disabled={peeking} onClick={() => void showPeek()}>
                             {peeking ? <span className="loading loading-spinner loading-xs" /> : null}
