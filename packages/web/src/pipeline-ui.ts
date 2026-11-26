@@ -24,6 +24,32 @@ export const STATUS: Record<StageStatus, { text: string; cls: string }> = {
   failed: { text: "Failed", cls: "badge-soft badge-error" },
 };
 
+/** How often an open job looks at its worker's terminal for a question it is stopped at. The look is read-only. */
+export const SCREEN_POLL_MS = 4000;
+
+/**
+ * A terminal breaks its lines at its own width, so a sentence arrives cut in the middle and ragged once the box wraps it again.
+ * A line that was cut that way is joined to the one after it. That is a long line with spaces in it, followed by a line at the same indent.
+ * A short line, a blank line, a path (no spaces), a line that starts a list, and a line indented differently are never joined to what follows.
+ */
+export function reflowScreenText(text: string, longLine = 60): string {
+  const indent = (l: string) => l.length - l.trimStart().length;
+  const out: string[] = [];
+  let joining = false;
+  for (const line of text.split("\n")) {
+    const previous = out[out.length - 1];
+    const startsList = /^\s*(?:[-*\u2022]|\d+[.)])\s/.test(line);
+    if (joining && previous !== undefined && line.trim() !== "" && !startsList && indent(line) === indent(previous)) {
+      out[out.length - 1] = `${previous} ${line.trim()}`;
+    } else {
+      out.push(line);
+    }
+    // Whether the line after this one continues it depends on this line as the terminal cut it, not on what it has been joined into.
+    joining = line.length >= longLine && /\S\s+\S/.test(line.trim());
+  }
+  return out.join("\n");
+}
+
 /** Only a GitHub pull request URL is ever turned into a link. */
 export function safePrUrl(url: string | null | undefined): string | null {
   return url && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(url) ? url : null;

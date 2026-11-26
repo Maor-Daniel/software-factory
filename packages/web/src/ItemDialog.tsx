@@ -1,11 +1,11 @@
-import type { ItemView, StageId } from "@factory/core";
+import type { ItemView, ScreenDialog, StageId } from "@factory/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, send } from "./api";
 import { CodeText } from "./CodeText";
 import { EnableRealWorkersDialog } from "./EnableRealWorkersDialog";
 import { GatePanel } from "./GatePanel";
 import { Markdown } from "./MarkdownView";
-import { STAGE_ORDER, STAGE_TITLE, STATUS, isConsentError, onItemEvents, safePrUrl, waitsForDecision } from "./pipeline-ui";
+import { SCREEN_POLL_MS, STAGE_ORDER, STAGE_TITLE, STATUS, isConsentError, onItemEvents, reflowScreenText, safePrUrl, waitsForDecision } from "./pipeline-ui";
 import { errorMessage } from "./skills-ui";
 
 type Tab = "pipeline" | "plan" | "gate" | "activity";
@@ -35,6 +35,9 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
   // What the worker wrote, when it is waiting for a decision. Undefined until it has been asked for.
   const [report, setReport] = useState<string | null | undefined>(undefined);
   const [reporting, setReporting] = useState(false);
+  // The question a worker is stopped at in its terminal, when it is stopped at one, and the option that was just chosen on it.
+  const [screen, setScreen] = useState<ScreenDialog | null>(null);
+  const [choosing, setChoosing] = useState<string | null>(null);
 
   const base = `/api/items/${encodeURIComponent(id)}`;
 
@@ -116,6 +119,48 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
       setError(errorMessage(err));
     } finally {
       setReporting(false);
+    }
+  }
+
+  const loadScreen = useCallback(async () => {
+    try {
+      setScreen((await api<{ dialog: ScreenDialog | null }>(`${base}/screen`)).dialog);
+    } catch {
+      // A worker that is gone or cannot be read has nothing to answer. Looking again is quiet, so an error here is not shown.
+      setScreen(null);
+    }
+  }, [base]);
+
+  // A worker can stop at a question in its own terminal, such as a folder to trust, and nothing else says so. Looking is read-only.
+  useEffect(() => {
+    if (!hasWorker) {
+      setScreen(null);
+      return;
+    }
+    void loadScreen();
+    const timer = setInterval(() => {
+      if (!document.hidden) void loadScreen();
+    }, SCREEN_POLL_MS);
+    return () => clearInterval(timer);
+  }, [hasWorker, loadScreen]);
+
+  async function chooseOnScreen(option: string) {
+    if (!screen) return;
+    setChoosing(option);
+    setError(null);
+    try {
+      await send("POST", `${base}/screen/answer`, { dialog: screen.id, option });
+      setNotice("Answered");
+      setScreen(null);
+      onChanged();
+      await reload();
+      // The worker goes on, and may stop at the next question a moment later.
+      setTimeout(() => void loadScreen(), 1500);
+    } catch (err) {
+      setError(errorMessage(err));
+      await loadScreen();
+    } finally {
+      setChoosing(null);
     }
   }
 
@@ -265,6 +310,25 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
                           Review and decide
                         </button>
                       </div>
+                    ) : null}
+
+                    {hasWorker && screen ? (
+                      <section aria-labelledby="screen-title" className="space-y-3 rounded-box border border-warning/50 bg-warning/10 p-4">
+                        <h3 id="screen-title" className="font-semibold">
+                          The worker is stopped at a question in its terminal
+                        </h3>
+                        <p className="text-sm opacity-80">It cannot go on until someone answers. This is what its screen says. Choosing an option moves its highlight there and presses Enter for you.</p>
+                        <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-box bg-base-100 p-3 text-xs">{reflowScreenText(screen.text)}</pre>
+                        <div role="group" aria-label="Options on the worker's screen" className="flex flex-wrap gap-2">
+                          {screen.options.map((o) => (
+                            <button key={o.label} type="button" className="btn btn-sm" disabled={choosing !== null} onClick={() => void chooseOnScreen(o.label)}>
+                              {choosing === o.label ? <span className="loading loading-spinner loading-xs" /> : null}
+                              {o.label}
+                            </button>
+                          ))}
+                        </div>
+                        <p className="text-xs opacity-70">This is the worker&apos;s own screen, shown as text. Nothing in it is run.</p>
+                      </section>
                     ) : null}
 
                     {decision ? (

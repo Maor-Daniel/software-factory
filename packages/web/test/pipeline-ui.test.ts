@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../src/api";
-import { isConsentError, waitsForDecision } from "../src/pipeline-ui";
+import { isConsentError, reflowScreenText, waitsForDecision } from "../src/pipeline-ui";
 
 describe("isConsentError", () => {
   it("is true for the answer the server gives when real workers are off", () => {
@@ -40,5 +40,57 @@ describe("waitsForDecision", () => {
 
   it("is false for the brief, which has no worker", () => {
     expect(waitsForDecision("brief", "needs-human", false)).toBe(false);
+  });
+});
+
+describe("reflowScreenText", () => {
+  const line80 = "This session hasn't worked here before. Is this a directory you created or one";
+
+  it("joins a sentence the terminal cut in the middle, so it fits the box it is shown in", () => {
+    expect(reflowScreenText(`${line80}\nyou trust?`)).toBe(`${line80} you trust?`);
+    const paragraph = [
+      "Claude Code'll be able to read, edit, and execute files here. Its skills,",
+      "commands, and agents load and can run commands, and so can the git settings of",
+      "its repository. Your answer holds for this session.",
+    ].join("\n");
+    expect(reflowScreenText(paragraph)).toBe(
+      "Claude Code'll be able to read, edit, and execute files here. Its skills, commands, and agents load and can run commands, and so can the git settings of its repository. Your answer holds for this session.",
+    );
+  });
+
+  it("keeps blank lines, so paragraphs stay apart", () => {
+    expect(reflowScreenText(`${line80}\nyou trust?\n\nSecond paragraph that is long enough to count as a cut line, yes it is\nand its end.`)).toBe(
+      `${line80} you trust?\n\nSecond paragraph that is long enough to count as a cut line, yes it is and its end.`,
+    );
+  });
+
+  it("keeps a blank line right after a long line, so the paragraph break is not lost", () => {
+    expect(reflowScreenText(`${line80}\n\nNext paragraph`)).toBe(`${line80}\n\nNext paragraph`);
+  });
+
+  it("does not join a short line to the next, because it ends where the writer ended it", () => {
+    expect(reflowScreenText("Adding a new directory:\n/home/example/inbox")).toBe("Adding a new directory:\n/home/example/inbox");
+    expect(reflowScreenText("Security guide\nNext line")).toBe("Security guide\nNext line");
+  });
+
+  it("does not join a long path, which has no spaces to cut at, to what follows", () => {
+    const path = `/home/example/${"x".repeat(70)}`;
+    expect(reflowScreenText(`${path}\n${line80}`)).toBe(`${path}\n${line80}`);
+  });
+
+  it("does not join a line that starts a list, or a line that is indented differently", () => {
+    expect(reflowScreenText(`${line80}\n- a second item`)).toBe(`${line80}\n- a second item`);
+    expect(reflowScreenText(`${line80}\n1. a numbered item`)).toBe(`${line80}\n1. a numbered item`);
+    expect(reflowScreenText(`${line80}\n    npm test`)).toBe(`${line80}\n    npm test`);
+    expect(reflowScreenText(`  ${line80}\nyou trust?`)).toBe(`  ${line80}\nyou trust?`);
+  });
+
+  it("changes nothing in text that has no cut lines, and copes with empty text", () => {
+    expect(reflowScreenText("one\ntwo\n\nthree")).toBe("one\ntwo\n\nthree");
+    expect(reflowScreenText("")).toBe("");
+  });
+
+  it("joins only up to the end of a cut sentence: a line shorter than the cut width ends it", () => {
+    expect(reflowScreenText(`${line80}\nyou trust?\nA separate short line`)).toBe(`${line80} you trust?\nA separate short line`);
   });
 });

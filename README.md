@@ -103,6 +103,13 @@ Things to know:
   Open the job: it says the worker is waiting, shows the report the worker wrote, as formatted text that is never run, and has the box for your answer right under it.
   Your answer goes to the worker, which goes on with it.
   The report is the worker's own words, so the factory reads it when you open the job and never keeps it in the job's facts.
+- A worker can also stop at a question in its own terminal, such as Claude Code asking whether to trust a folder.
+  The board still says Running, but the open job looks at the worker's screen every few seconds and, when it is stopped at one of these questions, shows what the screen says with one button per option.
+  A click moves the highlight to that option one key at a time, looks at the screen after each key, and only presses Enter once the highlight is on the option you chose.
+  That matters because these questions open with the cursor on "No, exit", so a bare Enter would be the wrong answer.
+  If the screen is no longer the one you were shown, or the highlight does not move as expected, nothing is chosen and the job says so.
+  The only keys the factory ever presses are Down, Up and Enter, and never typed text.
+  What the screen says is the worker's own, so it is shown as text, never kept in the job's facts, and never run.
 - `missions setup` is a deliberate step, because firstmate is third-party code that the factory will run.
   The button asks first, and shows where it downloads from, which commit and into which folder.
   It only downloads after you tick that you understand, and two clicks at once start one download.
