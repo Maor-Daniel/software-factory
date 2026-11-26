@@ -110,6 +110,11 @@ Things to know:
   If the screen is no longer the one you were shown, or the highlight does not move as expected, nothing is chosen and the job says so.
   The only keys the factory ever presses are Down, Up and Enter, and never typed text.
   What the screen says is the worker's own, so it is shown as text, never kept in the job's facts, and never run.
+- A plan scout that was asked to follow the lavish skill is told to open its Lavish page as well as arm it, because arming only starts a listener and nothing is shown until the page is opened.
+  While the page is open, the job window shows an Open the Lavish page link, and the notes you send from that page go back to the worker through firstmate.
+  The link is found from firstmate's note of which page the task armed and from Lavish's own list of open pages (in `~/.lavish-axi`, or the folder `LAVISH_AXI_STATE_DIR` names), not from anything the worker says.
+  Only a local address of the form `http://127.0.0.1:<port>/session/<id>` ever becomes a link.
+  Lavish has to be installed for firstmate to brief a scout about it, version 0.1.77 or newer.
 - A plan scout that was started wrong can be thrown away from the open job with Start the plan over, which asks for a second click.
   The old scout is stopped, the files it wrote are set aside in `.local/replaced-tasks` and not used, and a new scout starts from the idea with a freshly written brief.
   That is how a scout picks up something that was missing when it was first briefed, such as Lavish.

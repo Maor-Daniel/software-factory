@@ -1,11 +1,11 @@
-import type { ItemView, ScreenDialog, StageId } from "@factory/core";
+import type { Board, ItemView, ScreenDialog, StageId } from "@factory/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, send } from "./api";
 import { CodeText } from "./CodeText";
 import { EnableRealWorkersDialog } from "./EnableRealWorkersDialog";
 import { GatePanel } from "./GatePanel";
 import { Markdown } from "./MarkdownView";
-import { SCREEN_POLL_MS, STAGE_ORDER, STAGE_TITLE, STATUS, canRestartPlan, isConsentError, onItemEvents, reflowScreenText, safePrUrl, waitsForDecision } from "./pipeline-ui";
+import { SCREEN_POLL_MS, STAGE_ORDER, STAGE_TITLE, STATUS, canRestartPlan, isConsentError, onItemEvents, reflowScreenText, safeBoardUrl, safePrUrl, waitsForDecision } from "./pipeline-ui";
 import { errorMessage } from "./skills-ui";
 
 type Tab = "pipeline" | "plan" | "gate" | "activity";
@@ -38,6 +38,8 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
   // The question a worker is stopped at in its terminal, when it is stopped at one, and the option that was just chosen on it.
   const [screen, setScreen] = useState<ScreenDialog | null>(null);
   const [choosing, setChoosing] = useState<string | null>(null);
+  // The Lavish page the worker has open for the person to review, when it has one.
+  const [board, setBoard] = useState<Board | null>(null);
   // Throwing the plan scout away needs a second click.
   const [confirmingRestart, setConfirmingRestart] = useState(false);
 
@@ -133,18 +135,33 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
     }
   }, [base]);
 
-  // A worker can stop at a question in its own terminal, such as a folder to trust, and nothing else says so. Looking is read-only.
+  const loadBoard = useCallback(async () => {
+    try {
+      setBoard((await api<{ board: Board | null }>(`${base}/board`)).board);
+    } catch {
+      // Same as the screen: a worker that is gone has no page to show, and looking again is quiet.
+      setBoard(null);
+    }
+  }, [base]);
+
+  // A worker can stop at a question in its own terminal, such as a folder to trust, or have a Lavish page open for review, and nothing else says
+  // so. Looking is read-only.
   useEffect(() => {
     if (!hasWorker) {
       setScreen(null);
+      setBoard(null);
       return;
     }
-    void loadScreen();
+    const look = () => {
+      void loadScreen();
+      void loadBoard();
+    };
+    look();
     const timer = setInterval(() => {
-      if (!document.hidden) void loadScreen();
+      if (!document.hidden) look();
     }, SCREEN_POLL_MS);
     return () => clearInterval(timer);
-  }, [hasWorker, loadScreen]);
+  }, [hasWorker, loadScreen, loadBoard]);
 
   async function chooseOnScreen(option: string) {
     if (!screen) return;
@@ -312,6 +329,20 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
                           Review and decide
                         </button>
                       </div>
+                    ) : null}
+
+                    {hasWorker && board && safeBoardUrl(board.url) ? (
+                      <section aria-labelledby="board-title" className="space-y-2 rounded-box border border-info/40 bg-info/10 p-4">
+                        <h3 id="board-title" className="font-semibold">
+                          A Lavish page is open for you to review
+                        </h3>
+                        <p className="text-sm opacity-80">
+                          The worker made <b className="break-all">{board.page}</b> for you to read and annotate. The notes you send from that page go back to the worker.
+                        </p>
+                        <a className="btn btn-sm btn-primary" href={safeBoardUrl(board.url) ?? undefined} target="_blank" rel="noopener noreferrer">
+                          Open the Lavish page
+                        </a>
+                      </section>
                     ) : null}
 
                     {hasWorker && screen ? (

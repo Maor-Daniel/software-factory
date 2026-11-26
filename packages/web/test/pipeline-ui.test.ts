@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../src/api";
-import { canRestartPlan, isConsentError, reflowScreenText, waitsForDecision } from "../src/pipeline-ui";
+import { canRestartPlan, isConsentError, reflowScreenText, safeBoardUrl, waitsForDecision } from "../src/pipeline-ui";
 
 describe("isConsentError", () => {
   it("is true for the answer the server gives when real workers are off", () => {
@@ -111,5 +111,33 @@ describe("canRestartPlan", () => {
       for (const status of ["running", "needs-human"] as const) expect(canRestartPlan(stage, status), `${stage} ${status}`).toBe(false);
     }
     expect(canRestartPlan(null, "running")).toBe(false);
+  });
+});
+
+describe("safeBoardUrl", () => {
+  it("keeps a local Lavish address", () => {
+    expect(safeBoardUrl("http://127.0.0.1:4387/session/0bd6e5b739cdc365")).toBe("http://127.0.0.1:4387/session/0bd6e5b739cdc365");
+  });
+
+  it("drops anything else, because the person is about to click it", () => {
+    for (const bad of [
+      "https://127.0.0.1:4387/session/0bd6e5b739cdc365",
+      "http://localhost:4387/session/0bd6e5b739cdc365",
+      "http://127.0.0.1.evil.example:4387/session/0bd6e5b739cdc365",
+      "http://evil.example/session/0bd6e5b739cdc365",
+      "http://127.0.0.1:4387/session/0bd6e5b739cdc365/extra",
+      "http://127.0.0.1:4387/session/0bd6e5b739cdc365?token=x",
+      "http://127.0.0.1:4387/session/NOTHEX",
+      "x http://127.0.0.1:4387/session/0bd6e5b739cdc365",
+      "javascript:alert(1)//http://127.0.0.1:4387/session/0bd6e5b739cdc365",
+      "http://evil.example/http://127.0.0.1:4387/session/0bd6e5b739cdc365",
+      "http://127.0.0.1/session/0bd6e5b739cdc365",
+      "javascript:alert(1)",
+      "",
+    ]) {
+      expect(safeBoardUrl(bad), bad).toBeNull();
+    }
+    expect(safeBoardUrl(null)).toBeNull();
+    expect(safeBoardUrl(undefined)).toBeNull();
   });
 });

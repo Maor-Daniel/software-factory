@@ -55,6 +55,11 @@ export function reflowScreenText(text: string, longLine = 60): string {
   return out.join("\n");
 }
 
+/** Only a local Lavish address is ever turned into a link: the person is about to click it, and the worker's files are not to be trusted with where it goes. */
+export function safeBoardUrl(url: string | null | undefined): string | null {
+  return url && /^http:\/\/127\.0\.0\.1:\d{2,5}\/session\/[0-9a-f]{8,64}$/.test(url) ? url : null;
+}
+
 /** Only a GitHub pull request URL is ever turned into a link. */
 export function safePrUrl(url: string | null | undefined): string | null {
   return url && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(url) ? url : null;
