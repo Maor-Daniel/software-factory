@@ -110,6 +110,10 @@ Things to know:
   It opens at the path that is typed, or at your home folder, and marks the folders that are git checkouts with a Select button.
   Picking one only fills in the path, and nothing is registered until Add project is pressed.
   It lists folder names only: no file is opened and no file is shown.
+  A folder that cannot be a project says why under the list, and a button that is only greyed out is never left unexplained.
+  A folder that is not in any git repository says to run `git init`, make a first commit and add a remote.
+  A folder inside a checkout says which checkout holds it and has a button to go there.
+  Typing the path of a folder that is not a git repository gives the same words and commands as the error.
   Folders that start with a dot are left out until you tick Show hidden folders, and a list of more than 1000 folders is cut short and says so.
   On a Mac, Desktop, Documents, Downloads and the disks under `/Volumes` are listed but not looked into, because the system asks you for permission the first time anything does.
   Opening one of them is your choice, and then it is looked into as usual.

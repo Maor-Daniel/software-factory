@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import { FILTER_FROM, type Listing, childPath, crumbs, filterFolders, foldersUrl, summary } from "./folders-ui";
+import { CodeText } from "./CodeText";
+import { FILTER_FROM, type Listing, childPath, crumbs, filterFolders, folderName, foldersUrl, footerFor, summary } from "./folders-ui";
 import { errorMessage } from "./skills-ui";
 
 interface Props {
@@ -15,6 +16,27 @@ function FolderIcon() {
     <svg aria-hidden="true" className="h-4 w-4 shrink-0 opacity-70" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
       <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
     </svg>
+  );
+}
+
+function FooterBar({ listing, onSelect, go }: { listing: Listing; onSelect(path: string): void; go(path: string): void }) {
+  const foot = footerFor(listing);
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-base-300 pt-2">
+      <span className="min-w-0 flex-1 basis-56 text-xs opacity-80">
+        <CodeText text={foot.text} />
+      </span>
+      <div className="flex shrink-0 flex-wrap gap-2">
+        {foot.checkout !== null ? (
+          <button type="button" className="btn btn-sm" onClick={() => go(foot.checkout as string)}>
+            Go to {folderName(foot.checkout)}
+          </button>
+        ) : null}
+        <button type="button" className="btn btn-primary btn-sm" disabled={!foot.useIt} onClick={() => onSelect(listing.path)}>
+          Use this folder
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -152,12 +174,7 @@ export function FolderBrowser({ start, onSelect }: Props) {
           <p ref={statusRef} tabIndex={-1} role="status" className="text-xs opacity-70 outline-none">
             {summary(shown.length, listing, filter)}
           </p>
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-base-300 pt-2">
-            <span className="text-xs opacity-80">{listing.git ? "This folder is a git checkout." : "Open a folder, and select the git checkout you want."}</span>
-            <button type="button" className="btn btn-primary btn-sm" disabled={!listing.git} onClick={() => onSelect(listing.path)}>
-              Use this folder
-            </button>
-          </div>
+          <FooterBar listing={listing} onSelect={onSelect} go={go} />
         </>
       ) : loading ? (
         <div className="flex items-center gap-2 py-4 text-sm opacity-70" role="status">

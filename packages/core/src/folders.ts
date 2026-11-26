@@ -23,6 +23,8 @@ export interface FolderListing {
   parent: string | null;
   /** This folder is itself the root of a git checkout. */
   git: boolean;
+  /** The root of the git checkout that holds this folder, this folder itself included. Null when it is not in one. */
+  repo: string | null;
   folders: FolderEntry[];
   /** How many folders whose names start with a dot were left out. */
   hiddenCount: number;
@@ -67,6 +69,14 @@ export function systemPrivateFolders(home: string, platform: NodeJS.Platform = p
   if (platform !== "darwin") return () => false;
   const inHome = new Set(["Desktop", "Documents", "Downloads"].map((name) => path.join(home, name)));
   return (folder) => inHome.has(folder) || path.dirname(folder) === "/Volumes";
+}
+
+/** Looks for a `.git` in this folder and then in each folder above it. Only the folder that was asked about and the ones above it are looked at. */
+async function enclosingRepo(from: string): Promise<string | null> {
+  for (let dir = from; ; dir = path.dirname(dir)) {
+    if (await exists(path.join(dir, ".git"))) return dir;
+    if (path.dirname(dir) === dir) return null;
+  }
 }
 
 const exists = (target: string): Promise<boolean> =>
@@ -116,10 +126,12 @@ export async function listFolders(given: string, opts: ListFoldersOptions = {}):
   }
 
   const up = path.dirname(real);
+  const repo = await enclosingRepo(real);
   return {
     path: real,
     parent: up === real ? null : up,
-    git: await exists(path.join(real, ".git")),
+    git: repo === real,
+    repo,
     folders,
     hiddenCount,
     truncated: shown.length > kept.length,

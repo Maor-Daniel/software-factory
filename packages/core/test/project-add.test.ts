@@ -3,7 +3,7 @@ import { mkdir, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
-import { FactoryHome, getLocalPaths, listProjects, noOriginMessage, registerProject, stripCredentials } from "../src";
+import { FactoryHome, getLocalPaths, listProjects, noOriginMessage, notARepositoryMessage, registerProject, stripCredentials } from "../src";
 import { cleanupTempDirs, tempDir } from "./helpers";
 
 cleanupTempDirs();
@@ -73,7 +73,10 @@ describe("registerProject", () => {
     const base = await tempDir();
     const home = await FactoryHome.init(path.join(base, "home"));
     await mkdir(path.join(base, "plain"));
-    await expect(registerProject(home, path.join(base, "plain"))).rejects.toMatchObject({ code: "project-invalid", message: expect.stringMatching(/git repository/) });
+    await expect(registerProject(home, path.join(base, "plain"))).rejects.toMatchObject({
+      code: "project-invalid",
+      message: expect.stringMatching(/plain is not a git repository, so it cannot be a project yet.*`git init`.*`git remote add origin/),
+    });
     await expect(registerProject(home, path.join(base, "missing"))).rejects.toMatchObject({ code: "project-invalid" });
 
     const noRemote = await gitRepo(path.join(base, "no-remote"));
@@ -141,5 +144,16 @@ describe("noOriginMessage", () => {
       // One command, in backticks, for a screen to show as code.
       expect(text.match(/`[^`]+`/g)).toHaveLength(1);
     }
+  });
+});
+
+describe("notARepositoryMessage", () => {
+  it("names the folder, says why a project must be a git repository and gives the commands, with no dashes or semicolons", () => {
+    const text = notARepositoryMessage("/Users/me/RA_TOOL");
+    expect(text).toContain("/Users/me/RA_TOOL is not a git repository, so it cannot be a project yet.");
+    expect(text).toContain("`git init`");
+    expect(text).toContain("`git remote add origin <address of the repository on GitHub>`");
+    expect(text).not.toMatch(/[\u2013\u2014;]/);
+    expect(text.match(/`[^`]+`/g)).toHaveLength(2);
   });
 });

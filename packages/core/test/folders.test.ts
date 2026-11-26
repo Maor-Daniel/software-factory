@@ -57,10 +57,34 @@ describe("listFolders", () => {
     const listing = await listFolders(base);
     expect(Object.fromEntries(listing.folders.map((f) => [f.name, f.git]))).toEqual({ plain: false, repo: true, worktree: true });
     expect(listing.git).toBe(false);
+    expect(listing.repo).toBeNull();
     const inside = await listFolders(path.join(base, "repo"));
     expect(inside.git).toBe(true);
+    expect(inside.repo).toBe(path.join(base, "repo"));
     expect(Object.fromEntries(inside.folders.map((f) => [f.name, f.git]))).toEqual({ inner: false });
-    expect((await listFolders(path.join(base, "repo", "inner"))).git).toBe(false);
+    const deeper = await listFolders(path.join(base, "repo", "inner"));
+    expect(deeper.git).toBe(false);
+    // A folder inside a checkout says which checkout holds it.
+    expect(deeper.repo).toBe(path.join(base, "repo"));
+  });
+
+  it("finds the checkout that holds a folder however deep it is, and the closest one when there are two", async () => {
+    await dir("outer", "mid", "deep");
+    await sh("git", ["-C", path.join(base, "outer"), "init", "--quiet", "-b", "main"]);
+    expect((await listFolders(path.join(base, "outer", "mid", "deep"))).repo).toBe(path.join(base, "outer"));
+    // A checkout inside another one, such as a submodule or a clone kept in a folder of a repository.
+    await sh("git", ["-C", path.join(base, "outer", "mid"), "init", "--quiet", "-b", "main"]);
+    const nested = await listFolders(path.join(base, "outer", "mid", "deep"));
+    expect(nested.repo).toBe(path.join(base, "outer", "mid"));
+    expect(nested.git).toBe(false);
+    expect((await listFolders(path.join(base, "outer", "mid"))).git).toBe(true);
+  });
+
+  it("says a folder that no checkout holds is in none, all the way up to the top of the disk", async () => {
+    await dir("free", "sub");
+    const listing = await listFolders(path.join(base, "free", "sub"));
+    expect(listing.repo).toBeNull();
+    expect(listing.git).toBe(false);
   });
 
   it("leaves out folders whose names start with a dot, says how many, and shows them when asked", async () => {

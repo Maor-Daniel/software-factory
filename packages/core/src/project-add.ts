@@ -40,6 +40,14 @@ function defaultName(checkout: string): string {
 }
 
 /**
+ * What to tell someone who picked a folder that is not in a git repository. A project is a git checkout, because the factory builds in a clone of it
+ * and opens pull requests from it. The factory never edits a folder, so putting it under git is a command for the person to run.
+ */
+export function notARepositoryMessage(folder: string): string {
+  return `${folder} is not a git repository, so it cannot be a project yet. To make it one, run \`git init\` in it, make a first commit and add a remote with \`git remote add origin <address of the repository on GitHub>\`.`;
+}
+
+/**
  * What to tell someone whose repository has no remote called origin, in words that say what to do about it.
  * `others` are the names of the remotes it does have. The factory never edits a checkout, so the fix is a command for the person to run.
  * The command is between backticks, so a screen can show it as code.
@@ -67,7 +75,7 @@ export async function registerProject(
     throw new FactoryError("project-invalid", `Not a folder: ${given}`);
   }
   const root = await git(given, ["rev-parse", "--show-toplevel"]);
-  if (root === null) throw new FactoryError("project-invalid", `Not inside a git repository: ${given}`);
+  if (root === null) throw new FactoryError("project-invalid", notARepositoryMessage(given));
 
   const rawRemote = await git(root, ["remote", "get-url", "origin"]);
   if (rawRemote === null) {

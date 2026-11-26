@@ -120,7 +120,7 @@ describe("POST /api/projects", () => {
     const cases: [unknown, string][] = [
       [{ path: "code/app" }, "full path"],
       [{ path: path.join(base, "does-not-exist") }, "Not a folder"],
-      [{ path: notRepo }, "Not inside a git repository"],
+      [{ path: notRepo }, "is not a git repository, so it cannot be a project yet"],
       [{ path: noOrigin }, "no remote yet"],
       [{ path: await checkout("ok"), name: "bad name!" }, "Cannot use"],
     ];

@@ -48,6 +48,17 @@ describe("GET /api/folders", () => {
     ]);
     expect(res.json.hiddenCount).toBe(0);
     expect(res.json.truncated).toBe(false);
+    expect(res.json.git).toBe(false);
+    expect(res.json.repo).toBeNull();
+  });
+
+  it("says which checkout holds the folder that was asked about", async () => {
+    await mkdir(path.join(base, "api", "src"), { recursive: true });
+    await sh("git", ["-C", path.join(base, "api"), "init", "--quiet", "-b", "main"]);
+    const root = await folders(path.join(base, "api"));
+    expect(root.json).toMatchObject({ git: true, repo: path.join(base, "api") });
+    const inner = await folders(path.join(base, "api", "src"));
+    expect(inner.json).toMatchObject({ git: false, repo: path.join(base, "api") });
   });
 
   it("starts at the home folder when no path is given, and says where home is", async () => {

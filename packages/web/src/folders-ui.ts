@@ -51,3 +51,34 @@ export function summary(shown: number, listing: Pick<Listing, "folders" | "hidde
   if (listing.hiddenCount > 0) parts.push(`${listing.hiddenCount} hidden ${listing.hiddenCount === 1 ? "folder is" : "folders are"} not shown`);
   return `${parts.join(". ")}.`;
 }
+
+/** The last step of a path: the name of the folder. */
+export const folderName = (path: string): string => path.split("/").filter((part) => part !== "").pop() ?? "/";
+
+export interface Footer {
+  /** What to tell the person about the folder they are in. A command is between backticks. */
+  text: string;
+  /** The folder can be used as it is. */
+  useIt: boolean;
+  /** The git checkout that holds this folder, when it is inside one: the thing to open instead. */
+  checkout: string | null;
+}
+
+/**
+ * What the folder browser says about the folder that is open, and what can be done with it.
+ * A folder that cannot be a project says why, because a button that is only greyed out explains nothing.
+ */
+export function footerFor(listing: Pick<Listing, "git" | "repo" | "folders">): Footer {
+  if (listing.git) return { text: "This folder is a git checkout.", useIt: true, checkout: null };
+  if (listing.repo !== null) {
+    return { text: `This folder is inside the git checkout ${folderName(listing.repo)}, not a checkout of its own.`, useIt: false, checkout: listing.repo };
+  }
+  if (listing.folders.some((f) => f.git)) {
+    return { text: "This folder is not a git repository. Select one of the checkouts in the list, or open a folder.", useIt: false, checkout: null };
+  }
+  return {
+    text: "This folder is not a git repository, so it cannot be a project yet. To make it one, run `git init` in it, make a first commit and add a remote.",
+    useIt: false,
+    checkout: null,
+  };
+}

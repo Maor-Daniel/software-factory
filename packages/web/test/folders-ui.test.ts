@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FILTER_FROM, childPath, crumbs, filterFolders, foldersUrl, summary } from "../src/folders-ui";
+import { FILTER_FROM, childPath, crumbs, filterFolders, folderName, foldersUrl, footerFor, summary } from "../src/folders-ui";
 
 const f = (name: string) => ({ name, git: false, link: false });
 const listing = (over: Partial<Parameters<typeof summary>[1]> = {}) => ({ folders: [f("a"), f("b"), f("c")], hiddenCount: 0, truncated: false, ...over });
@@ -70,5 +70,57 @@ describe("summary", () => {
     expect(summary(3, listing({ hiddenCount: 4 }), "")).toBe("3 folders. 4 hidden folders are not shown.");
     expect(summary(3, listing({ truncated: true }), "")).toBe("3 folders. That is only the start of a long list, so type the path to go further.");
     expect(summary(3, listing({ truncated: true, hiddenCount: 2 }), "")).toContain("2 hidden folders are not shown");
+  });
+});
+
+describe("folderName", () => {
+  it("is the last step of a path, and a slash for the top of the disk", () => {
+    expect(folderName("/Users/me/code/app")).toBe("app");
+    expect(folderName("/Users/me/code/app/")).toBe("app");
+    expect(folderName("/Users")).toBe("Users");
+    expect(folderName("/")).toBe("/");
+  });
+});
+
+describe("footerFor", () => {
+  const git = (name: string) => ({ name, git: true, link: false });
+  const plain = (name: string) => ({ name, git: false, link: false });
+
+  it("lets the folder be used when it is a git checkout", () => {
+    expect(footerFor({ git: true, repo: "/a/app", folders: [plain("src")] })).toEqual({ text: "This folder is a git checkout.", useIt: true, checkout: null });
+  });
+
+  it("points at the checkout that holds a folder inside one, and does not let the folder be used", () => {
+    expect(footerFor({ git: false, repo: "/a/app", folders: [] })).toEqual({
+      text: "This folder is inside the git checkout app, not a checkout of its own.",
+      useIt: false,
+      checkout: "/a/app",
+    });
+  });
+
+  it("asks for one of the checkouts in the list when this folder holds some", () => {
+    const foot = footerFor({ git: false, repo: null, folders: [plain("notes"), git("app")] });
+    expect(foot).toEqual({ text: "This folder is not a git repository. Select one of the checkouts in the list, or open a folder.", useIt: false, checkout: null });
+  });
+
+  it("says a folder that is in no repository cannot be a project yet, and what to run", () => {
+    const foot = footerFor({ git: false, repo: null, folders: [plain("src")] });
+    expect(foot.useIt).toBe(false);
+    expect(foot.checkout).toBeNull();
+    expect(foot.text).toContain("cannot be a project yet");
+    expect(foot.text).toContain("`git init`");
+    expect(footerFor({ git: false, repo: null, folders: [] }).text).toContain("`git init`");
+  });
+
+  it("never offers both a way to use the folder and a checkout to go to", () => {
+    for (const listing of [
+      { git: true, repo: "/a", folders: [] },
+      { git: false, repo: "/a", folders: [] },
+      { git: false, repo: null, folders: [git("x")] },
+      { git: false, repo: null, folders: [] },
+    ]) {
+      const foot = footerFor(listing);
+      expect(foot.useIt && foot.checkout !== null).toBe(false);
+    }
   });
 });
