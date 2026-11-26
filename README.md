@@ -110,6 +110,11 @@ Things to know:
   If the screen is no longer the one you were shown, or the highlight does not move as expected, nothing is chosen and the job says so.
   The only keys the factory ever presses are Down, Up and Enter, and never typed text.
   What the screen says is the worker's own, so it is shown as text, never kept in the job's facts, and never run.
+- A plan scout that was started wrong can be thrown away from the open job with Start the plan over, which asks for a second click.
+  The old scout is stopped, the files it wrote are set aside in `.local/replaced-tasks` and not used, and a new scout starts from the idea with a freshly written brief.
+  That is how a scout picks up something that was missing when it was first briefed, such as Lavish.
+  It only works on the Plan stage while its scout is working or waiting for you, because a scout reads the code and changes none of it.
+  It checks that a new scout can start before it stops the old one, and if the new one still cannot start, the plan shows as failed and Start plan goes on from there.
 - `missions setup` is a deliberate step, because firstmate is third-party code that the factory will run.
   The button asks first, and shows where it downloads from, which commit and into which folder.
   It only downloads after you tick that you understand, and two clicks at once start one download.

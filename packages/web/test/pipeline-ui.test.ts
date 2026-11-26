@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../src/api";
-import { isConsentError, reflowScreenText, waitsForDecision } from "../src/pipeline-ui";
+import { canRestartPlan, isConsentError, reflowScreenText, waitsForDecision } from "../src/pipeline-ui";
 
 describe("isConsentError", () => {
   it("is true for the answer the server gives when real workers are off", () => {
@@ -92,5 +92,24 @@ describe("reflowScreenText", () => {
 
   it("joins only up to the end of a cut sentence: a line shorter than the cut width ends it", () => {
     expect(reflowScreenText(`${line80}\nyou trust?\nA separate short line`)).toBe(`${line80} you trust?\nA separate short line`);
+  });
+});
+
+describe("canRestartPlan", () => {
+  it("is true while the plan scout is working or waiting for a person", () => {
+    expect(canRestartPlan("plan", "running")).toBe(true);
+    expect(canRestartPlan("plan", "needs-human")).toBe(true);
+  });
+
+  it("is false when the plan has not started, failed, or is done, where there is no scout to throw away", () => {
+    for (const status of ["pending", "awaiting-approval", "failed", "done"] as const) expect(canRestartPlan("plan", status)).toBe(false);
+    expect(canRestartPlan("plan", undefined)).toBe(false);
+  });
+
+  it("is false for every other stage, because those workers change code", () => {
+    for (const stage of ["brief", "build", "gate", "pr_ci", "merge"] as const) {
+      for (const status of ["running", "needs-human"] as const) expect(canRestartPlan(stage, status), `${stage} ${status}`).toBe(false);
+    }
+    expect(canRestartPlan(null, "running")).toBe(false);
   });
 });

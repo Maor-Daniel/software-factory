@@ -5,7 +5,7 @@ import { CodeText } from "./CodeText";
 import { EnableRealWorkersDialog } from "./EnableRealWorkersDialog";
 import { GatePanel } from "./GatePanel";
 import { Markdown } from "./MarkdownView";
-import { SCREEN_POLL_MS, STAGE_ORDER, STAGE_TITLE, STATUS, isConsentError, onItemEvents, reflowScreenText, safePrUrl, waitsForDecision } from "./pipeline-ui";
+import { SCREEN_POLL_MS, STAGE_ORDER, STAGE_TITLE, STATUS, canRestartPlan, isConsentError, onItemEvents, reflowScreenText, safePrUrl, waitsForDecision } from "./pipeline-ui";
 import { errorMessage } from "./skills-ui";
 
 type Tab = "pipeline" | "plan" | "gate" | "activity";
@@ -38,6 +38,8 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
   // The question a worker is stopped at in its terminal, when it is stopped at one, and the option that was just chosen on it.
   const [screen, setScreen] = useState<ScreenDialog | null>(null);
   const [choosing, setChoosing] = useState<string | null>(null);
+  // Throwing the plan scout away needs a second click.
+  const [confirmingRestart, setConfirmingRestart] = useState(false);
 
   const base = `/api/items/${encodeURIComponent(id)}`;
 
@@ -377,7 +379,37 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
                           <button type="button" className="btn btn-sm btn-ghost text-error" disabled={busy} onClick={() => void act("Interrupted", () => send("POST", `${base}/control`, { action: "interrupt" }))}>
                             Interrupt
                           </button>
+                          {canRestartPlan(current, cur?.status) ? (
+                            <button type="button" className="btn btn-sm btn-ghost" disabled={busy || confirmingRestart} onClick={() => setConfirmingRestart(true)}>
+                              Start the plan over
+                            </button>
+                          ) : null}
                         </div>
+                        {confirmingRestart && canRestartPlan(current, cur?.status) ? (
+                          <div className="space-y-2 rounded-box border border-error/40 bg-error/10 p-3 text-sm">
+                            <p>Stop this scout and start a new one from your idea? What it wrote so far is set aside and not used. Nothing in your code changes.</p>
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-error"
+                                disabled={busy}
+                                onClick={() =>
+                                  void act("Plan started over", async () => {
+                                    await send("POST", `${base}/plan/restart`);
+                                    setConfirmingRestart(false);
+                                    setPeek(null);
+                                  })
+                                }
+                              >
+                                {busy ? <span className="loading loading-spinner loading-xs" /> : null}
+                                Yes, start over
+                              </button>
+                              <button type="button" className="btn btn-sm btn-ghost" disabled={busy} onClick={() => setConfirmingRestart(false)}>
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        ) : null}
                         {peek !== null ? (
                           <>
                             <p className="text-xs opacity-60">Output from the worker, shown as plain text.</p>

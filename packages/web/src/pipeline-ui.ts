@@ -24,6 +24,11 @@ export const STATUS: Record<StageStatus, { text: string; cls: string }> = {
   failed: { text: "Failed", cls: "badge-soft badge-error" },
 };
 
+/** The plan scout can be thrown away and started again while it is working or waiting for a person. It only reads the code, so nothing of yours is lost. */
+export function canRestartPlan(current: StageId | null, status: StageStatus | undefined): boolean {
+  return current === "plan" && (status === "running" || status === "needs-human");
+}
+
 /** How often an open job looks at its worker's terminal for a question it is stopped at. The look is read-only. */
 export const SCREEN_POLL_MS = 4000;
 
