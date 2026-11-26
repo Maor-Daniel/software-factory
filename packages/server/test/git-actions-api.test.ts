@@ -14,7 +14,7 @@ let calls: { method: string; args: unknown[] }[];
 let fail: Error | null;
 let app: ReturnType<typeof createApp>;
 
-const PREVIEW = { folder: "/f", files: 3, sample: ["a"], findings: [], big: [], tooMany: false, identity: true, hasGitignore: false, blocked: null };
+const PREVIEW = { folder: "/f", files: 3, sample: ["a"], findings: [], big: [], tooMany: false, limit: 20000, identity: true, hasGitignore: false, blocked: null };
 
 function fakeActions(): GitActionsApi {
   const record = <T>(method: string, result: T) => async (...args: unknown[]): Promise<T> => {

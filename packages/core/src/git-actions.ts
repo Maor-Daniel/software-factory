@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
@@ -22,21 +22,64 @@ export interface RunResult {
   stderr: string;
 }
 
-export type Run = (bin: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number }) => Promise<RunResult>;
+export type Run = (bin: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; maxBuffer?: number }) => Promise<RunResult>;
 
-const nodeRun: Run = (bin, args, opts) =>
+/**
+ * Runs a command and says how it ended. It never throws.
+ * The command gets no stdin and no controlling terminal, and runs in a group of its own, so one that wants to ask something, such as ssh asking for a passphrase,
+ * fails at once instead of waiting for an answer in whatever terminal the factory was started from. A timeout or an output over the limit ends the whole group,
+ * including whatever the command started, and says so.
+ */
+export const runCommand: Run = (bin, args, opts) =>
   new Promise((resolve) => {
-    execFile(
-      bin,
-      args,
-      { cwd: opts.cwd, env: opts.env, timeout: opts.timeoutMs ?? 30_000, maxBuffer: 64 * 1024 * 1024, windowsHide: true },
-      (err, stdout, stderr) => {
-        if (!err) return resolve({ code: 0, stdout: String(stdout), stderr: String(stderr) });
-        const e = err as NodeJS.ErrnoException & { code?: number | string };
-        const code = typeof e.code === "number" ? e.code : e.code === "ENOENT" ? 127 : 1;
-        resolve({ code, stdout: String(stdout), stderr: String(stderr).trim() === "" ? e.message : String(stderr) });
-      },
-    );
+    const limit = opts.maxBuffer ?? 64 * 1024 * 1024;
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    let size = 0;
+    let why: "timeout" | "overflow" | null = null;
+    let done = false;
+
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(bin, args, { cwd: opts.cwd, env: opts.env, detached: true, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    } catch (e) {
+      return resolve({ code: 1, stdout: "", stderr: (e as Error).message });
+    }
+    const end = (code: number, note = "") => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      const stderr = Buffer.concat(err).toString("utf8");
+      resolve({ code, stdout: Buffer.concat(out).toString("utf8"), stderr: stderr.trim() === "" ? note : stderr });
+    };
+    const kill = () => {
+      try {
+        if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
+      } catch {
+        child.kill("SIGKILL");
+      }
+    };
+    const timer = setTimeout(() => {
+      why = "timeout";
+      kill();
+    }, opts.timeoutMs ?? 30_000);
+    const take = (into: Buffer[]) => (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > limit) {
+        why = "overflow";
+        kill();
+        return;
+      }
+      into.push(chunk);
+    };
+    child.stdout?.on("data", take(out));
+    child.stderr?.on("data", take(err));
+    child.on("error", (e: NodeJS.ErrnoException) => end(e.code === "ENOENT" ? 127 : 1, e.message));
+    child.on("close", (code) => {
+      if (why === "overflow") return end(1, "stdout maxBuffer length exceeded");
+      if (why === "timeout") return end(124, "timed out");
+      end(code ?? 1);
+    });
   });
 
 export interface InitFinding {
@@ -58,6 +101,8 @@ export interface InitPreview {
   big: string[];
   /** There are more files than the limit, so none of them were looked at. */
   tooMany: boolean;
+  /** The most files a first commit may hold. */
+  limit: number;
   /** git has a name and email to make the commit with. */
   identity: boolean;
   hasGitignore: boolean;
@@ -111,10 +156,13 @@ export interface GitActionsOptions {
   maxFiles?: number;
   /** The largest a single file may be. GitHub refuses files over 100 MB. */
   maxFileBytes?: number;
+  /** The most that listing a folder's files may print. A folder with more than that is far too big to commit, and is not listed to the end. */
+  maxListBytes?: number;
 }
 
 export const MAX_INIT_FILES = 20_000;
 export const MAX_INIT_FILE_BYTES = 50 * 1024 * 1024;
+export const MAX_LIST_BYTES = 8 * 1024 * 1024;
 
 export const REPO_NAME = /^[A-Za-z0-9._-]{1,100}$/;
 export const GITHUB_OWNER = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
@@ -145,14 +193,16 @@ export class GitActions implements GitActionsApi {
   private readonly home: string;
   private readonly maxFiles: number;
   private readonly maxFileBytes: number;
+  private readonly maxListBytes: number;
 
   constructor(opts: GitActionsOptions = {}) {
     // Nothing here may stop to ask a question on a terminal that nobody is looking at.
     this.env = { ...(opts.env ?? process.env), GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" };
-    this.run = opts.run ?? nodeRun;
+    this.run = opts.run ?? runCommand;
     this.home = opts.homeDir ?? homedir();
     this.maxFiles = opts.maxFiles ?? MAX_INIT_FILES;
     this.maxFileBytes = opts.maxFileBytes ?? MAX_INIT_FILE_BYTES;
+    this.maxListBytes = opts.maxListBytes ?? MAX_LIST_BYTES;
   }
 
   private git(cwd: string, args: string[], timeoutMs?: number): Promise<RunResult> {
@@ -165,11 +215,15 @@ export class GitActions implements GitActionsApi {
     return root;
   }
 
+  private hasGitignore(root: string): Promise<boolean> {
+    return stat(path.join(root, ".gitignore")).then((s) => s.isFile(), () => false);
+  }
+
   // ---- 1. put a folder under git -------------------------------------------------------------------------------------------------
 
   async previewInit(folder: string): Promise<InitPreview> {
     const root = await this.folderOf(folder);
-    const empty = { folder: root, files: 0, sample: [], findings: [], big: [], tooMany: false, identity: false, hasGitignore: false };
+    const empty = { folder: root, files: 0, sample: [], findings: [], big: [], tooMany: false, limit: this.maxFiles, identity: false, hasGitignore: false };
     const home = await realpath(this.home).catch(() => this.home);
 
     const inside = await enclosingRepo(root);
@@ -185,14 +239,21 @@ export class GitActions implements GitActionsApi {
     let names: string[];
     try {
       await this.run("git", ["init", "--quiet", "--bare", gitDir], { env: this.env });
-      const listed = await this.run("git", ["-c", "core.bare=false", "--git-dir", gitDir, "--work-tree", root, "ls-files", "-z", "--others", "--exclude-standard"], { cwd: root, env: this.env, timeoutMs: 60_000 });
+      const listed = await this.run("git", ["-c", "core.bare=false", "--git-dir", gitDir, "--work-tree", root, "ls-files", "-z", "--others", "--exclude-standard"], {
+        cwd: root,
+        env: this.env,
+        timeoutMs: 60_000,
+        maxBuffer: this.maxListBytes,
+      });
+      // A listing that does not fit is a folder with far more files than may be committed, and it is said so instead of failing.
+      if (listed.code !== 0 && /maxBuffer/i.test(listed.stderr)) return { ...empty, identity, hasGitignore: await this.hasGitignore(root), files: this.maxFiles + 1, tooMany: true, blocked: null };
       if (listed.code !== 0) throw failed(`git could not list the files in this folder: ${said(listed)}`);
       names = listed.stdout.split("\0").filter((n) => n !== "");
     } finally {
       await rm(gitDir, { recursive: true, force: true });
     }
 
-    const hasGitignore = await stat(path.join(root, ".gitignore")).then((s) => s.isFile(), () => false);
+    const hasGitignore = await this.hasGitignore(root);
     const base = { ...empty, identity, hasGitignore, files: names.length, sample: names.slice(0, 12) };
     if (names.length === 0) return { ...base, blocked: "This folder has no files to commit, or .gitignore leaves out all of them." };
     if (names.length > this.maxFiles) return { ...base, tooMany: true, blocked: null };

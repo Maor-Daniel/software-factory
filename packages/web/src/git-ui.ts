@@ -74,10 +74,10 @@ export interface InitIssue {
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /** What stops a folder from being put under git, in the order a person would fix it. Empty when nothing does. */
-export function initIssues(p: Pick<InitPreview, "blocked" | "tooMany" | "files" | "big" | "findings" | "identity">): InitIssue[] {
+export function initIssues(p: Pick<InitPreview, "blocked" | "tooMany" | "limit" | "big" | "findings" | "identity">): InitIssue[] {
   if (p.blocked !== null) return [{ text: p.blocked }];
   const issues: InitIssue[] = [];
-  if (p.tooMany) issues.push({ text: `There are ${p.files} files to commit, which is too many. Add a .gitignore for what should stay out, such as node_modules, then try again.` });
+  if (p.tooMany) issues.push({ text: `There are more than ${p.limit} files to commit, which is too many. Add a .gitignore for what should stay out, such as node_modules, then try again.` });
   if (p.big.length > 0) {
     issues.push({ text: `${plural(p.big.length, "file is", "files are")} too big for GitHub: ${p.big.slice(0, 3).join(", ")}. Add ${p.big.length === 1 ? "it" : "them"} to .gitignore, then try again.` });
   }

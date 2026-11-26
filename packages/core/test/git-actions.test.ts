@@ -3,7 +3,7 @@ import { chmod, mkdir, readFile, readdir, realpath, rm, stat, symlink, writeFile
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
-import { GitActions, type Run, validIdentity } from "../src";
+import { GitActions, type Run, runCommand, validIdentity } from "../src";
 import { type FakeGh, fakeGh } from "./fake-gh";
 import { cleanupTempDirs, tempDir } from "./helpers";
 
@@ -31,7 +31,7 @@ async function setup(opts: { identity?: boolean; gh?: boolean | "signed-out"; ho
   const run: Run = (bin, args, o) =>
     new Promise((resolve) => {
       seen.push({ bin, args });
-      execFile(bin, args, { cwd: o.cwd, env: o.env, timeout: o.timeoutMs ?? 30_000, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
+      execFile(bin, args, { cwd: o.cwd, env: o.env, timeout: o.timeoutMs ?? 30_000, maxBuffer: o.maxBuffer ?? 64 * 1024 * 1024 }, (err, stdout, stderr) => {
         const code = err ? (typeof (err as { code?: unknown }).code === "number" ? ((err as { code: number }).code) : (err as { code?: unknown }).code === "ENOENT" ? 127 : 1) : 0;
         resolve({ code, stdout: String(stdout), stderr: String(stderr) || (err ? err.message : "") });
       });
@@ -39,7 +39,7 @@ async function setup(opts: { identity?: boolean; gh?: boolean | "signed-out"; ho
   const actions = new GitActions({ env, run, homeDir: path.join(base, "not-your-home"), maxFiles: opts.maxFiles, maxFileBytes: opts.maxFileBytes });
   const folder = path.join(base, "project");
   await mkdir(folder);
-  return { base, gh, gitconfig, env, actions, folder, seen };
+  return { base, gh, gitconfig, env, actions, folder, seen, run };
 }
 
 const git = (cwd: string, ...args: string[]) => sh("git", ["-C", cwd, ...args], { env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1" } });
@@ -162,6 +162,25 @@ describe("previewInit", () => {
     }
   });
 
+  it("says a folder whose file list does not even fit is too big, instead of failing", async () => {
+    const { base, env, run } = await setup();
+    const small = new GitActions({ env, run, homeDir: path.join(base, "not-your-home"), maxListBytes: 64 });
+    const folder = path.join(base, "huge");
+    await mkdir(folder);
+    for (let i = 0; i < 30; i++) await put(folder, `file-number-${i}.txt`);
+    const p = await small.previewInit(folder);
+    expect(p).toMatchObject({ tooMany: true, blocked: null, findings: [], big: [], limit: 20000 });
+    expect(p.files).toBeGreaterThan(20000);
+    await expect(small.init(folder)).rejects.toMatchObject({ code: "git-refused", message: expect.stringContaining("more than 20000 files") });
+    await expect(stat(path.join(folder, ".git"))).rejects.toBeDefined();
+  });
+
+  it("says what the most files a first commit may hold is", async () => {
+    const { actions, folder } = await setup({ maxFiles: 7 });
+    await put(folder, "a.txt");
+    expect((await actions.previewInit(folder)).limit).toBe(7);
+  });
+
   it("works for a folder reached through a link, naming the real folder", async () => {
     const { actions, folder, base } = await setup();
     await put(folder, "a.txt");
@@ -241,6 +260,21 @@ describe("init", () => {
     await actions.init(folder);
     expect(seen.some((s) => s.args.includes("push"))).toBe(false);
     expect(seen.filter((s) => s.bin === "gh")).toEqual([]);
+  });
+});
+
+describe("what git and gh are told", () => {
+  it("never lets them stop to ask a question, whatever the environment already said", async () => {
+    const base = await tempDir();
+    const bin = path.join(base, "bin");
+    await mkdir(bin);
+    const seen = path.join(base, "env.log");
+    await writeFile(path.join(bin, "gh"), `#!/bin/sh\necho "$GIT_TERMINAL_PROMPT|$GH_PROMPT_DISABLED|$GH_NO_UPDATE_NOTIFIER|$KEEP_ME" >> "${seen}"\nexit 1\n`);
+    await chmod(path.join(bin, "gh"), 0o755);
+    const actions = new GitActions({ env: { PATH: `${bin}:${SYSTEM_PATH}`, GIT_TERMINAL_PROMPT: "1", GH_PROMPT_DISABLED: "0", KEEP_ME: "kept" } });
+    await actions.githubStatus();
+    const first = (await readFile(seen, "utf8")).split("\n")[0];
+    expect(first).toBe("0|1|1|kept");
   });
 });
 
@@ -480,5 +514,72 @@ describe("setupCredentials", () => {
     const { actions, gh } = await setup();
     await gh.put("setup-fails");
     await expect(actions.setupCredentials()).rejects.toMatchObject({ code: "git-failed", message: expect.stringContaining("no credentials to set up") });
+  });
+});
+
+describe("runCommand", () => {
+  const sh1 = (script: string, opts: { timeoutMs?: number; maxBuffer?: number } = {}) => runCommand("sh", ["-c", script], { env: { PATH: SYSTEM_PATH }, ...opts });
+
+  it("gives the output, the error output and the exit code, whatever the command ended with", async () => {
+    expect(await sh1("echo out; echo err >&2")).toEqual({ code: 0, stdout: "out\n", stderr: "err\n" });
+    expect(await sh1("echo some; exit 3")).toMatchObject({ code: 3, stdout: "some\n" });
+  });
+
+  it("says a command that is not there ended with 127, in words", async () => {
+    const res = await runCommand("no-such-tool-here", [], { env: { PATH: SYSTEM_PATH } });
+    expect(res.code).toBe(127);
+    expect(res.stderr).toContain("ENOENT");
+  });
+
+  it("runs in the folder it is given, and with the environment it is given and nothing else", async () => {
+    const { base } = await setup();
+    const res = await runCommand("sh", ["-c", "pwd; echo \"$ONLY_THIS|$HOME\""], { cwd: base, env: { PATH: SYSTEM_PATH, ONLY_THIS: "yes" } });
+    expect(res.stdout.split("\n")[0]).toBe(await realpath(base));
+    expect(res.stdout.split("\n")[1]).toBe("yes|");
+  });
+
+  it("gives the command no input, so one that waits for it gets the end at once", async () => {
+    const started = Date.now();
+    const res = await sh1("cat; echo finished");
+    expect(res).toMatchObject({ code: 0, stdout: "finished\n" });
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+
+  it("runs the command in a group of its own with no controlling terminal, so it cannot ask a question anywhere", async () => {
+    const res = await sh1("ps -o pid=,pgid=,tty= -p $$");
+    const [pid, pgid, tty] = res.stdout.trim().split(/\s+/);
+    expect(pgid).toBe(pid);
+    expect(tty).toMatch(/^\?+$/);
+  });
+
+  it("ends a command that runs too long, with everything it started, and says it timed out", async () => {
+    const { base } = await setup();
+    const marker = path.join(base, "grandchild.pid");
+    const started = Date.now();
+    const res = await sh1(`sh -c 'echo $$ > "${marker}"; sleep 30' & sleep 30`, { timeoutMs: 400 });
+    expect(res).toMatchObject({ code: 124, stderr: "timed out" });
+    expect(Date.now() - started).toBeLessThan(10_000);
+    const pid = Number((await readFile(marker, "utf8")).trim());
+    await new Promise((r) => setTimeout(r, 300));
+    // The grandchild is gone too: signalling it finds no such process.
+    expect(() => process.kill(pid, 0)).toThrow();
+  });
+
+  it("ends a command whose output is over the limit, and says so, rather than keeping all of it", async () => {
+    const res = await sh1("yes aaaaaaaaaaaaaaaa | head -c 5000000", { maxBuffer: 1000 });
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("maxBuffer");
+    expect(res.stdout.length).toBeLessThanOrEqual(1000);
+  });
+
+  it("keeps a character whole when its two halves arrive apart", async () => {
+    const script = "process.stdout.write(Buffer.from([0xc3])); setTimeout(() => process.stdout.write(Buffer.from([0xa9])), 150);";
+    const res = await runCommand(process.execPath, ["-e", script], { env: { PATH: SYSTEM_PATH } });
+    expect(res).toMatchObject({ code: 0, stdout: "\u00e9" });
+  });
+
+  it("keeps characters whole when they arrive in pieces, and keeps NUL separators", async () => {
+    const res = await sh1("i=0; while [ $i -lt 3000 ]; do printf '\\303\\251\\000'; i=$((i+1)); done");
+    expect(res.stdout).toBe("\u00e9\u0000".repeat(3000));
   });
 });

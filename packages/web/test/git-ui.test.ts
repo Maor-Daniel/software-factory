@@ -93,7 +93,7 @@ describe("ownerChoices", () => {
 });
 
 describe("initIssues", () => {
-  const ok = { blocked: null, tooMany: false, files: 3, big: [], findings: [], identity: true };
+  const ok = { blocked: null, tooMany: false, limit: 20000, big: [], findings: [], identity: true };
 
   it("finds nothing wrong with a folder that can be committed as it is", () => {
     expect(initIssues(ok)).toEqual([]);
@@ -107,7 +107,7 @@ describe("initIssues", () => {
   });
 
   it("says there are too many files, and that files are too big, in the singular and the plural", () => {
-    expect(initIssues({ ...ok, tooMany: true, files: 25000 })[0]?.text).toContain("25000 files to commit, which is too many");
+    expect(initIssues({ ...ok, tooMany: true, limit: 20000 })[0]?.text).toContain("more than 20000 files to commit, which is too many");
     expect(initIssues({ ...ok, big: ["a.bin"] })[0]?.text).toBe("1 file is too big for GitHub: a.bin. Add it to .gitignore, then try again.");
     expect(initIssues({ ...ok, big: ["a", "b", "c", "d"] })[0]?.text).toBe("4 files are too big for GitHub: a, b, c. Add them to .gitignore, then try again.");
   });
@@ -150,7 +150,7 @@ describe("initIssues", () => {
   });
 
   it("uses no dashes or semicolons", () => {
-    const all = initIssues({ blocked: null, tooMany: true, files: 9, big: ["x"], findings: [{ path: "p", line: 1, rule: "r" }], identity: false });
+    const all = initIssues({ blocked: null, tooMany: true, limit: 9, big: ["x"], findings: [{ path: "p", line: 1, rule: "r" }], identity: false });
     for (const i of all) expect(i.text).not.toMatch(/[\u2013\u2014;]/);
   });
 });
