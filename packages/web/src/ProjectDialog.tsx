@@ -1,6 +1,7 @@
 import type { Project } from "@factory/core";
 import { useEffect, useRef, useState } from "react";
 import { send } from "./api";
+import { FolderBrowser } from "./FolderBrowser";
 import { errorMessage } from "./skills-ui";
 
 interface Props {
@@ -14,6 +15,7 @@ export function ProjectDialog({ onClose, onAdded }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const [path, setPath] = useState("");
   const [name, setName] = useState("");
+  const [browsing, setBrowsing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -55,24 +57,45 @@ export function ProjectDialog({ onClose, onAdded }: Props) {
           A project is a git checkout on this machine. The factory records its <code>origin</code> address and its default branch, and where the checkout is, so work items can be built in a clone of it. Your own checkout is never edited.
         </p>
 
-        <label className="flex w-full flex-col gap-1">
-          <span className="text-sm font-medium">Folder of the checkout</span>
-          <input
-            className="input w-full font-mono text-sm"
-            placeholder="/Users/you/code/my-app"
-            value={path}
-            maxLength={4096}
-            onChange={(e) => setPath(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && path.trim() !== "" && !busy) void add();
-            }}
-            autoFocus
-            spellCheck={false}
-          />
+        <div className="flex w-full flex-col gap-1">
+          <label htmlFor="project-path" className="text-sm font-medium">
+            Folder of the checkout
+          </label>
+          <div className="flex gap-2">
+            <input
+              id="project-path"
+              className="input min-w-0 flex-1 font-mono text-sm"
+              placeholder="/Users/you/code/my-app"
+              value={path}
+              maxLength={4096}
+              onChange={(e) => setPath(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && path.trim() !== "" && !busy) void add();
+              }}
+              autoFocus
+              spellCheck={false}
+            />
+            <button type="button" className="btn min-w-24" aria-expanded={browsing} aria-controls="project-folders" onClick={() => setBrowsing((b) => !b)}>
+              {browsing ? "Hide" : "Browse"}
+            </button>
+          </div>
           <span className="text-xs opacity-60">
-            The full path, or one that starts with <code>~/</code>. In a terminal, <code>pwd</code> inside the repository prints it.
+            Type the full path, or one that starts with <code>~/</code>, or browse for it.
           </span>
-        </label>
+        </div>
+
+        {browsing ? (
+          <div id="project-folders">
+            <FolderBrowser
+              start={path}
+              onSelect={(chosen) => {
+                setPath(chosen);
+                setError(null);
+                setBrowsing(false);
+              }}
+            />
+          </div>
+        ) : null}
 
         <label className="flex w-full flex-col gap-1">
           <span className="text-sm font-medium">Name</span>

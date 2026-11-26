@@ -104,6 +104,13 @@ Things to know:
   It only downloads after you tick that you understand, and two clicks at once start one download.
 - Adding a project needs the full path of the checkout, or one that starts with `~/`, and the checkout needs an `origin` remote.
   A password in a remote address is dropped, and the checkout itself is never edited.
+- The Browse button next to the path finds the checkout by going through the folders of this machine, so nothing has to be typed.
+  It opens at the path that is typed, or at your home folder, and marks the folders that are git checkouts with a Select button.
+  Picking one only fills in the path, and nothing is registered until Add project is pressed.
+  It lists folder names only: no file is opened and no file is shown.
+  Folders that start with a dot are left out until you tick Show hidden folders, and a list of more than 1000 folders is cut short and says so.
+  On a Mac, Desktop, Documents, Downloads and the disks under `/Volumes` are listed but not looked into, because the system asks you for permission the first time anything does.
+  Opening one of them is your choice, and then it is looked into as usual.
 - Install `tmux`, `treehouse` and `jq` yourself (`missions status` prints the exact commands).
 - Real workers are coding agents such as Claude Code that run unattended.
 - Starting one edits trust entries in `~/.claude.json`, so the factory refuses to start any until you say yes.
