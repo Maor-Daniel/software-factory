@@ -109,6 +109,9 @@ export function GatePanel({ base, refreshKey, onChanged }: Props) {
             {gate.risk ? <span className="badge badge-sm badge-ghost">Risk: {gate.risk}</span> : null}
           </div>
           {gate.status === "fix_review" ? <p className="text-sm opacity-80">The pipeline applied your choices. Look at what is left, then decide again.</p> : null}
+          {decision.clarify ? (
+            <p className="text-sm opacity-80">The worker asked again, because the last answer did not tell it exactly what to run. Choose below and the factory sends it the exact command.</p>
+          ) : null}
 
           {decision.coverage_incomplete ? (
             <div role="alert" className="alert alert-warning alert-soft text-sm">
@@ -175,7 +178,18 @@ export function GatePanel({ base, refreshKey, onChanged }: Props) {
           ) : null}
         </section>
       ) : gate ? (
-        <p className="text-sm opacity-70">The {gate.step} step is waiting for a decision that is not held by this item&apos;s worker, so it cannot be answered from here.</p>
+        <section className="space-y-3 rounded-box border border-base-300 p-4" aria-label="What the gate found">
+          <h3 className="font-semibold">{gate.status === "fix_review" ? "Check the fixes" : `The ${gate.step} step is waiting`}</h3>
+          <p className="text-sm opacity-80">
+            The {gate.step} step is waiting for a decision that this item&apos;s worker does not hold, so the factory cannot send one from here. What the gate found is below.
+          </p>
+          {findings.length === 0 ? <p className="text-sm">No open findings.</p> : null}
+          <ul className="space-y-3">
+            {findings.map((f) => (
+              <FindingCard key={f.id} finding={f} choice={undefined} canChoose={false} onChoose={() => undefined} />
+            ))}
+          </ul>
+        </section>
       ) : null}
 
       <Steps run={run} />

@@ -226,6 +226,10 @@ Deciding at a gate:
 - The factory sends the choice to the worker as an exact command to run, together with the decision key.
   It checks every finding id against the run first, and only plain slug ids can be put in a command.
   Anything else has to be answered in the terminal.
+- The decision key names the step the gate is parked at, or `fix_review` once the pipeline has applied fixes and parked again to have them checked.
+  A worker that was not told exactly what to run asks again under the same key with `-clarify` on the end, and the tab says so.
+  That happens when an answer is typed in your own words, such as "approved", which is why the choices in the Gate tab are the better way to answer.
+- When the gate is waiting for a decision that the worker does not hold, the tab cannot send one, but it still lists everything the gate found, with severity, file and full text.
 - It never answers a run itself, because that would race the worker that owns it.
 - Skip is not offered, because on a review gate with findings it fails the whole run.
 - When the review did not look at every file, "Review the remaining files" is the main action.

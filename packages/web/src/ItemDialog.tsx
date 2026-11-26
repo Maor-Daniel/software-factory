@@ -307,7 +307,7 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
                     {gateOpen ? (
                       <div className="rounded-box border border-warning/50 bg-warning/10 p-4">
                         <h3 className="font-semibold">The review gate needs a decision</h3>
-                        <p className="mt-1 text-sm opacity-80">The findings and the choices are in the Gate tab. You can also answer in your own words below.</p>
+                        <p className="mt-1 text-sm opacity-80">The findings and the choices are in the Gate tab, which sends the worker the exact command to run. An answer in your own words below can be misread, and then the worker asks again.</p>
                         <button type="button" className="btn btn-sm btn-primary mt-3" onClick={() => setTab("gate")}>
                           Review and decide
                         </button>
