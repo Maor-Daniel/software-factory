@@ -454,6 +454,9 @@ export function createApp(opts: AppOptions): Hono {
 
   app.post("/api/items/:id/start", async (c) => c.json(await pipeline.start(c.req.param("id"))));
 
+  // Stops the plan scout and starts a new one from the idea. What the old one wrote is set aside, not shown again.
+  app.post("/api/items/:id/plan/restart", async (c) => c.json(await pipeline.restartPlan(c.req.param("id"))));
+
   app.post("/api/items/:id/approve", async (c) => {
     const { stage } = await body(c, ApproveBody);
     return c.json(await pipeline.approve(c.req.param("id"), stage));

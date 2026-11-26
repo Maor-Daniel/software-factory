@@ -33,6 +33,8 @@ const SCRIPTS: Record<string, string> = {
   "fm-brief.sh": `#!/bin/bash
 . "$(dirname "$0")/lib.sh"; log "$@"
 id="$1"
+# The real script writes a brief once and refuses to write over one that is there.
+[ -e "$FM_HOME/data/$id/brief.md" ] && { echo "error: $FM_HOME/data/$id/brief.md already exists" >&2; exit 1; }
 mkdir -p "$FM_HOME/data/$id"
 cp "$(dirname "$0")/../brief.template.md" "$FM_HOME/data/$id/brief.md"
 echo "scaffolded: $FM_HOME/data/$id/brief.md (mode, replace {TASK} and {FIRSTMATE_SPEC})"

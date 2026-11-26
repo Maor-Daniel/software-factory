@@ -403,6 +403,56 @@ describe("dispatch", () => {
   });
 });
 
+describe("retiring a task", () => {
+  const PLAN = "w-0a1b2c3d-plan";
+
+  it("tears the task down by force, sets its folder aside with every file in it, and lets the same task be dispatched again", async () => {
+    const { runner, project, fake, home } = await setup();
+    await runner.dispatch(req(project, { task: PLAN, role: "plan" }));
+    const dir = path.join(runner.fmHome, "data", PLAN);
+    await writeFile(path.join(dir, "report.md"), "# What the old scout wrote\n");
+
+    // The brief is written once: a second dispatch over the same folder is refused, and the folder is left as it was.
+    await expect(runner.dispatch(req(project, { task: PLAN, role: "plan" }))).rejects.toMatchObject({ code: "mission-failed" });
+    expect(await readFile(path.join(dir, "report.md"), "utf8")).toBe("# What the old scout wrote\n");
+
+    await runner.retire(PLAN);
+    expect((await fake.calls(runner.fmHome)).filter((c) => c[0] === "fm-teardown.sh")).toEqual([["fm-teardown.sh", PLAN, "--force"]]);
+    await expect(stat(dir)).rejects.toThrow();
+
+    const aside = await readdir(home.resolve(".local", "replaced-tasks"));
+    expect(aside).toHaveLength(1);
+    expect(aside[0]).toMatch(new RegExp(`^${PLAN}-\\d{4}-\\d{2}-\\d{2}T`));
+    const kept = home.resolve(".local", "replaced-tasks", aside[0] as string);
+    expect(await readFile(path.join(kept, "report.md"), "utf8")).toBe("# What the old scout wrote\n");
+    expect(await readdir(kept)).toEqual(expect.arrayContaining(["brief.md", "report.md"]));
+
+    await expect(runner.dispatch(req(project, { task: PLAN, role: "plan" }))).resolves.toMatchObject({ window: expect.any(String) });
+    expect((await readdir(dir)).includes("report.md")).toBe(false); // the new scout starts from a clean folder
+  });
+
+  it("sets nothing aside when firstmate refuses to tear the task down", async () => {
+    const { runner, project, fake, home } = await setup();
+    await runner.dispatch(req(project, { task: PLAN, role: "plan" }));
+    await writeFile(path.join(fake.root, "bin", "fm-teardown.sh"), '#!/bin/bash\necho "REFUSED: the task still has work that has not landed" >&2\nexit 1\n');
+    await expect(runner.retire(PLAN)).rejects.toMatchObject({ code: "mission-failed", message: expect.stringContaining("REFUSED") });
+    expect((await stat(path.join(runner.fmHome, "data", PLAN))).isDirectory()).toBe(true);
+    await expect(stat(home.resolve(".local", "replaced-tasks"))).rejects.toThrow();
+  });
+
+  it("copes with a task that has no folder, and rejects a task id that could reach outside the task folders", async () => {
+    const { runner, fake, home } = await setup();
+    await mkdir(runner.fmHome, { recursive: true });
+    await expect(runner.retire(PLAN)).resolves.toBeUndefined();
+    await expect(stat(home.resolve(".local", "replaced-tasks"))).rejects.toThrow();
+
+    for (const bad of ["../x", "w-0a1b2c3d-plan/../../x", "", "UPPER", "-x"]) {
+      await expect(runner.retire(bad), bad).rejects.toMatchObject({ code: "mission-failed" });
+    }
+    expect((await fake.calls(runner.fmHome)).filter((c) => c[0] === "fm-teardown.sh")).toHaveLength(1);
+  });
+});
+
 describe("steering and reading", () => {
   it("passes steering, control and teardown through with the right arguments and ignores teardown's instructions", async () => {
     const { runner, fake } = await setup();

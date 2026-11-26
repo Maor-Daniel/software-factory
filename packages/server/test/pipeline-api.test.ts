@@ -28,8 +28,10 @@ const PR = "https://github.com/acme/web/pull/7";
 
 class FakeRunner implements MissionRunner {
   calls: { op: string; args: unknown[] }[] = [];
+  /** Whether a new worker can be started. By default it cannot, and the preflight says tmux is missing. */
+  ready = false;
   async preflight() {
-    return [{ id: "tmux", ok: false, required: true, detail: "tmux not found. Install it, for example `brew install tmux`" }];
+    return this.ready ? [] : [{ id: "tmux", ok: false, required: true, detail: "tmux not found. Install it, for example `brew install tmux`" }];
   }
   async dispatch(req: DispatchRequest) {
     this.calls.push({ op: "dispatch", args: [req] });
@@ -54,6 +56,9 @@ class FakeRunner implements MissionRunner {
     this.calls.push({ op: "control", args: [task, action] });
   }
   async teardown() {}
+  async retire(task: string) {
+    this.calls.push({ op: "retire", args: [task] });
+  }
   async prCheck() {}
   async prMerge(task: string, pr: string) {
     this.calls.push({ op: "prMerge", args: [task, pr] });
@@ -120,6 +125,7 @@ describe("items API", () => {
       ["POST", "/api/items"],
       ["GET", "/api/items/w-00000000"],
       ["POST", "/api/items/w-00000000/start"],
+      ["POST", "/api/items/w-00000000/plan/restart"],
       ["POST", "/api/items/w-00000000/approve"],
       ["POST", "/api/items/w-00000000/steer"],
       ["GET", "/api/items/w-00000000/peek"],
@@ -285,6 +291,30 @@ describe("items API", () => {
       [`${id}-plan`, "Enter"],
     ]);
     expect((await call("GET", `/api/items/${id}/screen`)).json).toEqual({ dialog: null });
+  });
+
+  it("starts the plan over with a new scout, and only while the plan is being worked on", async () => {
+    const id = (await call("POST", "/api/items", NEW)).json.item.id as string;
+    expect((await call("POST", `/api/items/${id}/plan/restart`)).status).toBe(409); // not started yet
+    await call("POST", `/api/items/${id}/start`);
+    expect(runner.of("dispatch")).toHaveLength(1);
+
+    // A new scout has to be startable first: with the preflight failing, the old one is left alone.
+    const refused = await call("POST", `/api/items/${id}/plan/restart`);
+    expect(refused.json.code).toBe("missions-unavailable");
+    expect(refused.json.error).toContain("tmux not found");
+    expect(runner.of("retire")).toEqual([]);
+
+    runner.ready = true;
+    const restarted = await call("POST", `/api/items/${id}/plan/restart`);
+    expect(restarted.status).toBe(200);
+    expect(restarted.json.state.stages.plan).toMatchObject({ status: "running", task: `${id}-plan` });
+    expect(runner.of("retire").map((c) => c.args)).toEqual([[`${id}-plan`]]);
+    expect(runner.of("dispatch")).toHaveLength(2);
+
+    await pipeline.handleRecords([rec({ event: "task.status", task: `${id}-plan`, state: "done", key: null, text: " " })]);
+    expect((await call("POST", `/api/items/${id}/plan/restart`)).status).toBe(409); // the plan is done
+    expect(runner.of("retire")).toHaveLength(1);
   });
 
   it("refuses to start a real worker until the user has said yes, through the real runner", async () => {

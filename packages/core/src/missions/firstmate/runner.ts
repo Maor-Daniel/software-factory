@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { claudeFirstRunDone } from "../../claude/firstrun";
 import { ClaudeLoginReader, KEEP_API_ENV, apiEnvPresent } from "../../claude/login";
@@ -360,6 +360,18 @@ export class FirstmateRunner implements MissionRunner {
   }
   teardown(task: string, opts?: { force?: boolean }): Promise<void> {
     return this.scripts.teardown(task, opts?.force);
+  }
+  async retire(task: string): Promise<void> {
+    if (!TASK_ID.test(task)) throw new FactoryError("mission-failed", `Invalid task id: ${task}`);
+    // Forced, because what the worker did is being thrown away on purpose, and a scout's gate would otherwise ask for its report to be filed first.
+    await this.scripts.teardown(task, true);
+    // firstmate keeps the task's folder and refuses to write a brief over the one in it, so the worker's own files are set aside, not deleted.
+    const dir = path.join(this.fmHome, "data", task);
+    if (!(await stat(dir).then(() => true, () => false))) return;
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const aside = this.home.resolve(".local", "replaced-tasks", `${task}-${stamp}`);
+    await mkdir(path.dirname(aside), { recursive: true });
+    await rename(dir, aside);
   }
   prCheck(task: string, pr: string): Promise<void> {
     return this.scripts.prCheck(task, pr);

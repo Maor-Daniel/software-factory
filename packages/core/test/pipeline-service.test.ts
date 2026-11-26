@@ -1,4 +1,4 @@
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -42,8 +42,9 @@ class FakeRunner implements MissionRunner {
     return this.calls.filter((c) => c.op === op);
   }
 
+  checks: PreflightCheck[] = [{ id: "firstmate", ok: true, required: true, detail: "ok" }];
   async preflight(): Promise<PreflightCheck[]> {
-    return [{ id: "firstmate", ok: true, required: true, detail: "ok" }];
+    return this.checks;
   }
   async dispatch(req: DispatchRequest) {
     this.calls.push({ op: "dispatch", args: [req] });
@@ -70,6 +71,9 @@ class FakeRunner implements MissionRunner {
   }
   async teardown(task: string) {
     this.note("teardown", task);
+  }
+  async retire(task: string) {
+    this.note("retire", task);
   }
   async prCheck(task: string, pr: string) {
     this.note("prCheck", task, pr);
@@ -699,6 +703,138 @@ describe("a worker stopped at a dialog in its terminal", () => {
     expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
     expect(keys(ctx).filter((k) => k === "Enter")).toHaveLength(1);
     expect(screen.chosen).toBe("Yes, add it");
+  });
+});
+
+describe("starting the plan over", () => {
+  async function planning() {
+    const ctx = await setup();
+    const { item } = await ctx.service.create(NEW);
+    await ctx.service.start(item.id);
+    return { ...ctx, id: item.id, task: `${item.id}-plan` };
+  }
+  const dispatches = (ctx: { runner: FakeRunner }) => ctx.runner.of("dispatch").map((c) => (c.args[0] as DispatchRequest).task);
+
+  it("stops the scout and starts a new one on the same task, with a fresh brief, and says so in the item's log", async () => {
+    const ctx = await planning();
+    const before = ctx.published.length;
+    const view = await ctx.service.restartPlan(ctx.id);
+    expect(ctx.runner.of("retire").map((c) => c.args)).toEqual([[ctx.task]]);
+    expect(dispatches(ctx)).toEqual([ctx.task, ctx.task]);
+    expect(view.state.stages.plan).toMatchObject({ status: "running", task: ctx.task, detail: "Scout is writing the plan" });
+    expect(view.events.filter((e) => e.type === "note").at(-1)).toMatchObject({ text: "Started the plan over: the old scout was stopped and a new one started" });
+    expect(ctx.published.length).toBeGreaterThan(before);
+    // The old scout is stopped before the new one is started.
+    const order = ctx.runner.calls.map((c) => c.op).filter((o) => o === "retire" || o === "dispatch");
+    expect(order).toEqual(["dispatch", "retire", "dispatch"]);
+  });
+
+  it("writes the brief again, so a tool that was missing the first time is noticed the second", async () => {
+    const ctx = await planning();
+    const first = await readFile(path.join(ctx.home.root, "projects", "acme-web", "items", ctx.id, "brief.md"), "utf8");
+    await writeFile(path.join(ctx.home.root, "projects", "acme-web", "items", ctx.id, "brief.md"), "STALE");
+    await ctx.service.restartPlan(ctx.id);
+    const second = await readFile(path.join(ctx.home.root, "projects", "acme-web", "items", ctx.id, "brief.md"), "utf8");
+    expect(second).toBe(first);
+  });
+
+  it("starts over a scout that is waiting for a decision, and it is running again", async () => {
+    const ctx = await planning();
+    await ctx.service.handleRecords([status(ctx.task, "needs-decision", " three decisions for the captain")]);
+    expect(statuses(await ctx.service.get(ctx.id)).plan).toBe("needs-human");
+    const view = await ctx.service.restartPlan(ctx.id);
+    expect(view.state.stages.plan).toMatchObject({ status: "running", detail: "Scout is writing the plan" });
+    expect(ctx.runner.of("retire")).toHaveLength(1);
+  });
+
+  it("can be done again to the new scout", async () => {
+    const ctx = await planning();
+    await ctx.service.restartPlan(ctx.id);
+    await ctx.service.restartPlan(ctx.id);
+    expect(ctx.runner.of("retire")).toHaveLength(2);
+    expect(dispatches(ctx)).toHaveLength(3);
+  });
+
+  it("does nothing to a plan that has not started, or one that is done", async () => {
+    const ctx = await setup();
+    const { item } = await ctx.service.create(NEW);
+    await expect(ctx.service.restartPlan(item.id)).rejects.toMatchObject({ code: "pipeline-invalid", message: expect.stringContaining("pending") });
+
+    await ctx.service.start(item.id);
+    await ctx.service.handleRecords([status(`${item.id}-plan`, "done", " plan written")]);
+    await expect(ctx.service.restartPlan(item.id)).rejects.toMatchObject({ code: "pipeline-invalid" });
+    expect(ctx.runner.of("retire")).toEqual([]);
+    expect(dispatches(ctx)).toHaveLength(1);
+  });
+
+  it("does nothing to a plan that failed, which is started with Start plan", async () => {
+    const ctx = await planning();
+    await ctx.service.handleRecords([status(ctx.task, "failed", " it broke")]);
+    await expect(ctx.service.restartPlan(ctx.id)).rejects.toMatchObject({ code: "pipeline-invalid", message: expect.stringContaining("failed") });
+    expect(ctx.runner.of("retire")).toEqual([]);
+  });
+
+  it("does nothing when a build is under way, which is the worker that changes code", async () => {
+    const ctx = await setup();
+    const item = await toBuild(ctx);
+    await ctx.service.approve(item.id, "build");
+    await expect(ctx.service.restartPlan(item.id)).rejects.toMatchObject({ code: "pipeline-invalid" });
+    expect(ctx.runner.of("retire")).toEqual([]);
+  });
+
+  it("leaves the old scout alone when a new one could not be started", async () => {
+    const ctx = await planning();
+    ctx.runner.checks = [{ id: "tmux", ok: false, required: true, detail: "tmux not found" }];
+    await expect(ctx.service.restartPlan(ctx.id)).rejects.toMatchObject({ code: "missions-unavailable", message: expect.stringContaining("tmux not found") });
+    expect(ctx.runner.of("retire")).toEqual([]);
+    expect(statuses(await ctx.service.get(ctx.id)).plan).toBe("running");
+
+    // A check that is not required does not stop it.
+    ctx.runner.checks = [{ id: "jq", ok: false, required: false, detail: "jq not found" }];
+    await expect(ctx.service.restartPlan(ctx.id)).resolves.toBeDefined();
+  });
+
+  it("leaves the plan as it was when the old scout cannot be stopped", async () => {
+    const ctx = await planning();
+    ctx.runner.failing.add("retire");
+    await expect(ctx.service.restartPlan(ctx.id)).rejects.toMatchObject({ code: "mission-failed" });
+    expect(statuses(await ctx.service.get(ctx.id)).plan).toBe("running");
+    expect(dispatches(ctx)).toHaveLength(1);
+  });
+
+  it("says the plan is not running when the old scout was stopped and the new one would not start, and Start plan goes on from there", async () => {
+    const ctx = await planning();
+    ctx.runner.dispatchError = new FactoryError("mission-failed", "no free slot");
+    await expect(ctx.service.restartPlan(ctx.id)).rejects.toMatchObject({ code: "mission-failed" });
+    const failed = (await ctx.service.get(ctx.id)).state.stages.plan;
+    expect(failed.status).toBe("failed");
+    expect(failed.detail).toContain("Start the plan again");
+
+    ctx.runner.dispatchError = null;
+    const view = await ctx.service.start(ctx.id);
+    expect(view.state.stages.plan.status).toBe("running");
+  });
+
+  it("does not keep anything of what the old scout wrote in the item's facts", async () => {
+    const ctx = await planning();
+    ctx.runner.report = "SECRET-WORDS-FROM-THE-OLD-SCOUT";
+    await ctx.service.restartPlan(ctx.id);
+    expect(JSON.stringify((await ctx.service.get(ctx.id)).events)).not.toContain("SECRET-WORDS");
+    expect(ctx.runner.of("readReport")).toEqual([]);
+  });
+
+  it("does not run two restarts at once", async () => {
+    const ctx = await planning();
+    const results = await Promise.allSettled([ctx.service.restartPlan(ctx.id), ctx.service.restartPlan(ctx.id)]);
+    // Both are allowed one after the other, because the plan is running both times. Each stops one scout and starts one.
+    expect(results.map((r) => r.status)).toEqual(["fulfilled", "fulfilled"]);
+    const order = ctx.runner.calls.map((c) => c.op).filter((o) => o === "retire" || o === "dispatch");
+    expect(order).toEqual(["dispatch", "retire", "dispatch", "retire", "dispatch"]);
+  });
+
+  it("says so for an item that does not exist", async () => {
+    const ctx = await setup();
+    await expect(ctx.service.restartPlan("w-00000000")).rejects.toMatchObject({ code: "item-not-found" });
   });
 });
 

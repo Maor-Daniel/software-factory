@@ -174,6 +174,42 @@ export class PipelineService {
     });
   }
 
+  /**
+   * Throw the plan scout away and start the plan again from the idea. For a scout that was started wrong, such as one briefed without a tool that was
+   * missing at the time. Only the Plan stage, while its scout is working or waiting for a person, because a scout reads the code and changes none of it.
+   * A new scout has to be startable before the old one is stopped, so a machine that cannot start one never loses the scout it has.
+   */
+  async restartPlan(id: string): Promise<ItemView> {
+    const item = await this.load(id);
+    return serial(itemQueueKey(this.home, id), async () => {
+      const state = foldEvents(await readStagesConfig(this.home), await readStageEvents(this.home, item));
+      const plan = state.stages.plan;
+      if (plan.status !== "running" && plan.status !== "needs-human") {
+        throw new FactoryError("pipeline-invalid", `The plan cannot be started over while it is ${plan.status}`);
+      }
+      const blocking = (await this.deps.runner.preflight()).filter((c) => c.required && !c.ok);
+      if (blocking.length > 0) {
+        throw new FactoryError("missions-unavailable", `A new scout cannot start, so the old one was left as it was: ${blocking.map((c) => c.detail).join("; ")}`);
+      }
+      const task = taskIdFor(item.id, "plan");
+      await this.deps.runner.retire(task);
+      try {
+        await this.dispatch(item, "plan", task);
+      } catch (err) {
+        // The old scout is gone, so the plan is not running. It says so, and starting the plan again is how to go on.
+        await appendStageEvents(this.home, item, [{ type: "stage.status", stage: "plan", status: "failed", task, detail: "The old scout was stopped but a new one could not start. Start the plan again" }]);
+        this.publish(item);
+        throw err;
+      }
+      await appendStageEvents(this.home, item, [
+        { type: "note", text: "Started the plan over: the old scout was stopped and a new one started" },
+        { type: "stage.status", stage: "plan", status: "running", task, detail: "Scout is writing the plan" },
+      ]);
+      this.publish(item);
+      return this.view(item);
+    });
+  }
+
   /** Approve the stage that is waiting for a human. Approving Build starts the worker, and approving Merge merges the PR. */
   async approve(id: string, stage: StageId): Promise<ItemView> {
     const item = await this.load(id);

@@ -48,6 +48,7 @@ class FakeRunner implements MissionRunner {
   async control() {}
   async pressKey() {}
   async teardown() {}
+  async retire() {}
   async prCheck() {}
   async prMerge() {}
   async readReport() {

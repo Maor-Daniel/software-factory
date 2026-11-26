@@ -50,6 +50,11 @@ export interface MissionRunner {
   /** Presses one key in the worker's terminal. Firstmate's own steering can only send Enter, Escape and Ctrl-C, which cannot move a dialog's highlight. */
   pressKey(task: string, key: ScreenKey): Promise<void>;
   teardown(task: string, opts?: { force?: boolean }): Promise<void>;
+  /**
+   * Ends a task and throws away what it did, then sets its folder aside, so the same task can be dispatched again from scratch.
+   * A worker that was started wrong cannot be restarted in place: its brief is written once, and is refused over an existing one.
+   */
+  retire(task: string): Promise<void>;
   prCheck(task: string, pr: string): Promise<void>;
   prMerge(task: string, pr: string): Promise<void>;
   /** The scout's report, if it wrote one. */
