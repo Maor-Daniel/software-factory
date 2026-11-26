@@ -87,7 +87,7 @@ describe("footerFor", () => {
   const plain = (name: string) => ({ name, git: false, link: false });
 
   it("lets the folder be used when it is a git checkout", () => {
-    expect(footerFor({ git: true, repo: "/a/app", folders: [plain("src")] })).toEqual({ text: "This folder is a git checkout.", useIt: true, checkout: null });
+    expect(footerFor({ git: true, repo: "/a/app", folders: [plain("src")] })).toEqual({ text: "This folder is a git checkout.", useIt: true, checkout: null, makeRepo: false });
   });
 
   it("points at the checkout that holds a folder inside one, and does not let the folder be used", () => {
@@ -95,12 +95,13 @@ describe("footerFor", () => {
       text: "This folder is inside the git checkout app, not a checkout of its own.",
       useIt: false,
       checkout: "/a/app",
+      makeRepo: false,
     });
   });
 
   it("asks for one of the checkouts in the list when this folder holds some", () => {
     const foot = footerFor({ git: false, repo: null, folders: [plain("notes"), git("app")] });
-    expect(foot).toEqual({ text: "This folder is not a git repository. Select one of the checkouts in the list, or open a folder.", useIt: false, checkout: null });
+    expect(foot).toEqual({ text: "This folder is not a git repository. Select one of the checkouts in the list, or open a folder.", useIt: false, checkout: null, makeRepo: false });
   });
 
   it("says a folder that is in no repository cannot be a project yet, and what to run", () => {
@@ -110,6 +111,14 @@ describe("footerFor", () => {
     expect(foot.text).toContain("cannot be a project yet");
     expect(foot.text).toContain("`git init`");
     expect(footerFor({ git: false, repo: null, folders: [] }).text).toContain("`git init`");
+  });
+
+  it("offers to make the folder a repository only when it is in none and holds no checkout to pick instead", () => {
+    expect(footerFor({ git: false, repo: null, folders: [plain("src")] }).makeRepo).toBe(true);
+    expect(footerFor({ git: false, repo: null, folders: [] }).makeRepo).toBe(true);
+    expect(footerFor({ git: false, repo: null, folders: [git("x")] }).makeRepo).toBe(false);
+    expect(footerFor({ git: false, repo: "/a/app", folders: [] }).makeRepo).toBe(false);
+    expect(footerFor({ git: true, repo: "/a/app", folders: [] }).makeRepo).toBe(false);
   });
 
   it("never offers both a way to use the folder and a checkout to go to", () => {

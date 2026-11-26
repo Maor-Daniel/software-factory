@@ -117,6 +117,25 @@ Things to know:
   Folders that start with a dot are left out until you tick Show hidden folders, and a list of more than 1000 folders is cut short and says so.
   On a Mac, Desktop, Documents, Downloads and the disks under `/Volumes` are listed but not looked into, because the system asks you for permission the first time anything does.
   Opening one of them is your choice, and then it is looked into as usual.
+- The steps that turn a folder into a project can be done from the screen instead of a terminal.
+  Each one says exactly what it will do, asks first, and runs `git` or `gh` with a list of arguments and never a shell.
+  None of them forces anything, and the GitHub ones use the GitHub CLI's own sign-in.
+  - Make it a git repository: for a folder that is not one.
+    It lists the files that would go into the first commit, leaving out what `.gitignore` leaves out, and then runs `git init` on a branch called main, `git add -A` and one commit named First commit.
+    It refuses a folder with something that looks like a secret in a file it would commit, a file over 50 MB, more than 20000 files, your home folder, a folder inside a checkout, and a machine where git has no name and email.
+    If the commit fails it removes the `.git` it made.
+  - Create a private GitHub repo: for a repository with no origin.
+    It creates a private repository under your account or an organisation you belong to, and adds it as origin.
+    It does not push, and a public repository cannot be chosen.
+  - Push the default branch: for a project whose origin does not have its default branch yet.
+    It sends that one branch from the project's checkout and sets its upstream.
+    It refuses when origin already has the branch, and it never forces.
+  - Set git name and email, and Set up GitHub sign-in: for a machine where git has neither.
+    These change your global git settings in `~/.gitconfig`, which the dialog says.
+  In the Add project dialog, pressing Add project on a folder that is not a repository, or has no origin, offers the step that is missing and carries on once it is done.
+  On the Projects screen a failing readiness check has the matching button under it, and the list checks again afterwards.
+  The same steps are `GET /api/git/init-preview`, `POST /api/git/init`, `GET /api/github/owners`, `POST /api/git/create-repo`, `POST /api/projects/<name>/git/push`, `GET` and `POST /api/git/identity` and `POST /api/git/credentials`.
+  They need the token, and every one that changes something needs a plain `{"acknowledge": true}`.
 - Install `tmux`, `treehouse` and `jq` yourself (`missions status` prints the exact commands).
 - Real workers are coding agents such as Claude Code that run unattended.
 - Starting one edits trust entries in `~/.claude.json`, so the factory refuses to start any until you say yes.

@@ -9,6 +9,8 @@ interface Props {
   start: string;
   /** A git checkout was chosen. */
   onSelect(path: string): void;
+  /** The person asked to put the open folder under git. */
+  onMakeRepo(path: string): void;
 }
 
 function FolderIcon() {
@@ -19,7 +21,7 @@ function FolderIcon() {
   );
 }
 
-function FooterBar({ listing, onSelect, go }: { listing: Listing; onSelect(path: string): void; go(path: string): void }) {
+function FooterBar({ listing, onSelect, onMakeRepo, go }: { listing: Listing; onSelect(path: string): void; onMakeRepo(path: string): void; go(path: string): void }) {
   const foot = footerFor(listing);
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-base-300 pt-2">
@@ -30,6 +32,11 @@ function FooterBar({ listing, onSelect, go }: { listing: Listing; onSelect(path:
         {foot.checkout !== null ? (
           <button type="button" className="btn btn-sm" onClick={() => go(foot.checkout as string)}>
             Go to {folderName(foot.checkout)}
+          </button>
+        ) : null}
+        {foot.makeRepo ? (
+          <button type="button" className="btn btn-sm" onClick={() => onMakeRepo(listing.path)}>
+            Make it a git repository
           </button>
         ) : null}
         <button type="button" className="btn btn-primary btn-sm" disabled={!foot.useIt} onClick={() => onSelect(listing.path)}>
@@ -44,7 +51,7 @@ function FooterBar({ listing, onSelect, go }: { listing: Listing; onSelect(path:
  * Find a git checkout by going through the folders of this machine, instead of typing where it is.
  * Only folders are shown, and picking one only fills in its path: nothing is registered until the form is sent.
  */
-export function FolderBrowser({ start, onSelect }: Props) {
+export function FolderBrowser({ start, onSelect, onMakeRepo }: Props) {
   const [target, setTarget] = useState(start.trim());
   const [showHidden, setShowHidden] = useState(false);
   const [listing, setListing] = useState<Listing | null>(null);
@@ -174,7 +181,7 @@ export function FolderBrowser({ start, onSelect }: Props) {
           <p ref={statusRef} tabIndex={-1} role="status" className="text-xs opacity-70 outline-none">
             {summary(shown.length, listing, filter)}
           </p>
-          <FooterBar listing={listing} onSelect={onSelect} go={go} />
+          <FooterBar listing={listing} onSelect={onSelect} onMakeRepo={onMakeRepo} go={go} />
         </>
       ) : loading ? (
         <div className="flex items-center gap-2 py-4 text-sm opacity-70" role="status">

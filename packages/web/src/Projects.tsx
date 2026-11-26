@@ -1,8 +1,10 @@
-import type { GateReadiness, GateSetUpResult, Project } from "@factory/core";
+import type { GateFix, GateReadiness, GateSetUpResult, Project } from "@factory/core";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
 import { CodeText } from "./CodeText";
 import { needsSetup, setupOutcome } from "./gate-ui";
+import { CreateRepoDialog, CredentialsDialog, IdentityDialog, PushDialog } from "./GitActionDialogs";
+import { type FixResult, doneText, fixLabel } from "./git-ui";
 import { ProjectDialog } from "./ProjectDialog";
 import { SetupGateDialog } from "./SetupGateDialog";
 import { errorMessage } from "./skills-ui";
@@ -51,6 +53,9 @@ export function Projects() {
   const [adding, setAdding] = useState(false);
   const [added, setAdded] = useState<string | null>(null);
   const [settingUp, setSettingUp] = useState<Project | null>(null);
+  // A step offered beside a check that fails, and what was said when the last one was done.
+  const [action, setAction] = useState<{ project: Project; fix: GateFix } | null>(null);
+  const [notice, setNotice] = useState<Record<string, string>>({});
   const [outcome, setOutcome] = useState<Record<string, GateSetUpResult>>({});
 
   const load = useCallback(async () => {
@@ -70,12 +75,20 @@ export function Projects() {
     setGate((g) => ({ ...g, [name]: "loading" }));
     // What setting up said belongs to the answer it was given for, and a new check replaces that.
     setOutcome(({ [name]: _gone, ...rest }) => rest);
+    setNotice(({ [name]: _said, ...rest }) => rest);
     try {
       const result = await api<GateReadiness>(`/api/projects/${encodeURIComponent(name)}/gate`);
       setGate((g) => ({ ...g, [name]: result }));
     } catch (err) {
       setGate((g) => ({ ...g, [name]: { error: errorMessage(err) } }));
     }
+  }
+
+  /** A step beside a check was done: look again, and say what was done. */
+  function finished(project: Project, done: FixResult) {
+    setAction(null);
+    void check(project.name);
+    setNotice((n) => ({ ...n, [project.name]: doneText(done) }));
   }
 
   return (
@@ -159,6 +172,11 @@ export function Projects() {
                     <div className={`text-sm font-medium ${g.ready ? "text-success" : "text-error"}`}>
                       {g.ready ? "Ready for the no-mistakes gate" : "Not ready for the no-mistakes gate"}
                     </div>
+                    {notice[p.name] ? (
+                      <div role="status" className="alert alert-success alert-soft text-sm">
+                        {notice[p.name]}
+                      </div>
+                    ) : null}
                     {outcome[p.name] ? <SetupResult result={outcome[p.name] as GateSetUpResult} /> : null}
                     <ul className="divide-y divide-base-200">
                       {g.checks.map((c) => (
@@ -166,9 +184,18 @@ export function Projects() {
                           <span className={`badge ${CHECK_CLASS[c.status]} w-14 justify-center`}>{c.status}</span>
                           <span className="w-44 font-medium">{CHECK_LABEL[c.id]}</span>
                           {/* On a narrow screen the description gets a line of its own, instead of a sliver beside the label. */}
-                          <span className="min-w-0 basis-full opacity-80 sm:flex-1 sm:basis-0">
-                            <CodeText text={c.detail} />
-                          </span>
+                          <div className="min-w-0 basis-full sm:flex-1 sm:basis-0">
+                            <span className="opacity-80">
+                              <CodeText text={c.detail} />
+                            </span>
+                            {c.fix && checkout ? (
+                              <div className="mt-2">
+                                <button type="button" className="btn btn-xs" onClick={() => setAction({ project: p, fix: c.fix as GateFix })}>
+                                  {fixLabel(c.fix, p.default_branch)}
+                                </button>
+                              </div>
+                            ) : null}
+                          </div>
                         </li>
                       ))}
                     </ul>
@@ -187,6 +214,15 @@ export function Projects() {
           );
         })}
       </div>
+
+      {action?.fix === "create-repo" ? (
+        <CreateRepoDialog path={data?.checkouts[action.project.name] ?? ""} onClose={() => setAction(null)} onDone={(result) => finished(action.project, { fix: "create-repo", result })} />
+      ) : null}
+      {action?.fix === "push-branch" ? (
+        <PushDialog project={action.project} checkout={data?.checkouts[action.project.name] ?? ""} onClose={() => setAction(null)} onDone={(result) => finished(action.project, { fix: "push-branch", result })} />
+      ) : null}
+      {action?.fix === "set-identity" ? <IdentityDialog onClose={() => setAction(null)} onDone={(result) => finished(action.project, { fix: "set-identity", result })} /> : null}
+      {action?.fix === "setup-credentials" ? <CredentialsDialog onClose={() => setAction(null)} onDone={(result) => finished(action.project, { fix: "setup-credentials", result })} /> : null}
 
       {settingUp ? (
         <SetupGateDialog

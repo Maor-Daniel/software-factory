@@ -62,6 +62,8 @@ export interface Footer {
   useIt: boolean;
   /** The git checkout that holds this folder, when it is inside one: the thing to open instead. */
   checkout: string | null;
+  /** The folder is in no git repository, so it can be put under git from here. */
+  makeRepo: boolean;
 }
 
 /**
@@ -69,16 +71,17 @@ export interface Footer {
  * A folder that cannot be a project says why, because a button that is only greyed out explains nothing.
  */
 export function footerFor(listing: Pick<Listing, "git" | "repo" | "folders">): Footer {
-  if (listing.git) return { text: "This folder is a git checkout.", useIt: true, checkout: null };
+  if (listing.git) return { text: "This folder is a git checkout.", useIt: true, checkout: null, makeRepo: false };
   if (listing.repo !== null) {
-    return { text: `This folder is inside the git checkout ${folderName(listing.repo)}, not a checkout of its own.`, useIt: false, checkout: listing.repo };
+    return { text: `This folder is inside the git checkout ${folderName(listing.repo)}, not a checkout of its own.`, useIt: false, checkout: listing.repo, makeRepo: false };
   }
   if (listing.folders.some((f) => f.git)) {
-    return { text: "This folder is not a git repository. Select one of the checkouts in the list, or open a folder.", useIt: false, checkout: null };
+    return { text: "This folder is not a git repository. Select one of the checkouts in the list, or open a folder.", useIt: false, checkout: null, makeRepo: false };
   }
   return {
     text: "This folder is not a git repository, so it cannot be a project yet. To make it one, run `git init` in it, make a first commit and add a remote.",
     useIt: false,
     checkout: null,
+    makeRepo: true,
   };
 }
