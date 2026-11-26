@@ -113,15 +113,37 @@ describe("script output", () => {
 
 describe("preflight", () => {
   it("passes when everything is there and says how to fix what is not", async () => {
-    const { runner, fake } = await setup();
+    const { base, home, fake } = await setup();
+    // A PATH that holds the four tools as stand-ins and nothing else. What is found and what is missing then cannot depend on what the
+    // machine has installed: a CI runner has tmux and jq, and a minimal machine has neither.
+    const only = path.join(base, "only-bin");
+    await mkdir(only);
+    for (const tool of ["tmux", "treehouse", "jq", "git"]) {
+      await writeFile(path.join(only, tool), "#!/bin/sh\nexit 0\n");
+      await chmod(path.join(only, tool), 0o755);
+    }
+    const runner = new FirstmateRunner({ home, root: fake.root, env: { PATH: only, HOME: base }, tmuxDir: path.join(base, "tmux"), sleep: noSleep });
+
     const ok = await runner.preflight();
     expect(ok.filter((c) => c.required && !c.ok)).toEqual([]);
     expect(ok.map((c) => c.id)).toEqual(expect.arrayContaining(["firstmate", "tmux", "treehouse", "jq", "git", "harness"]));
 
-    await rm(path.join(fake.bin, "tmux"));
-    const missing = (await runner.preflight()).find((c) => c.id === "tmux");
-    expect(missing).toMatchObject({ ok: false, required: true });
-    expect(missing?.detail).toContain("brew install tmux");
+    const hints: Record<string, string> = {
+      tmux: "brew install tmux",
+      treehouse: "go install github.com/kunchenguid/treehouse/v3@latest",
+      jq: "brew install jq",
+      git: "Install git",
+    };
+    for (const [tool, hint] of Object.entries(hints)) {
+      await rm(path.join(only, tool));
+      const missing = (await runner.preflight()).find((c) => c.id === tool);
+      expect(missing, tool).toMatchObject({ ok: false, required: true });
+      expect(missing?.detail, tool).toContain(hint);
+      // Only the one that was taken away is reported missing.
+      expect((await runner.preflight()).filter((c) => c.required && !c.ok).map((c) => c.id), tool).toEqual([tool]);
+      await writeFile(path.join(only, tool), "#!/bin/sh\nexit 0\n");
+      await chmod(path.join(only, tool), 0o755);
+    }
   });
 
   it("reports a firstmate that is not cloned and points at the setup command", async () => {
