@@ -1,6 +1,6 @@
 import { stat } from "node:fs/promises";
 import path from "node:path";
-import { checkGateReadiness } from "../gate";
+import { type GateReadiness, checkGateReadiness } from "../gate";
 import { FactoryError } from "../errors";
 import type { GatePrep, PreflightCheck } from "../missions/types";
 import type { Project } from "../schemas";
@@ -38,6 +38,30 @@ export class GateSetup implements GatePrep {
     // The daemon comes first: `init` starts one itself otherwise, and on macOS that installs a launchd agent.
     await this.opts.daemon.ensure();
     if (readiness.checks.find((c) => c.id === "gate-installed")?.status !== "pass") await this.opts.client.init(projectDir);
+  }
+
+  /**
+   * Gets a clone ready for the gate when a person asks for it, instead of when the first build starts. It does what `ensure` does, but a check that
+   * fails is an answer and not an error: what the factory cannot fix is handed back for the person to see. Nothing is started while one fails.
+   * `did` says what was done this time, and is empty when all of it was there already.
+   */
+  async prepare(project: Project, projectDir: string): Promise<{ installed: boolean; readiness: GateReadiness; did: string[] }> {
+    const env = this.opts.gitEnv;
+    const before = await checkGateReadiness(project, projectDir, { checkout: "factory-clone", env });
+    if (before.checks.some((c) => c.status === "fail")) return { installed: false, readiness: before, did: [] };
+
+    const did: string[] = [];
+    if (!(await this.opts.daemon.running().catch(() => false))) {
+      await this.opts.daemon.ensure();
+      did.push("Started the factory's own no-mistakes daemon");
+    }
+    const ranInit = before.checks.find((c) => c.id === "gate-installed")?.status !== "pass";
+    if (ranInit) await this.opts.client.init(projectDir);
+    const readiness = await checkGateReadiness(project, projectDir, { checkout: "factory-clone", env });
+    const installed = readiness.checks.find((c) => c.id === "gate-installed")?.status === "pass";
+    // Said only when it can be seen: a tool that exits with success and registers nothing has not set anything up.
+    if (ranInit && installed) did.push("Registered the clone with no-mistakes");
+    return { installed, readiness, did };
   }
 
   async preflight(): Promise<PreflightCheck[]> {

@@ -17,11 +17,13 @@ import {
   FirstmateRunner,
   GLOBAL_SCOPE,
   GateService,
+  type GateProjectSetup,
   GithubClient,
   type MissionRunner,
   NoMistakesClient,
   type PipelineEvent,
   PipelineService,
+  ProjectGateSetup,
   STAGE_IDS,
   SkillScopeSchema,
   type SkillScope,
@@ -32,6 +34,7 @@ import {
   adoptSkill,
   checkGateReadiness,
   claudeConfigDir,
+  createGate,
   createAccountItem,
   createSkill,
   defaultGlobalSkillsDir,
@@ -94,6 +97,8 @@ export interface AppOptions {
   pipeline?: PipelineService;
   /** Reads the review gate and sends decisions to the worker. Defaults to one that uses the no-mistakes on the PATH. */
   gate?: GateService;
+  /** Sets a project's gate up on request, in the factory's own clone. Defaults to one that uses the no-mistakes on the PATH. */
+  gateSetup?: GateProjectSetup;
   /** Takes a screenshot of a web address for a reference. Defaults to the Chrome on this machine. */
   captureScreenshot?: (url: string) => Promise<Buffer>;
   /** The merged timeline of GitHub Actions runs and factory events. Defaults to one that uses the gh on the PATH. */
@@ -178,6 +183,7 @@ const GithubDiscoverBody = z.object({ scope: SkillScopeSchema, source: z.string(
 const GithubImportBody = z.object({ scope: SkillScopeSchema, source: z.string().min(1).max(300), names: z.array(z.string().max(100)).min(1).max(100) }).strict();
 const NewProjectBody = z.object({ path: z.string().min(1).max(4096), name: z.string().max(100).optional() }).strict();
 const FoldersQuery = z.object({ path: z.string().max(4096).optional(), hidden: z.enum(["0", "1"]).optional() }).strict();
+const GateSetupBody = z.object({ acknowledge: z.literal(true) }).strict();
 const SetupMissionsBody = z.object({ acknowledge: z.literal(true) }).strict();
 const ConfirmBody = z.object({ acknowledge: z.literal(true), permission_mode: z.enum(["auto", "skip-permissions"]).optional() }).strict();
 
@@ -214,6 +220,18 @@ export function createApp(opts: AppOptions): Hono {
   const claude = opts.claude ?? { configDir: claudeConfigDir(), login: new ClaudeLoginReader() };
   const account: AccountContext = { home, configDir: claude.configDir };
   const gate = opts.gate ?? new GateService({ home, client: new NoMistakesClient({ home }), pipeline, runner });
+  const gateSetup =
+    opts.gateSetup ??
+    (() => {
+      const { client, setup } = createGate(home, { skillsDir: ctx.globalDir });
+      const clones = {
+        prepareClone: (project: Parameters<NonNullable<MissionRunner["prepareClone"]>>[0]) => {
+          if (!runner.prepareClone) throw new FactoryError("missions-unavailable", "This runner has no clone of the project to set the gate up in");
+          return runner.prepareClone(project);
+        },
+      };
+      return new ProjectGateSetup({ home, clones, setup, client });
+    })();
   const app = new Hono();
 
   app.use("*", securityHeaders());
@@ -268,6 +286,16 @@ export function createApp(opts: AppOptions): Hono {
     const checkout = (await getLocalPaths(home))[name];
     if (!checkout) throw new FactoryError("project-invalid", `${name} has no checkout on this machine`);
     return c.json(await checkGateReadiness(project, checkout, { checkout: "user-checkout" }));
+  });
+
+  // Sets the gate up in the factory's own clone of the project, when the person asks: the clone, a git identity in it, the daemon and `no-mistakes init`.
+  // The person's checkout is never changed. What only they can fix, such as a missing origin, comes back as a check that still fails.
+  app.post("/api/projects/:name/gate/setup", async (c) => {
+    await body(c, GateSetupBody);
+    const name = c.req.param("name");
+    const project = (await listProjects(home)).find((p) => p.name === name);
+    if (!project) throw new FactoryError("project-invalid", `Unknown project: ${name}`);
+    return c.json(await gateSetup.setUp(project));
   });
 
   registerReferenceRoutes(app, { home, capture: opts.captureScreenshot });

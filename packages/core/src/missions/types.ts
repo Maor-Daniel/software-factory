@@ -50,4 +50,6 @@ export interface MissionRunner {
   /** The scout's report, if it wrote one. */
   readReport(task: string): Promise<string | null>;
   snapshot(): Promise<FleetSnapshot>;
+  /** Makes the project's clone, the one workers branch from, and says where it is. A runner that has no such clone leaves this out. */
+  prepareClone?(project: Project): Promise<string>;
 }

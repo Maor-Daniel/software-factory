@@ -160,6 +160,13 @@ How it works:
   A missing credential helper for an https origin is only a warning.
   The Projects screen shows the same checks.
 - Then it runs `no-mistakes init --skip-user-skill` in that clone, and never in your own checkout.
+- Each failing readiness check names the command that fixes it, shown as code on the Projects screen.
+- The Projects screen has a Set up the gate button for a project whose gate is not ready or not set up yet, so none of this has to wait for the first build.
+  It says what it will do and asks first.
+  Then it does what a build would do, in the factory's own folders: it makes the clone, copies your git name and email into it when only your checkout has them, starts the factory's daemon and runs `no-mistakes init` in the clone.
+  It never pushes, never edits your checkout and never changes your own git settings.
+  A check that only you can fix, such as a missing origin or a branch that was never pushed, stays marked as failing, and the result says so.
+  The same step is `POST /api/projects/<name>/gate/setup`, which needs the token and a plain `{"acknowledge": true}`.
 - Workers run the gate through the `/no-mistakes` skill.
   `missions status` says whether it is in your skill folder, and `no-mistakes init` without `--skip-user-skill` installs it.
 - The factory never reads or stores a git credential.

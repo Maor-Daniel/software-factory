@@ -8,6 +8,7 @@ import {
   GithubClient,
   MissionSupervisor,
   PipelineService,
+  ProjectGateSetup,
   createGate,
   defaultGlobalSkillsDir,
   firstmateHome,
@@ -56,6 +57,8 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
   });
 
   const gate = new GateService({ home: opts.home, client: noMistakes, pipeline, runner });
+  // The same client, daemon and runner as the builds use, so a gate set up by hand and one set up by a build are the same thing.
+  const projectGate = new ProjectGateSetup({ home: opts.home, clones: runner, setup: gateSetup, client: noMistakes });
   const activity = new ActivityService({ home: opts.home, github: new GithubClient(), publish: (e) => hub.publish({ type: e.type, data: e.data }) });
 
   // Whether firstmate has any task in flight, so the watcher is only armed when there is something to watch.
@@ -90,6 +93,7 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
     runner,
     pipeline,
     gate,
+    gateSetup: projectGate,
     activity,
     supervisorStatus: () => supervisor.status(),
   });

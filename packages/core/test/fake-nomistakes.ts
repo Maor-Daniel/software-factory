@@ -13,6 +13,8 @@ import { type FactoryHome, nmHome } from "../src";
  *   cwd.map                           lines "<cwd> <run>" for `axi status` run in a checkout
  *   rounds.<run>.<step>.json          `axi rounds --step <step> --run <run> --json`
  *   logs.<run>.<step>.toon            `axi logs --step <step> --run <run>`
+ *   init-fails                        `init` exits with an error
+ *   init-registers-nothing            `init` says it worked but adds no remote
  *   calls.log                         every call, one tab separated line
  */
 const SCRIPT = `#!/bin/bash
@@ -40,6 +42,7 @@ case "$1" in
     esac ;;
   init)
     if [ -e "$F/init-fails" ]; then echo "error: init failed" >&2; exit 1; fi
+    if [ -e "$F/init-registers-nothing" ]; then echo "Gate initialized"; exit 0; fi
     git remote add no-mistakes "$NM_HOME/repos/fake.git" 2>/dev/null
     echo "Gate initialized"; exit 0 ;;
   axi)

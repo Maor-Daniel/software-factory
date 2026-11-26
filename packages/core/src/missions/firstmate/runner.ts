@@ -90,7 +90,7 @@ export interface RunnerOptions {
   exec?: ExecFn;
   /** Base environment, for tests. */
   env?: NodeJS.ProcessEnv;
-  /** Where the tmux server's socket lives. Defaults to a short folder under /tmp; tests point it into their own temp folder. */
+  /** Where the tmux server's socket lives. Defaults to a short folder under /tmp. Tests point it into their own temp folder. */
   tmuxDir?: string;
   /** The firstmate commit the contract was verified against. Defaults to FIRSTMATE_PINNED. */
   pinned?: string;
@@ -236,6 +236,11 @@ export class FirstmateRunner implements MissionRunner {
    * Workers branch from a clone kept in firstmate's home, never from the user's own checkout.
    * Creating it is serialised per project, so two dispatches at once cannot both try to clone, and a failed clone leaves nothing behind.
    */
+  /** Makes the clone workers branch from when it is not there yet, and says where it is. Setting the gate up asks for it before any build. */
+  prepareClone(project: Project): Promise<string> {
+    return this.ensureProjectClone(project);
+  }
+
   private ensureProjectClone(project: Project): Promise<string> {
     return serial(`${this.fmHome}\0clone\0${project.name}`, async () => {
       const checkout = (await getLocalPaths(this.home))[project.name];
@@ -264,7 +269,7 @@ export class FirstmateRunner implements MissionRunner {
         await git(["remote", "set-url", "origin", project.remote], dest);
       } catch (err) {
         if (existing) {
-          // An empty folder that was there before stays; only what the clone put in it goes.
+          // An empty folder that was there before stays. Only what the clone put in it goes.
           for (const name of await readdir(dest).catch(() => [] as string[])) await rm(path.join(dest, name), { recursive: true, force: true });
         } else {
           await rm(dest, { recursive: true, force: true });

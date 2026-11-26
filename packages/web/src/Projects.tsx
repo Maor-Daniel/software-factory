@@ -1,7 +1,10 @@
-import type { GateReadiness, Project } from "@factory/core";
+import type { GateReadiness, GateSetUpResult, Project } from "@factory/core";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
+import { CodeText } from "./CodeText";
+import { needsSetup, setupOutcome } from "./gate-ui";
 import { ProjectDialog } from "./ProjectDialog";
+import { SetupGateDialog } from "./SetupGateDialog";
 import { errorMessage } from "./skills-ui";
 
 interface ProjectsResponse {
@@ -21,12 +24,34 @@ const CHECK_LABEL = {
 
 const CHECK_CLASS = { pass: "badge-soft badge-success", warn: "badge-soft badge-warning", fail: "badge-soft badge-error" } as const;
 
+/** What setting the gate up did this time, and what is still left for the person. */
+function SetupResult({ result }: { result: GateSetUpResult }) {
+  const out = setupOutcome(result);
+  return (
+    <div role="status" className={`alert ${out.tone === "success" ? "alert-success" : "alert-warning"} alert-soft text-sm`}>
+      {/* One child: an alert lays its children out side by side. */}
+      <div className="min-w-0 space-y-1">
+        <div>{out.text}</div>
+        {out.steps.length > 0 ? (
+          <ul className="list-disc pl-5">
+            {out.steps.map((step) => (
+              <li key={step}>{step}</li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 export function Projects() {
   const [data, setData] = useState<ProjectsResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [gate, setGate] = useState<Record<string, GateReadiness | "loading" | { error: string }>>({});
   const [adding, setAdding] = useState(false);
   const [added, setAdded] = useState<string | null>(null);
+  const [settingUp, setSettingUp] = useState<Project | null>(null);
+  const [outcome, setOutcome] = useState<Record<string, GateSetUpResult>>({});
 
   const load = useCallback(async () => {
     try {
@@ -43,6 +68,8 @@ export function Projects() {
 
   async function check(name: string) {
     setGate((g) => ({ ...g, [name]: "loading" }));
+    // What setting up said belongs to the answer it was given for, and a new check replaces that.
+    setOutcome(({ [name]: _gone, ...rest }) => rest);
     try {
       const result = await api<GateReadiness>(`/api/projects/${encodeURIComponent(name)}/gate`);
       setGate((g) => ({ ...g, [name]: result }));
@@ -132,15 +159,27 @@ export function Projects() {
                     <div className={`text-sm font-medium ${g.ready ? "text-success" : "text-error"}`}>
                       {g.ready ? "Ready for the no-mistakes gate" : "Not ready for the no-mistakes gate"}
                     </div>
+                    {outcome[p.name] ? <SetupResult result={outcome[p.name] as GateSetUpResult} /> : null}
                     <ul className="divide-y divide-base-200">
                       {g.checks.map((c) => (
                         <li key={c.id} className="flex flex-wrap items-start gap-3 py-2 text-sm">
                           <span className={`badge ${CHECK_CLASS[c.status]} w-14 justify-center`}>{c.status}</span>
                           <span className="w-44 font-medium">{CHECK_LABEL[c.id]}</span>
-                          <span className="min-w-0 flex-1 opacity-80">{c.detail}</span>
+                          {/* On a narrow screen the description gets a line of its own, instead of a sliver beside the label. */}
+                          <span className="min-w-0 basis-full opacity-80 sm:flex-1 sm:basis-0">
+                            <CodeText text={c.detail} />
+                          </span>
                         </li>
                       ))}
                     </ul>
+                    {checkout && needsSetup(g) && p.delivery_mode === "no-mistakes" ? (
+                      <div className="flex flex-wrap items-center gap-3 pt-1">
+                        <button type="button" className="btn btn-sm btn-primary" onClick={() => setSettingUp(p)}>
+                          Set up the gate
+                        </button>
+                        <span className="text-xs opacity-60">Done in the factory&apos;s own clone. Your checkout is not changed.</span>
+                      </div>
+                    ) : null}
                   </div>
                 ) : null}
               </div>
@@ -148,6 +187,18 @@ export function Projects() {
           );
         })}
       </div>
+
+      {settingUp ? (
+        <SetupGateDialog
+          project={settingUp}
+          checkout={data?.checkouts[settingUp.name] ?? ""}
+          onClose={() => setSettingUp(null)}
+          onDone={(result) => {
+            setGate((g) => ({ ...g, [settingUp.name]: result.readiness }));
+            setOutcome((o) => ({ ...o, [settingUp.name]: result }));
+          }}
+        />
+      ) : null}
 
       {adding ? (
         <ProjectDialog

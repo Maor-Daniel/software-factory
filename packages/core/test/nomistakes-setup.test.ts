@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
-import { mkdir, realpath, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { FactoryHome, GateDaemon, GateSetup, NoMistakesClient, type Project } from "../src";
+import { FactoryHome, GateDaemon, GateSetup, NoMistakesClient, type Project, ProjectGateSetup, projectCloneDir, setLocalPath } from "../src";
 import { testPath } from "./fake-firstmate";
 import { type FakeNoMistakes, fakeNoMistakes } from "./fake-nomistakes";
 import { cleanupTempDirs, tempDir } from "./helpers";
@@ -45,7 +45,7 @@ async function setup(opts: { identity?: boolean; mode?: Project["delivery_mode"]
   const skillsDir = path.join(base, "claude", "skills");
   const gate = new GateSetup({ home, client, daemon, skillsDir, gitEnv });
   const project: Project = { name: "acme-web", remote: origin, default_branch: "main", delivery_mode: opts.mode ?? "no-mistakes", skills: [] };
-  return { base, home, fake, client, daemon, gate, project, clone, skillsDir };
+  return { base, home, fake, client, daemon, gate, project, clone, skillsDir, gitEnv, origin };
 }
 
 const calls = async (fake: FakeNoMistakes) => (await fake.calls()).map((c) => c.slice(1).join(" "));
@@ -183,5 +183,205 @@ describe("GateSetup.preflight", () => {
     await writeFile(path.join(skillsDir, "no-mistakes", "SKILL.md"), "---\nname: no-mistakes\n---\n");
     checks = await gate.preflight();
     expect(Object.fromEntries(checks.map((c) => [c.id, c.ok]))).toEqual({ "no-mistakes": true, "gate-daemon": true, "no-mistakes-skill": true });
+  });
+});
+
+describe("GateSetup.prepare", () => {
+  it("starts the daemon and registers the clone, says what it did, and does nothing the second time", async () => {
+    const { gate, project, clone, fake } = await setup();
+    const first = await gate.prepare(project, clone);
+    expect(first.installed).toBe(true);
+    expect(first.did).toEqual(["Started the factory's own no-mistakes daemon", "Registered the clone with no-mistakes"]);
+    expect(first.readiness.checks.find((c) => c.id === "gate-installed")?.status).toBe("pass");
+    const order = await calls(fake);
+    expect(order.indexOf("init --skip-user-skill")).toBeGreaterThan(order.indexOf("daemon run"));
+
+    const again = await gate.prepare(project, clone);
+    expect(again).toMatchObject({ installed: true, did: [] });
+    const after = await calls(fake);
+    expect(after.filter((c) => c === "daemon run")).toHaveLength(1);
+    expect(after.filter((c) => c.startsWith("init"))).toHaveLength(1);
+  });
+
+  it("only registers the clone when the daemon is already running, and only starts the daemon when the clone is registered", async () => {
+    const a = await setup();
+    await a.daemon.ensure();
+    expect((await a.gate.prepare(a.project, a.clone)).did).toEqual(["Registered the clone with no-mistakes"]);
+
+    const b = await setup();
+    await sh("git", ["-C", b.clone, "remote", "add", "no-mistakes", path.join(b.base, "gate.git")]);
+    expect((await b.gate.prepare(b.project, b.clone)).did).toEqual(["Started the factory's own no-mistakes daemon"]);
+    expect((await calls(b.fake)).filter((c) => c.startsWith("init"))).toEqual([]);
+  });
+
+  it("hands back a check that fails as an answer, and starts nothing while one does", async () => {
+    const { gate, project, clone, fake } = await setup({ identity: false });
+    const res = await gate.prepare(project, clone);
+    expect(res.installed).toBe(false);
+    expect(res.did).toEqual([]);
+    expect(res.readiness.ready).toBe(false);
+    expect(res.readiness.checks.find((c) => c.id === "committer-identity")).toMatchObject({ status: "fail", detail: expect.stringContaining("`git config --global user.name") });
+    expect(await fake.calls()).toEqual([]);
+  });
+
+  it("reports a failed init as an error, with the daemon left up for the next try", async () => {
+    const { gate, project, clone, fake, daemon } = await setup();
+    await fake.put("init-fails", "");
+    await expect(gate.prepare(project, clone)).rejects.toMatchObject({ code: "gate-failed", message: expect.stringContaining("init failed") });
+    expect(await daemon.running()).toBe(true);
+  });
+
+  it("does not say a clone is registered, or call the gate installed, when init succeeded but registered nothing", async () => {
+    const { gate, project, clone, fake } = await setup();
+    await fake.put("init-registers-nothing", "");
+    const res = await gate.prepare(project, clone);
+    expect(res.installed).toBe(false);
+    expect(res.did).toEqual(["Started the factory's own no-mistakes daemon"]);
+    expect(res.readiness.checks.find((c) => c.id === "gate-installed")?.status).toBe("warn");
+  });
+});
+
+describe("ProjectGateSetup", () => {
+  /** A project with a checkout of the person's own, and a stand-in for the runner that makes the factory's clone the way the real one does. */
+  async function projectSetup(opts: { identity?: boolean; mode?: Project["delivery_mode"]; checkoutIdentity?: boolean } = {}) {
+    const s = await setup(opts);
+    const checkout = path.join(s.base, "my-checkout");
+    await sh("git", ["clone", "-q", s.origin, checkout]);
+    if (opts.checkoutIdentity) {
+      await sh("git", ["-C", checkout, "config", "user.name", "Local Name"]);
+      await sh("git", ["-C", checkout, "config", "user.email", "local@example.invalid"]);
+    }
+    await setLocalPath(s.home, s.project.name, checkout);
+    const cloneDir = projectCloneDir(s.home, s.project.name);
+    const made = { count: 0 };
+    const clones = {
+      async prepareClone(project: Project) {
+        made.count++;
+        if (!(await stat(path.join(cloneDir, ".git")).then(() => true, () => false))) {
+          await mkdir(path.dirname(cloneDir), { recursive: true });
+          await sh("git", ["clone", "-q", "--no-hardlinks", "--", checkout, cloneDir]);
+          await sh("git", ["-C", cloneDir, "remote", "set-url", "origin", project.remote]);
+        }
+        return cloneDir;
+      },
+    };
+    const setUp = new ProjectGateSetup({ home: s.home, clones, setup: s.gate, client: s.client, gitEnv: s.gitEnv });
+    return { ...s, checkout, cloneDir, made, setUp, clones };
+  }
+
+  const localConfig = async (dir: string) => (await sh("git", ["-C", dir, "config", "--local", "--list"], { env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1" } })).stdout;
+
+  it("makes the clone, starts the daemon and registers the clone, and says each thing it did", async () => {
+    const { setUp, project, cloneDir, fake } = await projectSetup();
+    const res = await setUp.setUp(project);
+    expect(res.installed).toBe(true);
+    expect(res.clone).toBe(cloneDir);
+    expect(res.did).toEqual([
+      "Cloned your checkout into the factory's own folder",
+      "Started the factory's own no-mistakes daemon",
+      "Registered the clone with no-mistakes",
+    ]);
+    expect(res.readiness.ready).toBe(true);
+    expect((await sh("git", ["-C", cloneDir, "remote"])).stdout.split("\n")).toContain("no-mistakes");
+    // init ran in the factory's clone and nowhere else.
+    expect((await fake.calls()).filter((c) => c[1] === "init").map((c) => c[0])).toEqual([await realpath(cloneDir)]);
+  });
+
+  it("never changes the person's checkout, not its remotes, its settings or its files", async () => {
+    const { setUp, project, checkout } = await projectSetup({ identity: false, checkoutIdentity: true });
+    const before = { remotes: (await sh("git", ["-C", checkout, "remote", "-v"])).stdout, config: await localConfig(checkout), status: (await sh("git", ["-C", checkout, "status", "--porcelain"])).stdout, head: (await sh("git", ["-C", checkout, "rev-parse", "HEAD"])).stdout };
+    await setUp.setUp(project);
+    expect({ remotes: (await sh("git", ["-C", checkout, "remote", "-v"])).stdout, config: await localConfig(checkout), status: (await sh("git", ["-C", checkout, "status", "--porcelain"])).stdout, head: (await sh("git", ["-C", checkout, "rev-parse", "HEAD"])).stdout }).toEqual(before);
+    expect((await sh("git", ["-C", checkout, "remote"])).stdout.split("\n")).not.toContain("no-mistakes");
+  });
+
+  it("copies the git name and email from the checkout into the clone when only the checkout has them", async () => {
+    const { setUp, project, cloneDir } = await projectSetup({ identity: false, checkoutIdentity: true });
+    const res = await setUp.setUp(project);
+    expect(res.installed).toBe(true);
+    expect(res.did).toContain("Copied the git name and email from your checkout into the clone");
+    expect((await sh("git", ["-C", cloneDir, "config", "--local", "user.name"])).stdout.trim()).toBe("Local Name");
+    expect((await sh("git", ["-C", cloneDir, "config", "--local", "user.email"])).stdout.trim()).toBe("local@example.invalid");
+  });
+
+  it("copies both the name and the email when the clone has only one of them", async () => {
+    const { setUp, project, cloneDir, clones } = await projectSetup({ identity: false, checkoutIdentity: true });
+    await clones.prepareClone(project);
+    await sh("git", ["-C", cloneDir, "config", "user.name", "Only A Name"]);
+    const res = await setUp.setUp(project);
+    expect(res.installed).toBe(true);
+    expect(res.did).toContain("Copied the git name and email from your checkout into the clone");
+    expect((await sh("git", ["-C", cloneDir, "config", "--local", "user.name"])).stdout.trim()).toBe("Local Name");
+    expect((await sh("git", ["-C", cloneDir, "config", "--local", "user.email"])).stdout.trim()).toBe("local@example.invalid");
+  });
+
+  it("copies nothing when the checkout has only half an identity, rather than writing an empty one", async () => {
+    const { setUp, project, cloneDir, checkout } = await projectSetup({ identity: false });
+    await sh("git", ["-C", checkout, "config", "user.name", "Name Without Email"]);
+    const res = await setUp.setUp(project);
+    expect(res.installed).toBe(false);
+    expect(res.did).toEqual(["Cloned your checkout into the factory's own folder"]);
+    await expect(sh("git", ["-C", cloneDir, "config", "--local", "user.name"])).rejects.toBeDefined();
+    await expect(sh("git", ["-C", cloneDir, "config", "--local", "user.email"])).rejects.toBeDefined();
+  });
+
+  it("does not copy an identity when git already has one for the clone, and does not touch the global settings", async () => {
+    const { setUp, project, cloneDir, gitEnv } = await projectSetup({ checkoutIdentity: true });
+    const globalBefore = await readFile(gitEnv.GIT_CONFIG_GLOBAL as string, "utf8");
+    const res = await setUp.setUp(project);
+    expect(res.did.join("|")).not.toContain("Copied");
+    await expect(sh("git", ["-C", cloneDir, "config", "--local", "user.name"])).rejects.toBeDefined();
+    expect(await readFile(gitEnv.GIT_CONFIG_GLOBAL as string, "utf8")).toBe(globalBefore);
+  });
+
+  it("does not invent an identity when neither the clone nor the checkout has one, and says it still fails", async () => {
+    const { setUp, project, cloneDir, fake } = await projectSetup({ identity: false });
+    const res = await setUp.setUp(project);
+    expect(res.installed).toBe(false);
+    expect(res.did).toEqual(["Cloned your checkout into the factory's own folder"]);
+    expect(res.readiness.checks.find((c) => c.id === "committer-identity")?.status).toBe("fail");
+    await expect(sh("git", ["-C", cloneDir, "config", "--local", "user.name"])).rejects.toBeDefined();
+    // Nothing was started for a gate that could not work. The only call is the one that asks the tool for its version.
+    expect(await calls(fake)).toEqual(["--version"]);
+  });
+
+  it("does nothing the second time, and starts one daemon and one init for two clicks at once", async () => {
+    const { setUp, project, fake, made } = await projectSetup();
+    const [a, b] = await Promise.all([setUp.setUp(project), setUp.setUp(project)]);
+    expect(a.installed && b.installed).toBe(true);
+    const order = await calls(fake);
+    expect(order.filter((c) => c === "daemon run")).toHaveLength(1);
+    expect(order.filter((c) => c.startsWith("init"))).toHaveLength(1);
+    expect(made.count).toBe(2);
+    const third = await setUp.setUp(project);
+    expect(third.did).toEqual([]);
+  });
+
+  it("refuses a project that does not use the gate, a project with no checkout here and a machine without no-mistakes, each in words", async () => {
+    const direct = await projectSetup({ mode: "direct-pr" });
+    await expect(direct.setUp.setUp(direct.project)).rejects.toMatchObject({ code: "project-invalid", message: expect.stringContaining("direct-pr delivery mode") });
+    expect(direct.made.count).toBe(0);
+
+    const none = await setup();
+    const alone = new ProjectGateSetup({ home: none.home, clones: { prepareClone: async () => none.clone }, setup: none.gate, client: none.client, gitEnv: none.gitEnv });
+    await expect(alone.setUp(none.project)).rejects.toMatchObject({ code: "project-invalid", message: expect.stringContaining("no checkout on this machine") });
+
+    const ready = await projectSetup();
+    const missingTool = new ProjectGateSetup({
+      home: ready.home,
+      clones: { prepareClone: async () => ready.cloneDir },
+      setup: ready.gate,
+      client: new NoMistakesClient({ home: ready.home, env: { PATH: path.join(ready.base, "empty-bin") } }),
+      gitEnv: ready.gitEnv,
+    });
+    await expect(missingTool.setUp(ready.project)).rejects.toMatchObject({ code: "gate-unavailable", message: expect.stringContaining("`go install github.com/kunchenguid/no-mistakes/cmd/no-mistakes@latest`") });
+    expect(await ready.fake.calls()).toEqual([]);
+  });
+
+  it("reports a failed init as an error and leaves the clone it made, so the next try goes on from there", async () => {
+    const { setUp, project, fake, cloneDir } = await projectSetup();
+    await fake.put("init-fails", "");
+    await expect(setUp.setUp(project)).rejects.toMatchObject({ code: "gate-failed", message: expect.stringContaining("init failed") });
+    expect((await stat(path.join(cloneDir, ".git"))).isDirectory()).toBe(true);
   });
 });

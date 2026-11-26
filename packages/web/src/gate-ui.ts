@@ -1,3 +1,5 @@
+import type { GateReadiness, GateSetUpResult } from "@factory/core";
+
 /** How the review gate is shown. Everything here is pure, so it can be tested without a browser. */
 
 export interface Badge {
@@ -93,4 +95,43 @@ export function describeDecision(d: DecisionBody): string {
   if (d.action === "complete-coverage") return "Review the remaining files";
   const fixes = d.findings.length === 1 ? "Fix 1 finding" : `Fix ${d.findings.length} findings`;
   return d.ignore.length === 0 ? fixes : `${fixes}, decline ${d.ignore.length}`;
+}
+
+/** The gate is not ready, or it is ready but not set up in the factory's clone yet: the cases where setting it up is the next step. */
+export function needsSetup(readiness: Pick<GateReadiness, "ready" | "checks">): boolean {
+  return !readiness.ready || readiness.checks.find((c) => c.id === "gate-installed")?.status !== "pass";
+}
+
+/** What setting the gate up does, said before it is done. Every step is in the factory's own clone or its own no-mistakes home. */
+export const SETUP_STEPS: string[] = [
+  "Make a clone of your checkout in the factory's own folder, if there is none yet.",
+  "Copy your git name and email into that clone, when it has none and your checkout does.",
+  "Start the factory's own no-mistakes background process, if it is not running.",
+  "Run `no-mistakes init` in the clone, which adds a remote called no-mistakes there.",
+];
+
+export interface SetupOutcome {
+  tone: "success" | "warning";
+  text: string;
+  /** What was done this time. */
+  steps: string[];
+  /** The checks that still fail, which only the person can fix. */
+  remaining: number;
+}
+
+/** What to tell the person once setting up has run. */
+export function setupOutcome(result: Pick<GateSetUpResult, "installed" | "readiness" | "did">): SetupOutcome {
+  const remaining = result.readiness.checks.filter((c) => c.status === "fail").length;
+  if (result.installed && remaining === 0) {
+    return { tone: "success", text: result.did.length > 0 ? "The gate is set up." : "The gate was already set up.", steps: result.did, remaining };
+  }
+  return {
+    tone: "warning",
+    text:
+      remaining > 0
+        ? `The gate is not set up yet. ${remaining === 1 ? "One check still fails" : `${remaining} checks still fail`}, and only you can fix ${remaining === 1 ? "it" : "them"}. Fix what is marked failing below, then set it up again.`
+        : "The gate is not set up yet.",
+    steps: result.did,
+    remaining,
+  };
 }

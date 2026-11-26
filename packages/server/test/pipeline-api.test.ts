@@ -315,7 +315,12 @@ describe("gate readiness API", () => {
     await gitconfig("");
     const res = await call("GET", "/api/projects/acme-web/gate");
     expect(res.json.ready).toBe(false);
-    expect(res.json.checks.find((c: any) => c.id === "committer-identity")).toMatchObject({ status: "fail", detail: expect.stringContaining("committer name and email") });
+    expect(res.json.checks.find((c: any) => c.id === "committer-identity")).toMatchObject({
+      status: "fail",
+      detail: expect.stringContaining("committer name and email"),
+    });
+    // The detail names the commands that fix it, between backticks, so a screen can show them as code.
+    expect(res.json.checks.find((c: any) => c.id === "committer-identity").detail).toContain("`git config --global user.name \"Your Name\"`");
   });
 
   it("warns, without blocking, when an https origin has no credential helper", async () => {
@@ -323,6 +328,7 @@ describe("gate readiness API", () => {
     await sh("git", ["-C", checkout, "remote", "add", "origin", "https://127.0.0.1:1/acme/web.git"]); // refuses connections at once
     let res = await call("GET", "/api/projects/acme-web/gate");
     expect(res.json.checks.find((c: any) => c.id === "push-credentials")).toMatchObject({ status: "warn", detail: expect.stringContaining("no credential helper") });
+    expect(res.json.checks.find((c: any) => c.id === "push-credentials").detail).toContain("`gh auth setup-git`");
     expect(res.json.checks.find((c: any) => c.id === "origin-absolute").status).toBe("pass");
 
     await gitconfig(`${IDENTITY}[credential "https://127.0.0.1:1"]\n\thelper = !true\n`);
@@ -351,19 +357,21 @@ describe("gate readiness API", () => {
     await repo(bare, false);
     const empty = await call("GET", "/api/projects/acme-web/gate");
     expect(empty.json.ready).toBe(false);
-    expect(empty.json.checks.find((c: any) => c.id === "default-branch-on-origin").detail).toContain("no main branch yet");
+    expect(empty.json.checks.find((c: any) => c.id === "default-branch-on-origin").detail).toContain("no main branch yet. Push it first with `git push -u origin main`");
 
     const checkout = path.join(base, "checkout");
     await sh("git", ["-C", checkout, "remote", "set-url", "origin", "../origin.git"]);
     const relative = await call("GET", "/api/projects/acme-web/gate");
     expect(relative.json.ready).toBe(false);
     expect(relative.json.checks.find((c: any) => c.id === "origin-absolute").detail).toContain("relative path");
+    expect(relative.json.checks.find((c: any) => c.id === "origin-absolute").detail).toContain("`git remote set-url origin <absolute address>`");
   });
 
   it("fails without an origin, and rejects unknown projects and projects without a checkout", async () => {
     await repo(null);
     const none = await call("GET", "/api/projects/acme-web/gate");
     expect(none.json.checks.find((c: any) => c.id === "origin-absolute").status).toBe("fail");
+    expect(none.json.checks.find((c: any) => c.id === "origin-absolute").detail).toContain("`git remote add origin <address of the repository on GitHub>`");
     expect((await call("GET", "/api/projects/nope/gate")).json.code).toBe("project-invalid");
 
     await saveProject(home, { name: "nocheckout", remote: "r" });

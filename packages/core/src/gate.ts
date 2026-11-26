@@ -52,9 +52,9 @@ export async function checkGateReadiness(project: Project, checkout: string, opt
 
   const origin = await git(checkout, ["remote", "get-url", "origin"], env);
   if (!origin.ok || origin.out === "") {
-    checks.push({ id: "origin-absolute", status: "fail", detail: "The checkout has no origin remote" });
+    checks.push({ id: "origin-absolute", status: "fail", detail: "The checkout has no origin remote. Add one with `git remote add origin <address of the repository on GitHub>`" });
   } else if (!isAbsoluteRemote(origin.out)) {
-    checks.push({ id: "origin-absolute", status: "fail", detail: "origin is a relative path. no-mistakes needs an absolute URL or path" });
+    checks.push({ id: "origin-absolute", status: "fail", detail: "origin is a relative path. no-mistakes needs an absolute URL or path. Change it with `git remote set-url origin <absolute address>`" });
   } else {
     checks.push({ id: "origin-absolute", status: "pass", detail: "origin is an absolute URL or path" });
   }
@@ -68,7 +68,7 @@ export async function checkGateReadiness(project: Project, checkout: string, opt
           id: "default-branch-on-origin",
           status: "fail",
           detail: remoteHead.ok
-            ? `origin has no ${branch} branch yet. Push it first, because no-mistakes reads its trusted config from there`
+            ? `origin has no ${branch} branch yet. Push it first with \`git push -u origin ${branch}\`, because no-mistakes reads its trusted config from there`
             : "Could not reach origin to look for the default branch",
         },
   );
@@ -91,7 +91,7 @@ export async function checkGateReadiness(project: Project, checkout: string, opt
       : {
           id: "committer-identity",
           status: "fail",
-          detail: "git has no committer name and email, and the gate's rebase step fails without them. Set user.name and user.email in git's config",
+          detail: "git has no committer name and email, and the gate's rebase step fails without them. Set them with `git config --global user.name \"Your Name\"` and `git config --global user.email you@example.com`",
         },
   );
 
@@ -103,7 +103,7 @@ export async function checkGateReadiness(project: Project, checkout: string, opt
         : {
             id: "push-credentials",
             status: "warn",
-            detail: "git has no credential helper for origin, so the gate's push step may not be able to sign in on its own",
+            detail: "git has no credential helper for origin, so the gate's push step may not be able to sign in on its own. If you use the GitHub CLI, `gh auth setup-git` sets one up",
           },
     );
   } else {
