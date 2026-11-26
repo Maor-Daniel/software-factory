@@ -51,6 +51,15 @@ const NOT_FOUND = /not found|no runs?\b/i;
  * Reads runs from no-mistakes. Everything here is inspection: nothing answers a gate, and nothing changes a run.
  * Answers go through the worker that owns the run (see GateService), as docs/adapter-contracts.md section 6 recommends.
  */
+/**
+ * What `no-mistakes daemon status` says. The real tool exits 0 whether the daemon is up or not and tells which in words:
+ * "  ● daemon running (pid 18233)" or "  ○ daemon not running". "not running" has the word "running" in it, so the words are matched as a phrase.
+ * Taking the other one for a daemon that is up made the factory skip starting its own, and then `init` installed a launchd agent.
+ */
+export function daemonIsUp(code: number, stdout: string): boolean {
+  return code === 0 && /\bdaemon running\b/i.test(stdout);
+}
+
 export class NoMistakesClient {
   readonly env: NodeJS.ProcessEnv;
   private readonly exec: ExecFn;
@@ -98,7 +107,7 @@ export class NoMistakesClient {
     const now = Date.now();
     if (!fresh && this.daemonSeen && now - this.daemonSeen.at < 3000) return this.daemonSeen.up;
     const res = await this.run(["daemon", "status"]);
-    const up = res.code === 0 && /running/i.test(res.stdout);
+    const up = daemonIsUp(res.code, res.stdout);
     this.daemonSeen = { at: now, up };
     return up;
   }

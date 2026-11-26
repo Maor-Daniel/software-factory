@@ -121,7 +121,7 @@ no-mistakes doctor           # human text, ANSI colours; fixture nm-doctor.txt
 
 `doctor` checks git, gh, az, a data dir, the DB, the daemon, nine agent binaries, and finally
 `gate validation: claude is runnable`. It is the right probe for `factory doctor`, but parse it by the leading
-glyph (`✓` ok, `–` optional-missing, `✗` failure) after stripping ANSI; there is no JSON mode. Exit status
+glyph (`✓` ok, a short dash for optional-missing, `✗` failure) after stripping ANSI; there is no JSON mode. Exit status
 was 0 on a healthy host. A run **fails before step 1** if no pipeline agent is runnable.
 
 ### 2.2 Daemon
@@ -135,6 +135,8 @@ was 0 on a healthy host. A run **fails before step 1** if no pipeline agent is r
   NM_HOME=... NO_MISTAKES_TELEMETRY=off no-mistakes daemon run     # hidden command, blocks
   no-mistakes daemon status        # "  ● daemon running (pid 18233)", exit 0
   ```
+  `daemon status` exits 0 whether the daemon runs or not, and says which in words: `  ● daemon running (pid 18233)` or
+  `  ○ daemon not running`. Read the words, not the exit code, and not the word "running" alone: "not running" has it too.
   `daemon run` has a `--root` flag equal to setting `NM_HOME`. The daemon resolves its `PATH` from the user's
   login shell, so agent binaries must be on that PATH.
 - If you let `init`/`axi run` start it, a launchd agent `com.kunchenguid.no-mistakes.daemon.<suffix>` is

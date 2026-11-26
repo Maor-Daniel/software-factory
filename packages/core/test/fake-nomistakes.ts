@@ -29,7 +29,8 @@ case "$1" in
   --version) echo "no-mistakes version v1.111.0 (unknown) unknown"; exit 0 ;;
   daemon)
     case "$2" in
-      status) if [ -e "$F/daemon-up" ]; then echo "  ● daemon running (pid 4242)"; exit 0; else echo "  ○ daemon not running"; exit 1; fi ;;
+      # Like the real tool, which exits 0 whether the daemon runs or not and says which in words.
+      status) if [ -e "$F/daemon-up" ]; then echo "  ● daemon running (pid 4242)"; exit 0; else echo "  ○ daemon not running"; exit 0; fi ;;
       run)
         if [ -e "$F/daemon-refuses" ]; then echo "daemon: cannot start" >&2; exit 1; fi
         if [ -e "$F/daemon-hangs" ]; then sleep 2; exit 0; fi

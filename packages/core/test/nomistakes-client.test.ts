@@ -2,7 +2,7 @@ import { chmod, mkdir, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { FactoryHome, NoMistakesClient, gateEnv, nmHome, socketPathProblem } from "../src";
+import { daemonIsUp, FactoryHome, NoMistakesClient, gateEnv, nmHome, socketPathProblem } from "../src";
 import { testPath } from "./fake-firstmate";
 import { fakeNoMistakes } from "./fake-nomistakes";
 import { readFixture } from "./fixtures";
@@ -192,5 +192,28 @@ describe("NoMistakesClient", () => {
     expect((await fake.calls()).filter((c) => c[1] === "daemon")).toHaveLength(1);
     await client.daemonRunning(true);
     expect((await fake.calls()).filter((c) => c[1] === "daemon")).toHaveLength(2);
+  });
+});
+
+describe("daemonIsUp", () => {
+  it("reads the words the real tool prints, because it exits 0 whether the daemon is up or not", () => {
+    expect(daemonIsUp(0, "  \u25cf daemon running (pid 18233)\n")).toBe(true);
+    expect(daemonIsUp(0, "  \u25cb daemon not running\n")).toBe(false);
+    expect(daemonIsUp(0, "  \u25cb daemon not running")).toBe(false);
+    // A capital letter at the start of the sentence is the same words.
+    expect(daemonIsUp(0, "  \u25cf Daemon running (pid 18233)")).toBe(true);
+    expect(daemonIsUp(0, "  \u25cb Daemon not running")).toBe(false);
+  });
+
+  it("says no for a failed command, whatever it printed, and for nothing printed", () => {
+    expect(daemonIsUp(1, "  \u25cf daemon running (pid 18233)")).toBe(false);
+    expect(daemonIsUp(1, "  \u25cb daemon not running")).toBe(false);
+    expect(daemonIsUp(0, "")).toBe(false);
+    expect(daemonIsUp(0, "daemon socket path /x is 117 bytes, over the 103-byte limit for Unix sockets on this platform")).toBe(false);
+  });
+
+  it("does not mistake a sentence that only mentions the word running for a daemon that is up", () => {
+    expect(daemonIsUp(0, "runs are running, the daemon is not")).toBe(false);
+    expect(daemonIsUp(0, "3 runs running")).toBe(false);
   });
 });
