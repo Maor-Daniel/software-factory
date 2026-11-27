@@ -732,11 +732,14 @@ describe("the Claude account in the preflight", () => {
       return ctx;
     }
 
-    it("is not asked about while the factory supervises", async () => {
+    it("is not listed in the preflight while the factory supervises, but can be asked for on its own, to decide whether it may be turned on", async () => {
       const { runner } = await withClaude(SUBSCRIPTION);
       const checks = await runner.preflight();
       expect(byId(checks, "first-mate-claude")).toBeUndefined();
       expect(byId(checks, "first-mate-scripts")).toBeUndefined();
+      const own = await runner.firstMateChecks();
+      expect(byId(own, "first-mate-claude")).toMatchObject({ ok: true, required: true });
+      expect(byId(own, "first-mate-scripts")).toMatchObject({ ok: false, required: true, detail: expect.stringContaining("fm-inbox.sh") });
     });
 
     it("needs Claude Code and firstmate's inbox and session-start scripts, and says so when they are there", async () => {

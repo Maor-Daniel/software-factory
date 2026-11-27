@@ -47,11 +47,22 @@ export class PrimaryKeeper {
   private failures = 0;
   private state: PrimaryState | null = null;
   private lastError: string | null = null;
+  private holdUntil = 0;
 
   constructor(private readonly opts: KeeperOptions) {}
 
   private now(): number {
     return (this.opts.now ?? Date.now)();
+  }
+
+  /**
+   * Asks for the first mate to run for a while even though no task is in flight, as when someone has left it a note and it has to be up to read it.
+   * It looks at once, and after that the idle grace time runs from the end of the hold.
+   */
+  wake(forMs: number = this.opts.graceMs ?? DEFAULT_GRACE_MS): Promise<void> {
+    this.holdUntil = this.now() + forMs;
+    this.retryAt = 0;
+    return this.tick();
   }
 
   /** The last setting read, which is what the supervisor asks before it arms the factory's own watcher. */
@@ -97,7 +108,7 @@ export class PrimaryKeeper {
     try {
       this.enabled = await this.opts.enabled();
       if (!this.enabled) return await this.switchedOff();
-      if (this.opts.wanted()) {
+      if (this.opts.wanted() || this.now() < this.holdUntil) {
         this.idleSince = null;
         if (this.now() < this.retryAt) return;
         const status = await this.opts.primary.ensureRunning();

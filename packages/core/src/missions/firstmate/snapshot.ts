@@ -31,6 +31,19 @@ export const SnapshotTaskSchema = z
       .passthrough()
       .nullable()
       .optional(),
+    /**
+     * What the task is waiting on, as firstmate reads its status log. The summaries are the worker's own words, so they are shown as text
+     * when someone looks and are never kept.
+     */
+    hints: z
+      .object({
+        pending_decision: z.boolean().optional(),
+        blocked_event: z.boolean().optional(),
+        open_decisions: z.array(z.object({ key: z.string(), verb: z.string(), summary: z.string().nullable().optional() }).passthrough()).optional(),
+      })
+      .passthrough()
+      .nullable()
+      .optional(),
     /** Liveness hint only. For a raw-command worker it stays "unknown" even when the task is done. */
     current_state: z.object({ state: z.string() }).passthrough().nullable().optional(),
     pr: z.object({ url: z.string().nullable().optional() }).passthrough().nullable().optional(),

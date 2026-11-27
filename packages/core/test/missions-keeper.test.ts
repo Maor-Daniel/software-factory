@@ -209,6 +209,44 @@ describe("PrimaryKeeper", () => {
     expect(slow.log).toEqual(["ensure"]);
   });
 
+  it("can be asked to hold the first mate up for a while with no work, and the idle time runs from the end of that hold", async () => {
+    const { keeper, log, t } = setup({ wanted: false, graceMs: 600_000 });
+    await keeper.wake(60_000);
+    expect(log).toEqual(["ensure"]);
+    t.now += 59_000;
+    await keeper.tick();
+    t.now += 700_000; // well past the grace time, but the first look after the hold is what starts the idle time
+    await keeper.tick();
+    expect(log).toEqual(["ensure", "ensure"]);
+    expect(log).not.toContain("stop");
+    t.now += 599_000;
+    await keeper.tick();
+    expect(log).not.toContain("stop");
+    t.now += 1000;
+    await keeper.tick();
+    expect(log.at(-1)).toBe("stop");
+  });
+
+  it("holds for the idle grace time when it is not told how long, and does not wait out a backoff", async () => {
+    const { keeper, log, fake, t } = setup({ wanted: false, graceMs: 600_000 });
+    fake.fail = new Error("boom");
+    await keeper.wake();
+    expect(keeper.status().failures).toBe(1);
+    fake.fail = null;
+    await keeper.wake(); // asked again: no waiting for the backoff
+    expect(keeper.status()).toMatchObject({ failures: 0, state: "running" });
+    t.now += 599_000;
+    await keeper.tick();
+    expect(log).not.toContain("stop"); // still held
+    expect(log.filter((l) => l === "ensure").length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("does not hold the first mate up when the settings do not ask for one", async () => {
+    const { keeper, log } = setup({ enabled: false, wanted: false });
+    await keeper.wake();
+    expect(log).toEqual([]);
+  });
+
   it("runs its own loop, and stops it", async () => {
     const log: string[] = [];
     const quick = new PrimaryKeeper({

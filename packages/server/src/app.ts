@@ -10,6 +10,7 @@ import {
   type DetectOptions,
   type ErrorCode,
   FactoryError,
+  type FirstMateService,
   type FactoryHome,
   FIRSTMATE_PINNED,
   FIRSTMATE_REPO,
@@ -111,6 +112,8 @@ export interface AppOptions {
   claude?: { configDir: string; login: ClaudeLoginReader };
   /** Reports the state of the background loop that follows firstmate. */
   supervisorStatus?: () => SupervisorStatus | null;
+  /** The first mate: whether it is on, what the person has told it, and what the workers are waiting on. Not there when the runner is not firstmate. */
+  firstMate?: FirstMateService;
   version?: string;
   /** Where to look for the outside tools whose versions are pinned. Tests point it at stand-ins. */
   tools?: DetectOptions;
@@ -150,6 +153,8 @@ const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503>> = {
   "gate-failed": 502,
 };
 
+const FirstMateMessageBody = z.object({ text: z.string().min(1).max(2000) }).strict();
+const FirstMateEnableBody = z.object({ acknowledge: z.literal(true) }).strict();
 const SaveBody = z.object({ content: z.string() }).strict();
 const InstallBody = z.object({ overwrite: z.boolean().optional() }).strict();
 const UninstallBody = z.object({ force: z.boolean().optional() }).strict();
@@ -578,6 +583,31 @@ export function createApp(opts: AppOptions): Hono {
   });
 
   // Real workers edit trust entries in ~/.claude.json and run unattended. This is where the user says that is fine.
+  // ---- the first mate -------------------------------------------------------------------------------------------
+
+  const firstMate = () => {
+    if (!opts.firstMate) throw new FactoryError("missions-unavailable", "The first mate is not available here: it needs firstmate to run the missions");
+    return opts.firstMate;
+  };
+  app.get("/api/first-mate", async (c) => c.json(await firstMate().view()));
+  // The person's own words, left for the first mate. It reads them when it next looks, and the reply comes back with the messages.
+  app.post("/api/first-mate/messages", async (c) => {
+    const { text } = await body(c, FirstMateMessageBody);
+    return c.json(await firstMate().send(text), 201);
+  });
+  // Turning it on needs the acknowledgement of what it is, like turning real workers on. Turning it off is always allowed.
+  app.post("/api/first-mate/enable", async (c) => {
+    const { acknowledge } = await body(c, FirstMateEnableBody);
+    return c.json(await firstMate().enable(acknowledge));
+  });
+  app.post("/api/first-mate/disable", async (c) => c.json(await firstMate().disable()));
+  // The first mate's own Claude Code dialogs, such as trusting its folder, answered by the person with the same checks as a worker's.
+  app.post("/api/first-mate/screen/answer", async (c) => {
+    const { dialog, option } = await body(c, ScreenAnswerBody);
+    await firstMate().answerScreen(dialog, option);
+    return c.json({ ok: true });
+  });
+
   app.post("/api/missions/confirm", async (c) => {
     const { permission_mode } = await body(c, ConfirmBody);
     const next = await updateMissionsSettings(home, { real_workers_confirmed: true, ...(permission_mode ? { permission_mode } : {}) });

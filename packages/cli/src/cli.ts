@@ -435,7 +435,7 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
           const checks = await runner.preflight();
           for (const c of checks) io.out(`${c.ok ? "ok  " : c.required ? "FAIL" : "warn"}  ${c.id.padEnd(13)} ${c.detail}`);
           const m = (await readSettings(home)).missions;
-          io.out(`harness: ${m.harness}   real workers enabled: ${m.real_workers_confirmed ? "yes" : "no"}   permission mode: ${m.permission_mode}`);
+          io.out(`harness: ${m.harness}   real workers enabled: ${m.real_workers_confirmed ? "yes" : "no"}   permission mode: ${m.permission_mode}   supervised by: ${m.supervision === "first-mate" ? "a first mate" : "the factory"}`);
           return checks.some((c) => c.required && !c.ok) ? 1 : 0;
         }
 
@@ -467,7 +467,37 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
           return 0;
         }
 
-        io.err("error: use `missions status`, `missions setup` or `missions enable-real-workers --yes`");
+        if (sub === "first-mate") {
+          const [, action] = rest;
+          if (action === "off") {
+            await updateMissionsSettings(home, { supervision: "factory" });
+            io.out("The factory supervises the workers itself again. A first mate that is running is stopped by the server within moments.");
+            return 0;
+          }
+          if (action === "on") {
+            io.out("The first mate is a Claude Code session that supervises the workers, on your claude.ai subscription, with shell access and Claude Code's own auto permission mode.");
+            io.out("It starts while there is work and stops when there is none. It tears down finished workers and reports what needs you, and it is told never to answer a worker for you, but it is an AI and that is a request, not a guard.");
+            io.out("Its own folder is trusted once in Claude Code, which adds an entry to ~/.claude.json. The factory shows that one question on the first mate screen.");
+            if (!values.yes) {
+              io.err("Nothing was changed. Re-run with --yes to turn it on.");
+              return 2;
+            }
+            const checks = new Map([...(await runner.preflight()), ...(await runner.firstMateChecks())].map((c) => [c.id, c]));
+            const blocking = [...checks.values()].filter((c) => c.required && !c.ok && /^(?:first-mate|claude)/.test(c.id));
+            if (blocking.length > 0) {
+              for (const c of blocking) io.err(`${c.id}: ${c.detail}`);
+              io.err("Nothing was changed.");
+              return 1;
+            }
+            await updateMissionsSettings(home, { supervision: "first-mate" });
+            io.out("The first mate is turned on. It starts when the next worker does. Switch back with `missions first-mate off`.");
+            return 0;
+          }
+          io.err("error: use `missions first-mate on --yes` or `missions first-mate off`");
+          return 2;
+        }
+
+        io.err("error: use `missions status`, `missions setup`, `missions enable-real-workers --yes` or `missions first-mate on|off`");
         return 2;
       }
 

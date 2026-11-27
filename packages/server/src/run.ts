@@ -3,6 +3,7 @@ import {
   ActivityService,
   type FactoryHome,
   FirstmateRunner,
+  FirstMateService,
   FleetLedgerTail,
   GateService,
   GithubClient,
@@ -71,6 +72,7 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
     enabled: async () => (await readSettings(opts.home)).missions.supervision === "first-mate",
     wanted: () => active,
   });
+  const firstMate = new FirstMateService({ home: opts.home, primary: runner.primary, scripts: runner.scripts, keeper, runner });
   const supervisor = new MissionSupervisor({
     tail: new FleetLedgerTail(
       path.join(firstmateHome(opts.home), "state", "fleet-ledger.jsonl"),
@@ -109,6 +111,7 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
     gateSetup: projectGate,
     activity,
     supervisorStatus: () => supervisor.status(),
+    firstMate,
   });
 
   const server = await new Promise<ReturnType<typeof serve>>((resolve, reject) => {

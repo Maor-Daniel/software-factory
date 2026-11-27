@@ -196,13 +196,18 @@ export class FirstmateRunner implements MissionRunner {
           : "Real workers are not enabled yet. They edit trust entries in ~/.claude.json and run unattended, so they need your explicit OK",
       });
     }
-    if (settings.missions.supervision === "first-mate") checks.push(...(await this.firstMateChecks(path_, harness)));
+    if (settings.missions.supervision === "first-mate") checks.push(...(await this.firstMateChecks()));
     if (this.gate) checks.push(...(await this.gate.preflight()));
     return checks;
   }
 
-  /** What the first mate needs on top of what workers need: Claude Code itself, signed in, and firstmate's inbox scripts. */
-  private async firstMateChecks(path_: string, harness: string): Promise<PreflightCheck[]> {
+  /**
+   * What the first mate needs on top of what workers need: Claude Code itself, signed in, and firstmate's inbox scripts.
+   * It can be asked for before the first mate is turned on, because turning it on has to be refused while these fail, and the preflight only lists them once it is on.
+   */
+  async firstMateChecks(): Promise<PreflightCheck[]> {
+    const path_ = this.env.PATH ?? "";
+    const harness = (await readSettings(this.home)).missions.harness;
     const checks: PreflightCheck[] = [];
     const claude = await findOnPath("claude", path_);
     checks.push({ id: "first-mate-claude", ok: claude !== null, required: true, detail: claude ? "claude found for the first mate" : "claude not found. The first mate is a Claude Code session. Install the claude CLI" });
