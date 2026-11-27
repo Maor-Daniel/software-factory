@@ -1,9 +1,11 @@
-import type { ItemSummary, MissionsSettings, PreflightCheck, Project } from "@factory/core";
+import type { FirstMateView, ItemSummary, MissionsSettings, PreflightCheck, Project } from "@factory/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, send } from "./api";
 import { EnableRealWorkersDialog } from "./EnableRealWorkersDialog";
+import { FirstMatePanel } from "./FirstMatePanel";
 import { ItemDialog } from "./ItemDialog";
 import { NewItemDialog } from "./NewItemDialog";
+import { attentionCount, firstMateLabel } from "./first-mate-ui";
 import { ProjectDialog } from "./ProjectDialog";
 import { SetupMissionsDialog } from "./SetupMissionsDialog";
 import { BOARD_STAGES, STAGE_TITLE, STATUS, onItemEvents, safePrUrl } from "./pipeline-ui";
@@ -28,6 +30,9 @@ export function Pipeline() {
   const [addingProject, setAddingProject] = useState(false);
   const [settingUp, setSettingUp] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  // The first mate, when there is a firstmate to run one. Null when it cannot be asked.
+  const [firstMate, setFirstMate] = useState<FirstMateView | null>(null);
+  const [firstMateOpen, setFirstMateOpen] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -36,6 +41,7 @@ export function Pipeline() {
       setItems(list.items);
       setMissions(mission);
       setError(null);
+      api<FirstMateView>("/api/first-mate").then(setFirstMate, () => setFirstMate(null));
     } catch (err) {
       setError(errorMessage(err));
     }
@@ -89,6 +95,12 @@ export function Pipeline() {
               </option>
             ))}
           </select>
+          {firstMate ? (
+            <button type="button" className="btn btn-sm" onClick={() => setFirstMateOpen(true)}>
+              {firstMateLabel(firstMate)}
+              {attentionCount(firstMate) > 0 ? <span className="badge badge-sm badge-warning">{attentionCount(firstMate)}</span> : null}
+            </button>
+          ) : null}
           <button
             type="button"
             className="btn btn-sm btn-primary"
@@ -199,6 +211,7 @@ export function Pipeline() {
         />
       ) : null}
       {openId ? <ItemDialog key={openId} id={openId} onClose={() => setOpenId(null)} onChanged={() => void load()} /> : null}
+      {firstMateOpen ? <FirstMatePanel onClose={() => setFirstMateOpen(false)} onOpenItem={(id) => setOpenId(id)} onChanged={() => void load()} /> : null}
       {addingProject ? (
         <ProjectDialog
           onClose={() => setAddingProject(false)}
