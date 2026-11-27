@@ -8,10 +8,12 @@ import {
   GithubClient,
   MissionSupervisor,
   PipelineService,
+  PrimaryKeeper,
   ProjectGateSetup,
   createGate,
   defaultGlobalSkillsDir,
   firstmateHome,
+  readSettings,
 } from "@factory/core";
 import { serve } from "@hono/node-server";
 import { loadOrCreateToken } from "./auth";
@@ -63,6 +65,12 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
 
   // Whether firstmate has any task in flight, so the watcher is only armed when there is something to watch.
   let active = false;
+  // A real first mate, when the settings say it supervises. It is started while there is work and stopped when there is none for a while.
+  const keeper = new PrimaryKeeper({
+    primary: runner.primary,
+    enabled: async () => (await readSettings(opts.home)).missions.supervision === "first-mate",
+    wanted: () => active,
+  });
   const supervisor = new MissionSupervisor({
     tail: new FleetLedgerTail(
       path.join(firstmateHome(opts.home), "state", "fleet-ledger.jsonl"),
@@ -78,9 +86,14 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
       await gate.discoverAll();
     },
     watcher: { script: runner.scripts.script("fm-watch-arm.sh"), env: runner.scripts.env },
-    shouldWatch: () => active,
+    // The first mate's own hook arms firstmate's watcher, and a second consumer of the same wake queue would take wakes from it.
+    shouldWatch: () => active && !keeper.enabledNow(),
   });
-  if (opts.supervise !== false) supervisor.start();
+  if (opts.supervise !== false) {
+    await keeper.tick();
+    supervisor.start();
+    keeper.start();
+  }
 
   const app = createApp({
     home: opts.home,
@@ -115,6 +128,7 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
     hub,
     close: () =>
       new Promise<void>((resolve) => {
+        keeper.stop();
         supervisor.stop();
         server.close(() => resolve());
         // Open SSE streams would keep close() waiting forever.
