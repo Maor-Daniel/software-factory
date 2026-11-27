@@ -84,6 +84,8 @@ Which stages need approval is set in `config/stages.yaml`.
 
 The factory runs coding missions by acting as the first mate of [firstmate](https://github.com/kunchenguid/firstmate).
 It calls firstmate's helper scripts itself, with no primary agent, as the M0 spike verified.
+You can also turn on a real first mate, a Claude Code session that supervises the workers, which is described in [The first mate](#the-first-mate).
+It is off until you turn it on.
 
 ```bash
 npm run factory -- missions status                 # what is missing: firstmate, tmux, treehouse, jq, the agent
@@ -187,6 +189,78 @@ Things to know:
 - The stage log only holds facts the factory wrote, never a worker's own words.
 - The `harness` setting can be a raw launch command (it contains a space), which is how stand-in workers are used for testing.
   The worker finds its task id in `$FM_TASK_ID`.
+
+## The first mate
+
+By default the factory supervises the workers itself, and nothing here is on.
+Firstmate is designed to be run by an AI first mate, and without one finished workers are never torn down: a finished scout waits for someone to attest that its decision inventory is empty, and a merged worker keeps its checkout.
+Turning on the first mate puts a Claude Code session in charge of that tidying, while every decision stays with you.
+
+```bash
+npm run factory -- missions first-mate on --yes   # read the warning it prints first
+npm run factory -- missions first-mate off        # back to the factory supervising
+npm run factory -- missions status                # says "supervised by: a first mate" or "the factory"
+```
+
+It can also be done from the Pipeline page, with the First mate button.
+That button shows how many questions are open and opens the screen that turns it on.
+
+What it is allowed to do:
+
+- Housekeeping only.
+  It keeps supervision alive, re-rings a worker that has not read its inbox, tears down a finished scout or a merged worker when the factory asks, and replies to every note in one sentence.
+- It never answers a worker's question, merges, pushes, edits project files, answers a worker's trust or permission dialog, starts a worker, creates a backlog, starts a review gate or registers a pull request.
+  The factory does the last two itself, as it always has, so a worker is never nudged twice.
+- It reports what needs you, and you answer on the job's own screen, like any other question.
+  The first mate is never a way to answer a worker.
+
+How it runs:
+
+- One Claude Code session in firstmate's own folder, on your claude.ai subscription, with shell access under your account and Claude Code's `auto` permission mode.
+  It runs on Sonnet at medium effort, and it is not given your own settings or skills.
+- It starts when a worker is in flight or when you leave it a message, and it stops after ten idle minutes.
+  If it dies it is started again, waiting longer each time it dies at once.
+- The factory writes its rules into a block of firstmate's `data/captain.md` that it owns, and keeps whatever else is in that file.
+  It also sets `config/supervision-host-off`, so firstmate's own headless host does not act as well, and `config/backlog-backend` to `manual`, so a backlog that a first mate creates never makes firstmate refuse the factory's workers.
+- The rules are a request and not a guard, because it is an AI.
+  When a worker's question was closed and the factory did not close it, the job's log says someone, or the first mate, answered it outside the factory.
+- Its first run asks Claude Code whether to trust firstmate's folder, because that folder configures hooks that run commands.
+  The first mate screen shows the question with a button for each option, and the answer adds one entry to `~/.claude.json`.
+  It needs a person once, and the factory never removes that entry.
+
+Working with it:
+
+- The first mate screen shows what the workers are waiting on, with an Open the job button for each one, and the messages and replies below.
+  A worker's words there are shown as text and never run.
+- Leave it a message to ask it something, such as why a worker is quiet.
+  It reads the message when it next looks, and it is started if it is not running.
+  Its reply appears under the message, read from firstmate when you look, and is never kept by the factory.
+- When a plan is saved or a pull request is merged, the factory leaves the first mate a note that asks it to tear the finished worker down.
+  It asks again on later looks for finished work that is still there, which includes work that finished before the first mate was on, and a note that was already left is not left twice.
+  These notes are listed on the screen under Tidying the web app asked for, and the item's log says when one was left.
+- Before a merge the factory lifts a hold the first mate has placed on the task, because your approval of the merge is the answer.
+  Before it starts a plan over, it closes one.
+  When it cannot tell whether there is a hold, it does nothing, and firstmate's own script refuses and says why.
+- The same things are `GET /api/first-mate`, `POST /api/first-mate/messages` with `{"text": "..."}`, `POST /api/first-mate/enable` with `{"acknowledge": true}`, `POST /api/first-mate/disable` and `POST /api/first-mate/screen/answer`.
+  They need the token like every other route.
+
+Turning it off:
+
+- `missions first-mate off`, or Turn off on the screen, sets `missions.supervision` back to `factory` in `config/settings.yaml`.
+  The server stops the first mate within seconds and arms the factory's own watcher again.
+  The workers are tmux windows of their own, so none of them stops, and nothing else has to be undone.
+- What it leaves behind is harmless: the rules block, the two config files above, the messages in `.local/first-mate/messages.jsonl` (your words and the factory's, never the first mate's), and the trust entry in `~/.claude.json`.
+- The settings API can only set it back to the factory.
+  Nothing there turns it on, because it runs an AI with shell access.
+
+What is measured and what is not:
+
+- The first spike measured one busy five minutes: a first instruction, an open question, a second scout finishing, a housekeeping note and a restart took 31 model calls.
+  With one question waiting and nothing else happening it made none in 170 seconds.
+  Treat that as one sample, because the cost per hour of real work is not known.
+- Not yet verified: a real scout or build worker under a live first mate, Lavish boards under it, a real merge through `fm-pr-merge.sh`, a first mate left running for hours, and switching back to the factory while a real first mate runs.
+  The switch back is covered by tests with stand-in programs and by the spike's stop and restart.
+  The evidence so far, and what each step was tested against, is in sections 9 and 10 of [docs/adapter-contracts.md](docs/adapter-contracts.md).
 
 ## The review gate
 
@@ -460,6 +534,8 @@ The server can start missions and edit files, so it is built to refuse everythin
 - Reference files keep a stricter policy of their own (`sandbox; default-src 'none'`), and the policy above never replaces it.
 - A JSON request over 2 MiB is refused before it is read, and the upload route has its own limit.
 - Settings can only move in the safer direction from the browser.
+- The first mate is an AI with shell access under your account, so it is turned on only by a typed acknowledgement, never from settings.
+  Its rules are a request and not a guard, and the factory records any worker question that was closed without it.
 - Export scans for secrets before it writes, and reports where it found one and never what it found.
 
 ## Package

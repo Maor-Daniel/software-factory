@@ -692,6 +692,66 @@ embeds it). Reconcile with the snapshot, do not derive stage from the last statu
 
 ## 6. Recommendation: headless vs agent-driven firstmate
 
+### Update, 2026-11-27: a real first mate supervises when the person turns it on
+
+The recommendation below was written before a real worker ran.
+Two of the three conditions it named for falling back to an agent-driven first mate have since happened, so the factory can now run one.
+It is off by default, `missions.supervision` is `factory`, and everything below still describes that default.
+
+What happened:
+
+- A real Claude Code worker stopped at its own terminal questions (trust a folder, allow a command).
+  Firstmate's steering plane cannot move a dialog's highlight, so the factory answers them itself on the person's click, with the keys Down, Up and Enter (README, Pipeline and missions).
+  That part did not need a first mate.
+- The factory's own supervision never wrote the liveness beacon `state/.last-watcher-beat`, so every firstmate script printed a WATCHER DOWN banner.
+  A finished scout asked someone to attest its empty decision inventory, which only a first mate does, so finished workers were never torn down (at one point seven tasks in flight and five worktree slots held).
+  No one followed up Lavish boards, blocked workers or held questions.
+
+The decision, taken with the person: run a real first mate, with housekeeping-only authority, reached only through the factory, and only while there is work.
+Section 9 records the spike that showed it can start unattended, that the policy held, and what it costs.
+Section 10 records what its holds, its backlog and its notes do to the factory's calls.
+
+Who does what when it is on:
+
+| Duty | Who |
+| --- | --- |
+| Items, stages, approvals, every decision card | the factory |
+| `fm-brief.sh` and `fm-spawn.sh`, so one program starts workers | the factory |
+| Starting each gate (`/no-mistakes`) and registering each pull request (`fm-pr-check.sh`) | the factory, as before, and the first mate is told not to |
+| Merging (`fm-pr-merge.sh`), after the person's approval, lifting a hold first if there is one | the factory |
+| Answering a worker's question, the gate, the trust dialogs | the person, on the factory's cards |
+| Keeping supervision alive, re-ringing a worker that has not read its inbox, reporting what needs the person | the first mate |
+| Attesting an empty inventory and tearing down a finished scout or a merged worker | the first mate, when the factory leaves it a note |
+| Replying to every note in one sentence | the first mate |
+
+How it is run:
+
+- One Claude Code session in the firstmate clone, in the window `firstmate:main` of the factory's own tmux server: `claude --setting-sources project,local --model sonnet --effort medium --permission-mode auto`, with `FM_HOME` and the private `TMUX_TMPDIR` set.
+  It is not given the person's own settings or skills.
+- Before it starts the factory writes the policy into a block of `data/captain.md` that it owns, creates `config/supervision-host-off` so firstmate's headless supervision host does not also act, and sets `config/backlog-backend` to `manual`.
+- The factory types its first instruction on every start, reads its health from `fm-inbox.sh ready`, and leaves it notes with `fm-inbox.sh note --request-id`.
+  What it says back is read with `fm-inbox.sh receipts` when someone looks, and is never kept.
+- It starts when a task is in flight or someone leaves it a note, stops after ten idle minutes by typing `/exit`, and is started again if it dies, waiting 5 seconds and doubling up to 5 minutes while it keeps dying.
+- Turning it on needs a typed acknowledgement, because it is an AI with shell access under the person's own account.
+  The settings API can only set it back to the factory, and nothing there turns it on.
+  Its policy is a request and not a guard, so the factory writes a note in the item's log when a worker's question was closed and the factory did not close it.
+- One question needs a person once: Claude Code asks whether to trust the firstmate folder, because the folder configures hooks.
+  The factory shows it on the first mate screen with a button per option, and the answer adds an entry to `~/.claude.json`.
+
+Rollback:
+
+- `factory missions first-mate off`, or Turn off on the first mate screen, writes `missions.supervision: factory`.
+  The factory stops the first mate within seconds, arms its own watcher again and goes on as described below.
+  Workers are tmux windows of their own, so none of them stops.
+- What it leaves is harmless: its policy block, `config/supervision-host-off`, `config/backlog-backend`, its notes, and the trust entry in `~/.claude.json`, which the factory never removes.
+  A backlog it created stays where it is and blocks nothing.
+
+Not verified yet: a real scout or build worker running under a live first mate, Lavish boards under it, a real merge through `fm-pr-merge.sh`, a first mate left running for hours, what the wake at each cycle boundary (about every 7.5 hours) costs, and the rollback with a real first mate running.
+The rollback is covered by tests with stand-in programs (the keeper stops a running first mate when the setting goes back, and the factory's watcher is armed again) and by the spike's stop and restart in section 9.
+The sections that follow are unchanged.
+
+### The recommendation as written on 2026-11-25
+
 **Recommendation: drive firstmate headless, with the factory acting as the first mate; keep the agent-driven
 runner as the documented fallback behind the same `MissionRunner` interface.** Confidence: medium-high. The whole
 control loop (brief, spawn, steer, peek, watch, ledger, snapshot, teardown) was run with no primary agent, and the
