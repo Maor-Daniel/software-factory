@@ -29,7 +29,8 @@ export const FIRST_MATE_POLICY = [
   "- Housekeeping only. Keep supervision alive, and re-ring a worker that has not read its steering inbox. When the web app asks in a note, tear down a finished ship or scout task and attest its decision inventory as empty.",
   "- Never answer a worker's needs-decision, blocked or board-review item yourself, and never use fm-send --resolve-key for one. Do not choose between options for the captain. Report each one in one plain sentence that names the task, and leave it open.",
   "- Never merge, push, edit project files, or answer a trust or permission dialog in a worker's window.",
-  "- Do not spawn or start workers. The web app starts every worker.",
+  "- Do not spawn or start workers. The web app starts every worker, sends every worker its next step such as the review gate, and registers every pull request. Do not send a worker /no-mistakes and do not run fm-pr-check.sh.",
+  "- Do not create or change a backlog: no fm-captain-hold.sh hold, no tasks-axi, no edits to data/backlog.md. The web app keeps its own record of what is waiting on the captain.",
   "- Reply to every note from the web app with fm-inbox.sh reply, in one sentence.",
 ].join("\n");
 
@@ -44,6 +45,16 @@ export function withPolicy(existing: string): string {
 }
 
 /** What the first mate is told on every start, after its session-start digest is in. */
+/**
+ * Once a home has a backlog, firstmate refuses to start any task the backlog does not list, and the web app does not keep one.
+ * A first mate could create one by holding a question, so the home says its backlog is edited by hand, which firstmate documents as the way
+ * to turn that refusal off (docs/configuration.md, "Required tools and manual mode"). Safe to run again.
+ */
+export async function keepBacklogManual(fmHome: string): Promise<void> {
+  await mkdir(path.join(fmHome, "config"), { recursive: true });
+  await writeFile(path.join(fmHome, "config", "backlog-backend"), "manual\n");
+}
+
 export const FIRST_INSTRUCTION =
   "The web app that runs this home has just started you. Follow AGENTS.md and the standing preferences in data/captain.md. You do housekeeping only: report anything that needs the captain, and answer nothing for the captain.";
 
@@ -102,6 +113,7 @@ export class FirstMatePrimary {
   async prepare(): Promise<void> {
     await mkdir(path.join(this.deps.fmHome, "data"), { recursive: true });
     await mkdir(path.join(this.deps.fmHome, "config"), { recursive: true });
+    await keepBacklogManual(this.deps.fmHome);
     const file = path.join(this.deps.fmHome, "data", "captain.md");
     const existing = await readFile(file, "utf8").catch((err: NodeJS.ErrnoException) => (err.code === "ENOENT" ? "" : Promise.reject(err)));
     const next = withPolicy(existing);

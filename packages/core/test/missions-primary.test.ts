@@ -78,6 +78,30 @@ describe("withPolicy", () => {
   });
 });
 
+describe("what the first mate is told it may not do", () => {
+  const rule = (needle: string) => FIRST_MATE_POLICY.split("\n").find((l) => l.includes(needle)) ?? "";
+
+  it("leaves the review gate and the pull request registration to the web app, so no worker is nudged twice", () => {
+    const line = rule("/no-mistakes");
+    expect(line).toContain("The web app starts every worker");
+    expect(line).toContain("Do not send a worker /no-mistakes");
+    expect(line).toContain("do not run fm-pr-check.sh");
+  });
+
+  it("forbids making a backlog, which is how a first mate would hold a question", () => {
+    const line = rule("backlog");
+    expect(line).toContain("no fm-captain-hold.sh hold");
+    expect(line).toContain("no tasks-axi");
+    expect(line).toContain("data/backlog.md");
+  });
+
+  it("keeps every other rule: housekeeping only, no answers for the captain, no merging, no spawning, a reply to every note", () => {
+    for (const needle of ["Housekeeping only", "Never answer a worker's needs-decision", "Never merge, push", "Do not spawn", "Reply to every note"]) {
+      expect(rule(needle), needle).not.toBe("");
+    }
+  });
+});
+
 describe("prepare", () => {
   it("writes the policy and opts the home out of firstmate's headless host, and keeps what was already in captain.md", async () => {
     const { primary, file } = await setup();
@@ -88,6 +112,8 @@ describe("prepare", () => {
     expect(text).toContain(FIRST_MATE_POLICY);
     expect(text).toContain("- Likes short answers.");
     expect((await stat(file("config", "supervision-host-off"))).isFile()).toBe(true);
+    // A backlog the first mate creates must not make firstmate refuse the web app's workers, and it is turned off before the first mate runs.
+    expect(await readFile(file("config", "backlog-backend"), "utf8")).toBe("manual\n");
     const before = (await stat(file("data", "captain.md"))).mtimeMs;
     await new Promise((r) => setTimeout(r, 30));
     await primary.prepare();

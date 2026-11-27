@@ -14,6 +14,8 @@ import {
   type PipelineEvent,
   type PreflightCheck,
   PipelineService,
+  type TidyOutcome,
+  type TidyReason,
   addReference,
   createFileReference,
   createUrlReference,
@@ -99,15 +101,39 @@ class FakeRunner implements MissionRunner {
   }
 }
 
-async function setup() {
+/** Asks the first mate to tear down what has finished, as the real one does, and says what it was asked and whether the plan was in the item by then. */
+class FakeHousekeeping {
+  calls: [string, TidyReason][] = [];
+  outcome: TidyOutcome = "asked";
+  error: Error | null = null;
+  /** Reads the saved plan when it is asked, because a scout's checkout goes with the scout. */
+  readPlan: (() => Promise<string | null>) | null = null;
+  planAtCall: (string | null)[] = [];
+  async tidy(task: string, reason: TidyReason): Promise<TidyOutcome> {
+    this.calls.push([task, reason]);
+    this.planAtCall.push((await this.readPlan?.()) ?? null);
+    if (this.error) throw this.error;
+    return this.outcome;
+  }
+}
+
+async function setup(opts: { housekeeping?: boolean } = {}) {
   const base = await tempDir();
   const home = await FactoryHome.init(path.join(base, "home"));
   await saveProject(home, { name: "acme-web", remote: "git@github.com:acme/web.git" });
   await setLocalPath(home, "acme-web", path.join(base, "code"));
   const runner = new FakeRunner();
   const published: PipelineEvent[] = [];
-  const service = new PipelineService({ home, runner, globalSkillsDir: path.join(base, "skills"), publish: (e) => published.push(e), sleep: async () => {} });
-  return { base, home, runner, service, published };
+  const housekeeping = new FakeHousekeeping();
+  const service = new PipelineService({
+    home,
+    runner,
+    globalSkillsDir: path.join(base, "skills"),
+    publish: (e) => published.push(e),
+    sleep: async () => {},
+    ...(opts.housekeeping ? { housekeeping } : {}),
+  });
+  return { base, home, runner, service, published, housekeeping };
 }
 
 let ts = 1_795_600_000;
@@ -1011,6 +1037,162 @@ describe("starting the plan over", () => {
   it("says so for an item that does not exist", async () => {
     const ctx = await setup();
     await expect(ctx.service.restartPlan("w-00000000")).rejects.toMatchObject({ code: "item-not-found" });
+  });
+});
+
+describe("tidying up finished workers", () => {
+  const NOTE_SCOUT = "Asked the first mate to tear down the finished scout";
+  const NOTE_WORKER = "Asked the first mate to tear down the merged worker";
+  const notes = async (ctx: Awaited<ReturnType<typeof setup>>, id: string) =>
+    (await readStageEvents(ctx.home, (await ctx.service.get(id)).item)).flatMap((e) => (e.type === "note" ? [e.text] : []));
+
+  async function toMerged(ctx: Awaited<ReturnType<typeof setup>>) {
+    const item = await toBuild(ctx);
+    await ctx.service.approve(item.id, "build");
+    const task = `${item.id}-build`;
+    await ctx.service.handleRecords([dispatched(task), status(task, "done", ` PR ${PR} checks green`), rec({ event: "task.pr_ready", task, pr: PR })]);
+    return { item, task };
+  }
+
+  it("asks for the scout to be torn down once its plan is saved in the item, and says so in the item's log", async () => {
+    const ctx = await setup({ housekeeping: true });
+    const { item } = await ctx.service.create(NEW);
+    ctx.housekeeping.readPlan = async () => (await ctx.service.get(item.id)).plan;
+    await ctx.service.start(item.id);
+    await ctx.service.handleRecords([status(`${item.id}-plan`, "done", " plan written")]);
+    expect(ctx.housekeeping.calls).toEqual([[`${item.id}-plan`, "plan-saved"]]);
+    expect(ctx.housekeeping.planAtCall).toEqual([ctx.runner.report]);
+    expect(await notes(ctx, item.id)).toContain(NOTE_SCOUT);
+  });
+
+  it("asks for nothing when the scout wrote no report, because its checkout is then the only record of the work", async () => {
+    const ctx = await setup({ housekeeping: true });
+    ctx.runner.report = null;
+    const { item } = await ctx.service.create(NEW);
+    await ctx.service.start(item.id);
+    await ctx.service.handleRecords([status(`${item.id}-plan`, "done", " plan written")]);
+    expect(ctx.housekeeping.calls).toEqual([]);
+  });
+
+  it("says nothing in the log when there is no first mate to ask, or the note was left before", async () => {
+    for (const outcome of ["off", "already"] as const) {
+      const ctx = await setup({ housekeeping: true });
+      ctx.housekeeping.outcome = outcome;
+      const { item } = await ctx.service.create(NEW);
+      await ctx.service.start(item.id);
+      await ctx.service.handleRecords([status(`${item.id}-plan`, "done", " plan written")]);
+      expect(ctx.housekeeping.calls, outcome).toHaveLength(1);
+      expect((await notes(ctx, item.id)).filter((n) => n.startsWith("Asked the first mate")), outcome).toEqual([]);
+    }
+  });
+
+  it("works as before when the factory supervises and nothing is given to ask", async () => {
+    const ctx = await setup();
+    const item = await toBuild(ctx);
+    expect(statuses(await ctx.service.get(item.id))).toMatchObject({ plan: "done", build: "awaiting-approval" });
+    expect((await notes(ctx, item.id)).filter((n) => /first mate/.test(n))).toEqual([]);
+  });
+
+  it("tells the log when the first mate could not be asked, and holds nothing up", async () => {
+    const ctx = await setup({ housekeeping: true });
+    ctx.housekeeping.error = new Error("fm-inbox.sh failed: /Users/someone/secret");
+    const { item } = await ctx.service.create(NEW);
+    await ctx.service.start(item.id);
+    await ctx.service.handleRecords([status(`${item.id}-plan`, "done", " plan written")]);
+    const view = await ctx.service.get(item.id);
+    expect(statuses(view)).toMatchObject({ plan: "done", build: "awaiting-approval" });
+    expect(Object.values(view.state.stages).some((s) => s.status === "needs-human")).toBe(false);
+    expect(view.plan).toBe(ctx.runner.report);
+    const log = await notes(ctx, item.id);
+    expect(log).toContain("Could not ask the first mate to tear down the finished scout. It stays until it is torn down");
+    expect(JSON.stringify(log)).not.toContain("/Users/someone");
+  });
+
+  it("asks for the build worker to be torn down when its PR is merged, whoever merged it, and only once", async () => {
+    const ctx = await setup({ housekeeping: true });
+    const { item, task } = await toMerged(ctx);
+    expect(ctx.housekeeping.calls.filter(([, r]) => r === "merged"), "not before the merge").toEqual([]);
+    await ctx.service.approve(item.id, "merge");
+    const merged = rec({ event: "task.merged", task, via: "pr", pr: PR });
+    await ctx.service.handleRecords([merged]);
+    await ctx.service.handleRecords([merged]);
+    expect(ctx.housekeeping.calls.filter(([, r]) => r === "merged")).toEqual([[task, "merged"]]);
+    expect((await notes(ctx, item.id)).filter((n) => n === NOTE_WORKER)).toHaveLength(1);
+
+    const outside = await setup({ housekeeping: true });
+    const second = await toMerged(outside);
+    await outside.service.handleRecords([rec({ event: "task.merged", task: second.task, via: "pr", pr: PR })]);
+    expect(outside.housekeeping.calls.filter(([, r]) => r === "merged")).toEqual([[second.task, "merged"]]);
+  });
+
+  describe("on a later look at what is still there", () => {
+    it("asks again for a scout whose plan is saved, when the first ask never reached a first mate", async () => {
+      const ctx = await setup({ housekeeping: true });
+      ctx.housekeeping.outcome = "off";
+      const { item } = await ctx.service.create(NEW);
+      await ctx.service.start(item.id);
+      const task = `${item.id}-plan`;
+      await ctx.service.handleRecords([status(task, "done", " plan written")]);
+      ctx.housekeeping.outcome = "asked";
+      ctx.runner.snapshotRows = [{ id: task, kind: "scout" }];
+      await ctx.service.reconcile();
+      expect(ctx.housekeeping.calls).toEqual([[task, "plan-saved"], [task, "plan-saved"]]);
+      expect(await notes(ctx, item.id)).toContain(NOTE_SCOUT);
+    });
+
+    it("asks for a merged build worker that is still there, and for nothing that has not finished", async () => {
+      const ctx = await setup({ housekeeping: true });
+      const { item, task } = await toMerged(ctx);
+      ctx.runner.snapshotRows = [{ id: task, kind: "ship" }];
+      await ctx.service.reconcile();
+      expect(ctx.housekeeping.calls.filter(([t]) => t === task), "the PR is not merged yet").toEqual([]);
+
+      await ctx.service.approve(item.id, "merge");
+      ctx.housekeeping.calls.length = 0;
+      await ctx.service.reconcile(); // merged by the approval, and the merged record was lost
+      expect(ctx.housekeeping.calls).toEqual([]);
+      await ctx.service.handleRecords([rec({ event: "task.merged", task, via: "pr", pr: PR })]);
+      ctx.housekeeping.calls.length = 0;
+      await ctx.service.reconcile();
+      expect(ctx.housekeeping.calls).toEqual([[task, "merged"]]);
+    });
+
+    it("never names a scout that is still working, even when a plan file is already in the item", async () => {
+      const ctx = await setup({ housekeeping: true });
+      const { item } = await ctx.service.create(NEW);
+      await ctx.service.start(item.id);
+      await writeFile(ctx.home.resolve("projects", "acme-web", "items", item.id, "plan.md"), "# A plan that is not the scout's last word\n");
+      ctx.runner.snapshotRows = [{ id: `${item.id}-plan`, kind: "scout" }];
+      await ctx.service.reconcile();
+      expect(ctx.housekeeping.calls).toEqual([]);
+    });
+
+    it("asks for no scout whose plan is not done or not saved, and nothing that is gone or not the factory's", async () => {
+      const ctx = await setup({ housekeeping: true });
+      const running = (await ctx.service.create(NEW)).item;
+      await ctx.service.start(running.id);
+      const unsaved = (await ctx.service.create(NEW)).item;
+      await ctx.service.start(unsaved.id);
+      ctx.runner.report = null;
+      await ctx.service.handleRecords([status(`${unsaved.id}-plan`, "done", " plan written")]);
+      const done = (await ctx.service.create(NEW)).item;
+      await ctx.service.start(done.id);
+      ctx.runner.report = "# A plan";
+      await ctx.service.handleRecords([status(`${done.id}-plan`, "done", " plan written")]);
+      ctx.housekeeping.calls.length = 0;
+      ctx.housekeeping.outcome = "already";
+      ctx.runner.snapshotRows = [
+        { id: `${running.id}-plan`, kind: "scout" },
+        { id: `${unsaved.id}-plan`, kind: "scout" },
+        { id: "w-00000000-plan", kind: "scout" },
+        { id: "e3-stub", kind: "ship" },
+      ];
+      await ctx.service.reconcile();
+      expect(ctx.housekeeping.calls).toEqual([]);
+      ctx.runner.snapshotRows = [{ id: `${done.id}-plan`, kind: "scout" }];
+      await ctx.service.reconcile();
+      expect(ctx.housekeeping.calls).toEqual([[`${done.id}-plan`, "plan-saved"]]);
+    });
   });
 });
 

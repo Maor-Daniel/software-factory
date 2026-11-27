@@ -13,7 +13,7 @@ import { readSettings } from "../../settings";
 import { gateEnv } from "../../nomistakes/client";
 import type { DispatchRequest, DispatchResult, GatePrep, MissionRunner, PreflightCheck, ScreenKey } from "../types";
 import { type Board, findBoard } from "./board";
-import { FirstMatePrimary } from "./primary";
+import { FirstMatePrimary, keepBacklogManual } from "./primary";
 import { type ExecFn, FirstmateScripts, nodeExec } from "./scripts";
 import type { FleetSnapshot } from "./snapshot";
 
@@ -277,6 +277,7 @@ export class FirstmateRunner implements MissionRunner {
     const modeFile = path.join(this.fmHome, "config", "claude-permission-mode");
     if (permissionMode === "auto") await writeFile(modeFile, "auto\n");
     else await rm(modeFile, { force: true });
+    await keepBacklogManual(this.fmHome);
   }
 
   /**
@@ -393,6 +394,8 @@ export class FirstmateRunner implements MissionRunner {
   }
   async retire(task: string): Promise<void> {
     if (!TASK_ID.test(task)) throw new FactoryError("mission-failed", `Invalid task id: ${task}`);
+    // A question the first mate holds for this task no longer applies. Left open, it would outlive the task and be reported again for the new one.
+    await this.settleHold(task, "done", "The person started this task over in the web app, so the question no longer applies");
     // Forced, because what the worker did is being thrown away on purpose, and a scout's gate would otherwise ask for its report to be filed first.
     await this.scripts.teardown(task, true);
     // firstmate keeps the task's folder and refuses to write a brief over the one in it, so the worker's own files are set aside, not deleted.
@@ -406,8 +409,19 @@ export class FirstmateRunner implements MissionRunner {
   prCheck(task: string, pr: string): Promise<void> {
     return this.scripts.prCheck(task, pr);
   }
-  prMerge(task: string, pr: string): Promise<void> {
-    return this.scripts.prMerge(task, pr);
+  async prMerge(task: string, pr: string): Promise<void> {
+    // The merge script refuses a task that is still held for the captain. The person's approval of the merge is the answer, so the hold is lifted first.
+    await this.settleHold(task, "release", "The person approved the merge in the web app");
+    await this.scripts.prMerge(task, pr);
+  }
+
+  /**
+   * Answers an open question that a first mate holds for the task, with the factory's own words. Does nothing when there is none, which is always the case
+   * without a first mate, and when it cannot be told: the script that follows refuses on its own in that case, and says why.
+   */
+  private async settleHold(task: string, mode: "done" | "release", text: string): Promise<void> {
+    if ((await this.scripts.captainHeld(task)) !== true) return;
+    await this.scripts.captainAnswer(task, text, mode);
   }
   /** An empty fleet before the first mission has ever been dispatched, when firstmate's home does not exist yet. */
   async snapshot(): Promise<FleetSnapshot> {

@@ -6,6 +6,7 @@ import type { FactoryHome } from "../home";
 import type { LedgerRecord } from "../missions/firstmate/records";
 import { recordsFromSnapshotRow } from "../missions/firstmate/snapshot";
 import type { Board } from "../missions/firstmate/board";
+import type { TidyOutcome, TidyReason } from "../missions/housekeeping";
 import type { MissionRunner, PreflightCheck } from "../missions/types";
 import { listProjects } from "../projects";
 import { listReferences, referenceFilePath } from "../references";
@@ -75,6 +76,8 @@ export interface PipelineDeps {
   publish?: (event: PipelineEvent) => void;
   /** Waits between looks at a worker's screen. Tests pass one that does not wait. */
   sleep?: (ms: number) => Promise<void>;
+  /** Asks the first mate to tear down what has finished. Left out, or answering "off", when the factory supervises the workers itself. */
+  housekeeping?: { tidy(task: string, reason: TidyReason): Promise<TidyOutcome> };
 }
 
 /** Is any stage waiting for a person? */
@@ -433,23 +436,42 @@ export class PipelineService {
   }
 
   private async runEffect(item: WorkItem, effect: Effect): Promise<void> {
+    // Tidying up is not a stage, so a failure to ask for it never holds an item up. It is told in the item's log, and the next look asks again.
+    if (effect.type === "tidy") return this.tidy(item, effect.task, effect.reason);
     try {
       if (effect.type === "save-plan") {
         const report = await this.deps.runner.readReport(effect.task);
-        if (report) await writeItemFile(this.home, item, "plan.md", report);
+        if (report) {
+          await writeItemFile(this.home, item, "plan.md", report);
+          // Only once the plan is safe in the item, because the scout's checkout goes with it.
+          await this.tidy(item, effect.task, "plan-saved");
+        }
       } else if (effect.type === "nudge-gate") {
         await this.deps.runner.steer(effect.task, NUDGE_GATE_TEXT);
       } else {
         await this.deps.runner.prCheck(effect.task, effect.pr);
       }
     } catch {
-      const failure: Record<Effect["type"], { stage: StageId; detail: string }> = {
+      const failure: Record<Exclude<Effect["type"], "tidy">, { stage: StageId; detail: string }> = {
         "save-plan": { stage: "plan", detail: "The plan was written but could not be read" },
         "nudge-gate": { stage: "gate", detail: "Could not ask the worker to start the gate. Send it a message from here" },
         "pr-check": { stage: "pr_ci", detail: "Could not register the PR with firstmate. Check it on GitHub" },
       };
       const f = failure[effect.type];
       await appendStageEvents(this.home, item, [{ type: "stage.status", stage: f.stage, status: "needs-human", task: effect.task, detail: f.detail }]);
+    }
+  }
+
+  /** Asks the first mate to tear down a finished worker, when one supervises, and says so in the item's log. */
+  private async tidy(item: WorkItem, task: string, reason: TidyReason): Promise<void> {
+    if (!this.deps.housekeeping) return;
+    const what = reason === "plan-saved" ? "finished scout" : "merged worker";
+    try {
+      if ((await this.deps.housekeeping.tidy(task, reason)) === "asked") {
+        await appendStageEvents(this.home, item, [{ type: "note", text: `Asked the first mate to tear down the ${what}` }]);
+      }
+    } catch {
+      await appendStageEvents(this.home, item, [{ type: "note", text: `Could not ask the first mate to tear down the ${what}. It stays until it is torn down` }]);
     }
   }
 
@@ -499,6 +521,33 @@ export class PipelineService {
     const snapshot = await this.deps.runner.snapshot();
     const records = snapshot.tasks.flatMap((row) => (parseTaskId(row.id) ? recordsFromSnapshotRow(row) : []));
     await this.handleRecords(records);
+    await this.tidyFinished(snapshot.tasks.map((row) => row.id));
     return { tasks: snapshot.tasks.length };
+  }
+
+  /**
+   * Asks again for the finished workers that are still there. A note that was never sent, because the server stopped first or the first mate was
+   * off at the time, and work that finished before a first mate was turned on, are caught here. A note that was sent is not sent twice.
+   */
+  private async tidyFinished(tasks: string[]): Promise<void> {
+    if (!this.deps.housekeeping) return;
+    for (const task of tasks) {
+      const ref = parseTaskId(task);
+      if (!ref) continue;
+      let item: WorkItem;
+      try {
+        item = await this.load(ref.itemId);
+      } catch (err) {
+        if (err instanceof FactoryError && err.code === "item-not-found") continue;
+        throw err;
+      }
+      const state = foldEvents(await readStagesConfig(this.home), await readStageEvents(this.home, item));
+      if (ref.role === "plan") {
+        // The scout's checkout goes with it, so only once the plan is safe in the item.
+        if (state.stages.plan.status === "done" && (await readItemFile(this.home, item, "plan.md")) !== null) await this.tidy(item, task, "plan-saved");
+      } else if (state.stages.merge.status === "done") {
+        await this.tidy(item, task, "merged");
+      }
+    }
   }
 }

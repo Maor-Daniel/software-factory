@@ -9,7 +9,9 @@ export type DeliveryMode = "no-mistakes" | "direct-pr" | "local-only";
 export type Effect =
   | { type: "save-plan"; task: string }
   | { type: "nudge-gate"; task: string }
-  | { type: "pr-check"; task: string; pr: string };
+  | { type: "pr-check"; task: string; pr: string }
+  /** The PR is merged, so the worker that built it is finished and can be torn down. */
+  | { type: "tidy"; task: string; reason: "merged" };
 
 export interface Derived {
   events: StageEventInput[];
@@ -191,7 +193,9 @@ export function deriveFromLedger(ctx: DeriveContext, state: ItemState, role: "pl
     case "task.merged":
       if (w.status("pr_ci") === "done" && w.status("merge") !== "done") {
         // Merged through the factory (approved, then fm-pr-merge) or by someone on GitHub; either way it is done.
-        w.move({ stage: "merge", status: "done", task, pr: rec.pr ?? undefined, detail: "PR merged", external: w.status("merge") !== "running" });
+        if (w.move({ stage: "merge", status: "done", task, pr: rec.pr ?? undefined, detail: "PR merged", external: w.status("merge") !== "running" })) {
+          effects.push({ type: "tidy", task, reason: "merged" });
+        }
       }
       break;
 

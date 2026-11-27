@@ -196,14 +196,14 @@ describe("FirstMateService.send", () => {
   it("leaves the note with a valid request id, keeps the person's words, and asks the first mate to be up to read it", async () => {
     const { service, calls, home } = await setup({ supervision: "first-mate" });
     const message = await service.send("  The plan of w-1 is saved.\r\n");
-    expect(message).toMatchObject({ id: "note-1", text: "The plan of w-1 is saved.", state: "waiting", reply: null, at: "2026-11-27T10:00:00.000Z" });
+    expect(message).toMatchObject({ id: "note-1", by: "person", text: "The plan of w-1 is saved.", state: "waiting", reply: null, at: "2026-11-27T10:00:00.000Z" });
     const note = calls.find((c) => c.startsWith("note "));
     const requestId = note?.split(" ")[1] ?? "";
     expect(REQUEST_ID.test(requestId)).toBe(true);
     expect(requestId.endsWith("-abcdef12")).toBe(true);
     expect(note).toBe(`note ${requestId} The plan of w-1 is saved.`);
     expect(calls).toContain("wake");
-    expect(await readFile(home.resolve(".local", "first-mate", "messages.jsonl"), "utf8")).toBe(`${JSON.stringify({ id: "note-1", at: "2026-11-27T10:00:00.000Z", text: "The plan of w-1 is saved." })}\n`);
+    expect(await readFile(home.resolve(".local", "first-mate", "messages.jsonl"), "utf8")).toBe(`${JSON.stringify({ id: "note-1", at: "2026-11-27T10:00:00.000Z", text: "The plan of w-1 is saved.", by: "person" })}\n`);
   });
 
   it("gives each message its own request id", async () => {
@@ -234,15 +234,17 @@ describe("FirstMateService.send", () => {
     expect((await service.view()).messages).toEqual([]);
   });
 
-  it("shows the latest fifty messages", async () => {
+  it("shows the latest hundred messages, and says who left each one", async () => {
     const { service, home } = await setup({ supervision: "first-mate" });
     await mkdir(home.resolve(".local", "first-mate"), { recursive: true });
     const file = home.resolve(".local", "first-mate", "messages.jsonl");
-    for (let i = 1; i <= 60; i++) await appendFile(file, `${JSON.stringify({ id: `n${i}`, at: "2026-11-27T09:00:00Z", text: `m${i}` })}\n`);
+    for (let i = 1; i <= 120; i++) await appendFile(file, `${JSON.stringify({ id: `n${i}`, at: "2026-11-27T09:00:00Z", text: `m${i}`, ...(i % 2 === 0 ? { by: "factory" } : {}) })}\n`);
     const { messages } = await service.view();
-    expect(messages).toHaveLength(50);
-    expect(messages[0]?.text).toBe("m11");
-    expect(messages.at(-1)?.text).toBe("m60");
+    expect(messages).toHaveLength(100);
+    expect(messages[0]?.text).toBe("m21");
+    expect(messages.at(-1)?.text).toBe("m120");
+    // A line with no sender was written before the web app asked for anything itself, so it is the person's.
+    expect(messages.map((m) => m.by).slice(-2)).toEqual(["person", "factory"]);
   });
 });
 

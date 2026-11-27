@@ -15,6 +15,8 @@ export interface ExecOptions {
   env: NodeJS.ProcessEnv;
   cwd?: string;
   timeoutMs: number;
+  /** Written to the program's standard input, which is then closed. */
+  input?: string;
 }
 
 export type ExecFn = (file: string, args: string[], opts: ExecOptions) => Promise<ExecResult>;
@@ -22,7 +24,7 @@ export type ExecFn = (file: string, args: string[], opts: ExecOptions) => Promis
 /** execFile that never throws on a non-zero exit. Arguments are always an array, never a shell string. */
 export const nodeExec: ExecFn = (file, args, opts) =>
   new Promise((resolve) => {
-    execFile(
+    const child = execFile(
       file,
       args,
       { env: opts.env, cwd: opts.cwd, timeout: opts.timeoutMs, maxBuffer: 8 * 1024 * 1024, windowsHide: true },
@@ -34,6 +36,11 @@ export const nodeExec: ExecFn = (file, args, opts) =>
         resolve({ code: e.killed ? 124 : 127, stdout: stdout ?? "", stderr: `${stderr ?? ""}\n${e.killed ? "timed out" : e.message}` });
       },
     );
+    if (opts.input !== undefined) {
+      // A program that exits without reading its input closes the pipe, which is not an error here.
+      child.stdin?.on("error", () => undefined);
+      child.stdin?.end(opts.input);
+    }
   });
 
 const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
@@ -79,8 +86,8 @@ export class FirstmateScripts {
     return path.join(this.root, "bin", name);
   }
 
-  private run(name: string, args: string[], timeoutMs = 60_000): Promise<ExecResult> {
-    return this.exec(this.script(name), args, { env: this.env, timeoutMs });
+  private run(name: string, args: string[], timeoutMs = 60_000, input?: string): Promise<ExecResult> {
+    return this.exec(this.script(name), args, { env: this.env, timeoutMs, ...(input !== undefined ? { input } : {}) });
   }
 
   private fail(name: string, res: ExecResult): FactoryError {
@@ -193,6 +200,28 @@ export class FirstmateScripts {
   async prMerge(task: string, pr: string): Promise<void> {
     const res = await this.run("fm-pr-merge.sh", [task, pr], 180_000);
     if (res.code !== 0) throw this.fail("fm-pr-merge.sh", res);
+  }
+
+  /**
+   * Whether the task is an open question held for the captain, which is something only a first mate creates.
+   * Null when it could not be told, so a caller that must never close a live question can treat that as its own case.
+   * A home with no backlog records no questions, and is "no".
+   */
+  async captainHeld(task: string): Promise<boolean | null> {
+    const res = await this.run("fm-captain-hold.sh", ["open", task, "--distinguish-absent"], 30_000);
+    if (res.code === 0) return true;
+    return res.code === 1 || res.code === 3 ? false : null;
+  }
+
+  /**
+   * Answers the open question held for a task, in the person's name and with the factory's own words, through firstmate's one keyed-answer intake.
+   * "done" closes the question. "release" lifts the hold so the work goes on, which a merge needs. Throws unless the question was closed.
+   */
+  async captainAnswer(task: string, text: string, mode: "done" | "release"): Promise<void> {
+    const tidy = (value: string) => value.replace(/[\t\r\n]+/g, " ").trim();
+    const line = [task, tidy(text), "software-factory", ...(mode === "release" ? ["release"] : [])].join("\t");
+    const res = await this.run("fm-captain-hold.sh", ["answers", "--any-origin", "--source", "software-factory"], 60_000, `${line}\n`);
+    if (res.code !== 0 || !/^closed: /m.test(res.stdout)) throw this.fail("fm-captain-hold.sh", res);
   }
 
   async snapshot(): Promise<FleetSnapshot> {

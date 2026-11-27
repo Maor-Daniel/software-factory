@@ -275,6 +275,33 @@ describe("build worker", () => {
     expect(sim.status.merge).toBe("done");
   });
 
+  it("asks for the build worker to be torn down when its PR is merged, once, whoever merged it", () => {
+    for (const viaFactory of [true, false]) {
+      const sim = readyToBuild();
+      sim.feed("build", dispatched(BUILD));
+      sim.feed("build", status(BUILD, "done", ` PR ${PR} checks green`));
+      sim.feed("build", rec({ event: "task.pr_ready", task: BUILD, pr: PR }));
+      expect(sim.effects.filter((e) => e.type === "tidy"), "not before the merge").toEqual([]);
+      if (viaFactory) sim.approve("merge");
+      const merged = rec({ event: "task.merged", task: BUILD, via: "pr", pr: PR });
+      expect(sim.feed("build", merged).effects).toEqual([{ type: "tidy", task: BUILD, reason: "merged" }]);
+      expect(sim.feed("build", merged).effects, "a replay changes nothing").toEqual([]);
+      expect(sim.feed("build", rec({ event: "task.cleaned_up", task: BUILD })).effects).toEqual([]);
+    }
+  });
+
+  it("asks for nothing when a merge on GitHub cannot be recorded because the item was rejected", () => {
+    const sim = readyToBuild();
+    sim.feed("build", dispatched(BUILD));
+    sim.feed("build", status(BUILD, "done", ` PR ${PR} checks green`));
+    sim.feed("build", rec({ event: "task.pr_ready", task: BUILD, pr: PR }));
+    sim.state = applyEvent(config, sim.state, { type: "approval", stage: "merge", decision: "rejected" });
+    const merged = sim.feed("build", rec({ event: "task.merged", task: BUILD, via: "pr", pr: PR }));
+    expect(merged.events).toEqual([]);
+    expect(merged.effects).toEqual([]);
+    expect(sim.status.merge).not.toBe("done");
+  });
+
   it("skips the gate outside no-mistakes mode", () => {
     const sim = new Sim("direct-pr");
     sim.feed("plan", status(PLAN, "done"));

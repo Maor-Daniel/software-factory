@@ -1,6 +1,4 @@
 import { randomBytes } from "node:crypto";
-import { appendFile, mkdir, readFile } from "node:fs/promises";
-import path from "node:path";
 import type { ScreenDialog } from "../claude/screen";
 import { FactoryError } from "../errors";
 import type { FactoryHome } from "../home";
@@ -9,14 +7,17 @@ import { readSettings, updateMissionsSettings } from "../settings";
 import type { InboxReceipts } from "./firstmate/inbox";
 import type { FirstMatePrimary, PrimaryState } from "./firstmate/primary";
 import type { FirstmateScripts } from "./firstmate/scripts";
+import { FirstMateLog } from "./first-mate-log";
 import type { PrimaryKeeper } from "./keeper";
 import type { MissionRunner, PreflightCheck } from "./types";
 
-/** A note the person left for the first mate, and what has become of it. */
+/** A note left for the first mate, and what has become of it. */
 export interface FirstMateMessage {
   id: string;
   at: string;
-  /** The person's own words. */
+  /** Who left it: the person, or the web app when it asked for a finished worker to be torn down. */
+  by: "person" | "factory";
+  /** The words of whoever left it. */
   text: string;
   /** Waiting for the first mate to read it, read, or answered. */
   state: "waiting" | "read" | "replied";
@@ -70,17 +71,10 @@ export interface FirstMateDeps {
 
 const MAX_TEXT = 2000;
 const MAX_SUMMARY = 400;
-const MAX_MESSAGES = 50;
 /** What stops a first mate from being turned on. Checks outside these are about workers and do not matter to it. */
 const BLOCKING = /^(?:first-mate|claude)/;
 
 const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max)}...` : text);
-
-interface Stored {
-  id: string;
-  at: string;
-  text: string;
-}
 
 /**
  * The factory's side of working with the first mate: whether it is on, what it is doing, what the person has told it and what it said back,
@@ -88,11 +82,10 @@ interface Stored {
  */
 export class FirstMateService {
   private snapshot: { at: number; questions: FirstMateQuestion[] } | null = null;
+  private readonly log: FirstMateLog;
 
-  constructor(private readonly deps: FirstMateDeps) {}
-
-  private get file(): string {
-    return this.deps.home.resolve(".local", "first-mate", "messages.jsonl");
+  constructor(private readonly deps: FirstMateDeps) {
+    this.log = new FirstMateLog(deps.home);
   }
 
   private now(): Date {
@@ -109,20 +102,6 @@ export class FirstMateService {
     } catch {
       return [];
     }
-  }
-
-  private async stored(): Promise<Stored[]> {
-    const text = await readFile(this.file, "utf8").catch(() => "");
-    const out: Stored[] = [];
-    for (const line of text.split("\n").slice(-MAX_MESSAGES - 1)) {
-      try {
-        const parsed = JSON.parse(line) as Partial<Stored>;
-        if (typeof parsed.id === "string" && typeof parsed.at === "string" && typeof parsed.text === "string") out.push({ id: parsed.id, at: parsed.at, text: parsed.text });
-      } catch {
-        // not a record
-      }
-    }
-    return out.slice(-MAX_MESSAGES);
   }
 
   private async questions(): Promise<FirstMateQuestion[]> {
@@ -187,9 +166,9 @@ export class FirstMateService {
   private async messages(receipts: InboxReceipts | null): Promise<FirstMateMessage[]> {
     const replies = new Map((receipts?.replies ?? []).map((r) => [r.id, r.body]));
     const handled = this.ids(receipts?.handled ?? []);
-    return (await this.stored()).map((m) => {
+    return (await this.log.read()).map((m) => {
       const reply = replies.get(m.id) ?? null;
-      return { id: m.id, at: m.at, text: m.text, reply, state: reply !== null ? "replied" : handled.has(m.id) ? "read" : "waiting" };
+      return { id: m.id, at: m.at, by: m.by, text: m.text, reply, state: reply !== null ? "replied" : handled.has(m.id) ? "read" : "waiting" };
     });
   }
 
@@ -203,11 +182,10 @@ export class FirstMateService {
     const requestId = `fa-${Date.now().toString(36)}-${(this.deps.newId ?? (() => randomBytes(4).toString("hex")))()}`;
     const note = await this.deps.scripts.inboxNote(requestId, body);
     const at = this.now().toISOString();
-    await mkdir(path.dirname(this.file), { recursive: true });
-    await appendFile(this.file, `${JSON.stringify({ id: note.id, at, text: body })}\n`);
+    await this.log.append({ id: note.id, at, text: body, by: "person" });
     // It has to be running to read the note, and with no work in flight it would not otherwise be.
     void this.deps.keeper.wake();
-    return { id: note.id, at, text: body, state: "waiting", reply: null };
+    return { id: note.id, at, by: "person", text: body, state: "waiting", reply: null };
   }
 
   /**

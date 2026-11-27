@@ -7,6 +7,7 @@ import {
   FleetLedgerTail,
   GateService,
   GithubClient,
+  Housekeeper,
   MissionSupervisor,
   PipelineService,
   PrimaryKeeper,
@@ -52,11 +53,20 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
   // The gate: one no-mistakes home and daemon of the factory's own, started before the first gated build (see nomistakes/daemon.ts).
   const { client: noMistakes, setup: gateSetup } = createGate(opts.home, { skillsDir: globalSkillsDir });
   const runner = new FirstmateRunner({ home: opts.home, gate: gateSetup });
+  const supervisedByFirstMate = async () => (await readSettings(opts.home)).missions.supervision === "first-mate";
+
+  // Whether firstmate has any task in flight, so the watcher is only armed when there is something to watch.
+  let active = false;
+  // A real first mate, when the settings say it supervises. It is started while there is work and stopped when there is none for a while.
+  const keeper = new PrimaryKeeper({ primary: runner.primary, enabled: supervisedByFirstMate, wanted: () => active });
+  // A first mate tears down finished workers when it is asked to, so the pipeline asks it, while one supervises.
+  const housekeeping = new Housekeeper({ home: opts.home, scripts: runner.scripts, keeper, enabled: supervisedByFirstMate });
   const pipeline = new PipelineService({
     home: opts.home,
     runner,
     globalSkillsDir,
     publish: (e) => hub.publish({ type: e.type, data: e.data }),
+    housekeeping,
   });
 
   const gate = new GateService({ home: opts.home, client: noMistakes, pipeline, runner });
@@ -64,14 +74,6 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
   const projectGate = new ProjectGateSetup({ home: opts.home, clones: runner, setup: gateSetup, client: noMistakes });
   const activity = new ActivityService({ home: opts.home, github: new GithubClient(), publish: (e) => hub.publish({ type: e.type, data: e.data }) });
 
-  // Whether firstmate has any task in flight, so the watcher is only armed when there is something to watch.
-  let active = false;
-  // A real first mate, when the settings say it supervises. It is started while there is work and stopped when there is none for a while.
-  const keeper = new PrimaryKeeper({
-    primary: runner.primary,
-    enabled: async () => (await readSettings(opts.home)).missions.supervision === "first-mate",
-    wanted: () => active,
-  });
   const firstMate = new FirstMateService({ home: opts.home, primary: runner.primary, scripts: runner.scripts, keeper, runner });
   const supervisor = new MissionSupervisor({
     tail: new FleetLedgerTail(

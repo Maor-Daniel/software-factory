@@ -856,3 +856,53 @@ Consequences for the design:
 - The trust dialog for the primary's folder needs one human decision, shown on the existing question card.
 
 Not tested: a real scout or build worker running under a live first mate, Lavish boards under it, the PR and merge scripts, a first mate left running for hours, and what the cycle-boundary wake about every 7.5 hours costs.
+
+## 10. Spike: questions a first mate holds, the backlog, and notes (2026-11-27)
+
+Why: handing the housekeeping duties to a first mate (section 9) raised three questions the earlier spike left open.
+Can a question the first mate holds for the captain stop a merge or a restart?
+Can anything the first mate creates stop the factory from starting workers?
+Is a note that is sent twice harmless?
+
+Setup: a disposable home under `/tmp`, a private tmux server, a clone of firstmate at the pinned commit, and a stand-in scout.
+No Claude session ran, because every question is about what firstmate's scripts do.
+Nothing in the real home was touched, and the disposable home was removed afterwards.
+
+Results:
+
+1. **A home with no backlog has no held questions.**
+   `fm-captain-hold.sh open <task> --distinguish-absent` exits 3, and plain `open` exits 1.
+   `fm-pr-merge.sh` refuses only when `open` exits 0, so a merge is never blocked by a hold in such a home.
+2. **A hold needs a backlog, and creates one.**
+   `hold <task> --reason ... --title ...` wrote `data/backlog.md` through tasks-axi, and `open` then exited 0 for the task.
+   Holding a task that has no row needs `--title`.
+3. **One intake answers holds.**
+   `fm-captain-hold.sh answers --any-origin --source <text>` reads `<task>\t<answer>\t<label>` lines on standard input.
+   A fourth field of `release` lifts the hold so work goes on, and no fourth field closes the question.
+   It printed `closed: <task>` and exited 0, and `open` then exited 1.
+   A task that is not held is printed as `skipped: <task>` and the exit code is 1.
+4. **Throwing away a held task leaves the question open.**
+   `fm-teardown.sh <task> --force` on a held task exited 0 and printed that the backlog item "stays open ... still held for the captain".
+   Closing the question first, with a plain answer, let teardown close the row as it does for any task.
+5. **A backlog makes firstmate refuse the web app's workers.**
+   Once the home had a backlog file, `fm-spawn.sh` refused a task that had no row ("has no backlog item in this home"), and refused a task whose row was closed ("not dispatchable in state done").
+   A first mate that held a question would therefore stop every later dispatch.
+6. **`config/backlog-backend` set to `manual` turns that off.**
+   This is firstmate's documented switch (`docs/configuration.md`, "Required tools and manual mode").
+   With it, in a home that had a backlog, a spawn of a task with no row worked, and holds and keyed answers still worked.
+   Teardown then prints an instruction to edit the backlog by hand, which is aimed at a first mate and which the policy forbids.
+7. **A note sent twice is harmless.**
+   `fm-inbox.sh note --request-id X` a second time answered `outcome: replay` with the same note id, and did so even when the text differed.
+   `receipts` listed one note, with its `request_id`, its `body`, and `reply: null` until the first mate replies.
+
+Decisions this led to:
+- The factory keeps its own `nudge-gate` and `pr-check` effects in first-mate mode, which changes the plan.
+  The first spike showed that a first mate does housekeeping only when a note says so, and starting the gate and registering a pull request are stage mechanics that the factory already does, tests, and reports when they fail.
+  The policy tells the first mate not to send `/no-mistakes` and not to run `fm-pr-check.sh`, so a worker is not nudged twice.
+- The web app asks for housekeeping by note, with a request id made from the task and the reason, so a repeat is a replay.
+  It asks when a scout's plan is saved in the item, when a pull request is merged, and on each later look at the fleet for finished work that is still there.
+- The runner closes an open question before it throws a task away, and lifts a hold before it merges, because the person's own action is the answer.
+  When it cannot tell, it does nothing, and the script that follows refuses on its own and says why.
+- The home's backlog is set to `manual` before the first mate or any worker starts, and the policy forbids creating one.
+
+Not tested: a live first mate acting on these notes, a real held question under a live first mate, and a real merge that lifted a hold.

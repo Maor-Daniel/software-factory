@@ -9,6 +9,7 @@ import {
   FactoryHome,
   FirstmateRunner,
   FirstmateScripts,
+  type ExecFn,
   type GatePrep,
   type PreflightCheck,
   type Project,
@@ -17,6 +18,7 @@ import {
   firstmateHome,
   missionEnv,
   nmHome,
+  nodeExec,
   projectCloneDir,
   saveProject,
   setLocalPath,
@@ -453,6 +455,136 @@ describe("retiring a task", () => {
   });
 });
 
+describe("questions a first mate holds for a task", () => {
+  const PLAN = "w-0a1b2c3d-plan";
+  const BUILD = "w-0a1b2c3d-build";
+  const PR = "https://github.com/a/b/pull/1";
+  const names = async (fake: FakeFirstmate, fmHome: string) => (await fake.calls(fmHome)).map((c) => c[0] === "fm-captain-hold.sh" ? `${c[0]} ${c[1]}` : c[0]);
+  const hold = (fmHome: string, exit: number) => writeFile(path.join(fmHome, "hold-open"), `${exit}\n`);
+
+  it("lifts a hold, in the person's name, before it merges, and says the person approved the merge", async () => {
+    const { runner, fake } = await setup();
+    await mkdir(runner.fmHome, { recursive: true });
+    await hold(runner.fmHome, 0);
+    await runner.prMerge(BUILD, PR);
+    expect(await names(fake, runner.fmHome)).toEqual(["fm-captain-hold.sh open", "fm-captain-hold.sh answers", "fm-pr-merge.sh"]);
+    expect(await fake.answers(runner.fmHome)).toEqual([[BUILD, "The person approved the merge in the web app", "software-factory", "release"]]);
+  });
+
+  it("asks nothing of firstmate when no question is held, when there is no backlog, or when it cannot be told", async () => {
+    for (const exit of [1, 3, 2, 99]) {
+      const { runner, fake } = await setup();
+      await mkdir(runner.fmHome, { recursive: true });
+      await hold(runner.fmHome, exit);
+      await runner.prMerge(BUILD, PR);
+      expect(await names(fake, runner.fmHome), `exit ${exit}`).toEqual(["fm-captain-hold.sh open", "fm-pr-merge.sh"]);
+      expect(await fake.answers(runner.fmHome)).toEqual([]);
+    }
+  });
+
+  it("does not merge when the hold could not be lifted, and says why", async () => {
+    const { runner, fake } = await setup();
+    await mkdir(runner.fmHome, { recursive: true });
+    await hold(runner.fmHome, 0);
+    await writeFile(path.join(runner.fmHome, "answers-skip"), "");
+    await expect(runner.prMerge(BUILD, PR)).rejects.toMatchObject({ code: "mission-failed", message: expect.stringContaining("fm-captain-hold.sh failed") });
+    expect(await names(fake, runner.fmHome)).not.toContain("fm-pr-merge.sh");
+  });
+
+  it("closes a held question before it throws a task away, with a plain answer and no release", async () => {
+    const { runner, project, fake } = await setup();
+    await runner.dispatch(req(project, { task: PLAN, role: "plan" }));
+    await hold(runner.fmHome, 0);
+    await runner.retire(PLAN);
+    expect((await names(fake, runner.fmHome)).slice(-3)).toEqual(["fm-captain-hold.sh open", "fm-captain-hold.sh answers", "fm-teardown.sh"]);
+    expect(await fake.answers(runner.fmHome)).toEqual([[PLAN, "The person started this task over in the web app, so the question no longer applies", "software-factory"]]);
+  });
+
+  it("throws nothing away when the held question could not be closed", async () => {
+    const { runner, project, fake } = await setup();
+    await runner.dispatch(req(project, { task: PLAN, role: "plan" }));
+    await hold(runner.fmHome, 0);
+    await writeFile(path.join(runner.fmHome, "answers-skip"), "");
+    await expect(runner.retire(PLAN)).rejects.toMatchObject({ code: "mission-failed" });
+    expect((await fake.calls(runner.fmHome)).filter((c) => c[0] === "fm-teardown.sh")).toEqual([]);
+    expect((await stat(path.join(runner.fmHome, "data", PLAN))).isDirectory()).toBe(true);
+  });
+
+  it("asks nothing when no question is held for a task that is thrown away", async () => {
+    const { runner, project, fake } = await setup();
+    await runner.dispatch(req(project, { task: PLAN, role: "plan" }));
+    await runner.retire(PLAN);
+    expect(await fake.answers(runner.fmHome)).toEqual([]);
+    expect((await fake.calls(runner.fmHome)).filter((c) => c[0] === "fm-teardown.sh")).toEqual([["fm-teardown.sh", PLAN, "--force"]]);
+  });
+});
+
+describe("the backlog", () => {
+  it("is edited by hand in the home, so a backlog a first mate creates never makes firstmate refuse the web app's workers", async () => {
+    const { runner, project } = await setup();
+    await runner.dispatch(req(project));
+    expect(await readFile(path.join(runner.fmHome, "config", "backlog-backend"), "utf8")).toBe("manual\n");
+  });
+});
+
+describe("firstmate's keyed answers", () => {
+  const scriptsWith = (results: Record<string, { code: number; stdout?: string; stderr?: string }>) => {
+    const seen: { args: string[]; input?: string }[] = [];
+    const exec: ExecFn = async (_file, args, opts) => {
+      seen.push({ args, input: opts.input });
+      const r = results[args[0] ?? ""] ?? { code: 0 };
+      return { code: r.code, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+    };
+    return { scripts: new FirstmateScripts("/fm", {}, exec), seen };
+  };
+
+  it("reads the exit code of the open question check: held is yes, not held and no backlog are no, anything else cannot be told", async () => {
+    const answer = async (code: number) => scriptsWith({ open: { code } }).scripts.captainHeld("t1");
+    expect(await answer(0)).toBe(true);
+    expect(await answer(1)).toBe(false);
+    expect(await answer(3)).toBe(false);
+    expect(await answer(2)).toBeNull();
+    expect(await answer(127)).toBeNull();
+    expect(await answer(124)).toBeNull();
+  });
+
+  it("sends one answer line on standard input, with the task id first, tabs and line breaks in the words made into spaces, and a mode only for a release", async () => {
+    const { scripts, seen } = scriptsWith({ answers: { code: 0, stdout: "closed: t1\nanswers: closed=1 skipped=0\n" } });
+    await scripts.captainAnswer("t1", "line one\nline\ttwo\r\n", "done");
+    await scripts.captainAnswer("t1", "approved", "release");
+    expect(seen.map((s) => s.args)).toEqual([
+      ["answers", "--any-origin", "--source", "software-factory"],
+      ["answers", "--any-origin", "--source", "software-factory"],
+    ]);
+    expect(seen.map((s) => s.input)).toEqual(["t1\tline one line two\tsoftware-factory\n", "t1\tapproved\tsoftware-factory\trelease\n"]);
+  });
+
+  it("throws unless the question was closed, whatever the exit code says", async () => {
+    const skipped = scriptsWith({ answers: { code: 1, stdout: "skipped: t1 (no captain-held task with that id)\nanswers: closed=0 skipped=1\n" } });
+    await expect(skipped.scripts.captainAnswer("t1", "x", "done")).rejects.toMatchObject({ code: "mission-failed", message: expect.stringContaining("skipped: t1") });
+    const quiet = scriptsWith({ answers: { code: 0, stdout: "answers: closed=0 skipped=0\n" } });
+    await expect(quiet.scripts.captainAnswer("t1", "x", "done")).rejects.toMatchObject({ code: "mission-failed" });
+    const contradiction = scriptsWith({ answers: { code: 1, stdout: "closed: t1\nanswers: closed=1 skipped=0\n" } });
+    await expect(contradiction.scripts.captainAnswer("t1", "x", "done")).rejects.toMatchObject({ code: "mission-failed" });
+    const refused = scriptsWith({ answers: { code: 1, stdout: "refused: t1 (release is attended only)\n" } });
+    await expect(refused.scripts.captainAnswer("t1", "x", "release")).rejects.toMatchObject({ code: "mission-failed", message: expect.stringContaining("refused: t1") });
+  });
+});
+
+describe("running a program with input", () => {
+  const opts = { env: { PATH: "/usr/bin:/bin" }, timeoutMs: 10_000 };
+
+  it("writes the input to its standard input and closes it", async () => {
+    expect(await nodeExec("/bin/cat", [], { ...opts, input: "keyed answer\n" })).toEqual({ code: 0, stdout: "keyed answer\n", stderr: "" });
+  });
+
+  it("is not troubled by a program that never reads its input", async () => {
+    const res = await nodeExec("/bin/echo", ["done"], { ...opts, input: "x".repeat(2_000_000) });
+    expect(res.code).toBe(0);
+    expect(res.stdout).toBe("done\n");
+  });
+});
+
 describe("steering and reading", () => {
   it("passes steering, control and teardown through with the right arguments and ignores teardown's instructions", async () => {
     const { runner, fake } = await setup();
@@ -471,6 +603,7 @@ describe("steering and reading", () => {
       ["fm-teardown.sh", "t1"],
       ["fm-teardown.sh", "t1", "--force"],
       ["fm-pr-check.sh", "t1", "https://github.com/a/b/pull/1"],
+      ["fm-captain-hold.sh", "open", "t1", "--distinguish-absent"], // the merge asks whether a first mate holds a question for the task, and finds none
       ["fm-pr-merge.sh", "t1", "https://github.com/a/b/pull/1"],
     ]);
   });

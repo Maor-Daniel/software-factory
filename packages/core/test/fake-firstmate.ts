@@ -90,6 +90,19 @@ echo "Update backlog.md - move this task to Done and re-scan Queued" # aimed at 
   "fm-pr-merge.sh": `#!/bin/bash
 . "$(dirname "$0")/lib.sh"; log "$@"
 `,
+  // `open` says whether a question is held for the captain through its exit code (0 held, 1 not, 3 no backlog, and anything else cannot be told).
+  // `answers` takes the keyed answer lines on standard input, as the real one does, and closes each unless the home says to skip it.
+  "fm-captain-hold.sh": `#!/bin/bash
+. "$(dirname "$0")/lib.sh"; log "$@"
+case "$1" in
+  open) [ -f "$FM_HOME/hold-open" ] && exit "$(cat "$FM_HOME/hold-open")"; exit 3 ;;
+  answers)
+    input=$(cat); printf '%s\n' "$input" >> "$FM_HOME/answers-input.log"
+    id=$(printf '%s' "$input" | cut -f1)
+    if [ -f "$FM_HOME/answers-skip" ]; then echo "skipped: $id (no captain-held task with that id)"; echo "answers: closed=0 skipped=1"; exit 1; fi
+    echo "closed: $id"; echo "answers: closed=1 skipped=0" ;;
+esac
+`,
   "fm-fleet-snapshot.sh": `#!/bin/bash
 . "$(dirname "$0")/lib.sh"; log "$@"
 cat "$(dirname "$0")/../snapshot.json"
@@ -101,6 +114,8 @@ export interface FakeFirstmate {
   /** A PATH that has fake tmux and treehouse (and the system tools the scripts use), but not claude. */
   bin: string;
   calls(fmHome: string): Promise<string[][]>;
+  /** The keyed answers the factory gave through fm-captain-hold.sh, one list of tab separated fields per answer. */
+  answers(fmHome: string): Promise<string[][]>;
 }
 
 /** A directory that looks like a firstmate clone, with scripts that behave like the real ones recorded in fixtures/. */
@@ -127,6 +142,14 @@ export async function fakeFirstmate(base: string): Promise<FakeFirstmate> {
     async calls(fmHome) {
       try {
         const text = await readFile(path.join(fmHome, "calls.log"), "utf8");
+        return text.trim() === "" ? [] : text.trimEnd().split("\n").map((l) => l.split("\t"));
+      } catch {
+        return [];
+      }
+    },
+    async answers(fmHome) {
+      try {
+        const text = await readFile(path.join(fmHome, "answers-input.log"), "utf8");
         return text.trim() === "" ? [] : text.trimEnd().split("\n").map((l) => l.split("\t"));
       } catch {
         return [];
