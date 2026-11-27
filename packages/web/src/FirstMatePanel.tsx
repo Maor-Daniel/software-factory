@@ -283,32 +283,45 @@ function Questions({ questions, onOpenItem }: { questions: FirstMateQuestion[]; 
 }
 
 function Messages({ messages }: { messages: FirstMateMessage[] }) {
+  const mine = messages.filter((m) => m.by === "person");
+  const asked = messages.filter((m) => m.by === "factory");
   return (
     <section aria-labelledby="fm-messages-title" className="space-y-2">
       <h3 id="fm-messages-title" className="font-semibold">
         Messages
       </h3>
-      {messages.length === 0 ? (
-        <p className="text-sm opacity-70">None yet.</p>
-      ) : (
-        <ul className="space-y-2">
-          {messages.map((m) => (
-            <li key={m.id} className="space-y-1 rounded-box border border-base-300 p-3 text-sm">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs opacity-60">{new Date(m.at).toLocaleString()}</span>
-                <span className={`badge badge-sm ${m.state === "replied" ? "badge-soft badge-success" : "badge-ghost"}`}>{messageStateText(m.state)}</span>
-              </div>
-              <p className="whitespace-pre-wrap break-words">{m.text}</p>
-              {m.reply !== null ? (
-                <div className="space-y-1 rounded-box bg-base-200 p-2">
-                  <p className="text-xs opacity-60">The first mate replied</p>
-                  <p className="whitespace-pre-wrap break-words">{m.reply}</p>
-                </div>
-              ) : null}
-            </li>
-          ))}
-        </ul>
-      )}
+      {mine.length === 0 ? <p className="text-sm opacity-70">None yet.</p> : <MessageList messages={mine} />}
+      {asked.length > 0 ? (
+        <details className="rounded-box border border-base-300 p-3 text-sm">
+          <summary className="cursor-pointer font-semibold">Tidying the web app asked for ({asked.length})</summary>
+          <div className="mt-2 space-y-2">
+            <p className="text-xs opacity-60">When a plan is saved or a pull request is merged, the web app asks the first mate to tear down the finished worker.</p>
+            <MessageList messages={asked} />
+          </div>
+        </details>
+      ) : null}
     </section>
+  );
+}
+
+function MessageList({ messages }: { messages: FirstMateMessage[] }) {
+  return (
+    <ul className="space-y-2">
+      {messages.map((m) => (
+        <li key={m.id} className="space-y-1 rounded-box border border-base-300 p-3 text-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs opacity-60">{new Date(m.at).toLocaleString()}</span>
+            <span className={`badge badge-sm ${m.state === "replied" ? "badge-soft badge-success" : "badge-ghost"}`}>{messageStateText(m.state)}</span>
+          </div>
+          <p className="whitespace-pre-wrap break-words">{m.text}</p>
+          {m.reply !== null ? (
+            <div className="space-y-1 rounded-box bg-base-200 p-2">
+              <p className="text-xs opacity-60">The first mate replied</p>
+              <p className="whitespace-pre-wrap break-words">{m.reply}</p>
+            </div>
+          ) : null}
+        </li>
+      ))}
+    </ul>
   );
 }
