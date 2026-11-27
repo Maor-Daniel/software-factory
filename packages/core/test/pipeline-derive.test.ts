@@ -86,6 +86,55 @@ describe("plan (scout) task", () => {
   });
 });
 
+describe("a state the engine does not know, such as the first mate's captain-held", () => {
+  it("leaves a scout that is waiting for a person waiting, and does not start a scout that has not started", () => {
+    const sim = new Sim();
+    sim.feed("plan", dispatched(PLAN, "scout"));
+    sim.feed("plan", status(PLAN, "needs-decision", " which database?"));
+    for (const state of ["captain-held", "something-new"]) {
+      const d = sim.feed("plan", status(PLAN, state, " held for the captain", "q1"));
+      expect(d.events, state).toEqual([]);
+      expect(sim.state.stages.plan, state).toMatchObject({ status: "needs-human", detail: "Scout needs a decision" });
+    }
+    sim.feed("plan", status(PLAN, "resolved"));
+    expect(sim.status.plan).toBe("running");
+
+    const fresh = new Sim();
+    expect(fresh.feed("plan", status(PLAN, "captain-held")).events).toEqual([]);
+    expect(fresh.status.plan).toBe("pending");
+  });
+
+  it("leaves a build worker that is waiting for a person waiting, at every stage it can wait in", () => {
+    const sim = new Sim();
+    sim.feed("plan", dispatched(PLAN, "scout"));
+    sim.feed("plan", status(PLAN, "done"));
+    sim.approve("build");
+    sim.feed("build", dispatched(BUILD));
+    sim.feed("build", status(BUILD, "needs-decision", " which database?", "q1"));
+    expect(sim.status.build).toBe("needs-human");
+    const d = sim.feed("build", status(BUILD, "captain-held", " held for the captain", "q1"));
+    expect(d.events).toEqual([]);
+    expect(sim.status.build).toBe("needs-human");
+    sim.feed("build", status(BUILD, "working"));
+    expect(sim.status.build).toBe("running");
+  });
+
+  it("does not start a build that has not started, even when its approval is already given", () => {
+    const sim = new Sim();
+    sim.feed("plan", dispatched(PLAN, "scout"));
+    sim.feed("plan", status(PLAN, "done"));
+    expect(sim.feed("build", status(BUILD, "captain-held")).events).toEqual([]);
+    expect(sim.status.build).toBe("awaiting-approval");
+
+    sim.state = applyEvent(config, sim.state, { type: "approval", stage: "build", decision: "approved" });
+    expect(sim.feed("build", status(BUILD, "captain-held")).events).toEqual([]);
+    expect(sim.status.build).toBe("awaiting-approval");
+    // A state that does say the worker is going does start it.
+    expect(sim.feed("build", status(BUILD, "working")).events).toHaveLength(1);
+    expect(sim.status.build).toBe("running");
+  });
+});
+
 describe("build worker", () => {
   function readyToBuild() {
     const sim = new Sim();

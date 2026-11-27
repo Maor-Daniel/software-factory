@@ -286,8 +286,7 @@ export class GateService {
       `Decision from the captain for the no-mistakes gate (run ${view.run.id}, step ${state.step}). ` +
       `Run exactly this command now, with nothing added: \`${parts.join(" ")}\`. ` +
       "Never pass --yes. Then carry on as before and report the next gate or the outcome.";
-    await this.deps.pipeline.steer(id, text, { answersGate: true });
-    await this.deps.pipeline.note(id, note);
+    await this.deps.pipeline.steer(id, text, { answersGate: true, note });
     this.cache.delete(id);
     return this.view(id, { fresh: true });
   }

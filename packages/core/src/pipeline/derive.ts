@@ -93,9 +93,13 @@ export function deriveFromLedger(ctx: DeriveContext, state: ItemState, role: "pl
         case "failed":
           w.move({ stage: "plan", status: "failed", task, detail: "Scout reported a failure" });
           break;
-        default: // working, paused, resolved
+        case "working":
+        case "paused":
+        case "resolved":
           if (w.status("plan") === "needs-human") w.move({ stage: "plan", status: "running", task, detail: "Scout is writing the plan" });
           else w.start("plan", task, "Scout is writing the plan");
+          break;
+        default: // A state this does not know, such as captain-held, which a first mate writes. It says nothing about whether the scout is working.
       }
     }
     return { events: w.events, effects };
@@ -163,12 +167,15 @@ export function deriveFromLedger(ctx: DeriveContext, state: ItemState, role: "pl
           break;
         }
 
-        default: // working, paused
+        case "working":
+        case "paused":
           if (w.status(w.active()) === "needs-human") {
             w.move({ stage: w.active(), status: "running", task, detail: "Worker is continuing" });
           } else if (w.status("build") === "awaiting-approval" || w.status("build") === "pending") {
             w.move({ stage: "build", status: "running", task, detail: "Worker is building" });
           }
+          break;
+        default: // A state this does not know, such as captain-held, which a first mate writes. It says nothing about whether the worker is working.
       }
       break;
     }

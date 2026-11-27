@@ -28,11 +28,18 @@ import {
   serial,
   writeItemFile,
 } from "./items";
-import { type ItemState, type StageEvent, type StageId, type WorkItem, parseTaskId, taskIdFor } from "./types";
+import { type ItemState, type StageEvent, type StageEventInput, type StageId, type WorkItem, parseTaskId, taskIdFor } from "./types";
 
 /** What the worker is told once its build is finished and the no-mistakes gate has to run. */
 export const NUDGE_GATE_TEXT =
   "Your build is finished. Run /no-mistakes on your branch now and escalate every ask-user finding as needs-decision. Never pass --yes.";
+
+/** What the item's log says when the factory sent the worker a message, and when a worker's question was closed by something other than the factory. */
+export const MESSAGE_NOTE = "Sent a message to the worker";
+export const GATE_ANSWER_NOTE = "Sent an answer to the review gate";
+export const OUTSIDE_ANSWER_NOTE = "A worker's question was closed without an answer from the factory. Someone, or the first mate, answered it outside the factory";
+/** The notes that say the factory itself answered: a message, or a decision on the review gate. */
+const FACTORY_ANSWER = /^(?:Sent a message to the worker|Sent an answer to the review gate|Gate decision sent)/;
 
 /** How much of a worker's terminal is read to see whether it is stopped at a dialog. */
 const SCREEN_LINES = 60;
@@ -68,6 +75,20 @@ export interface PipelineDeps {
   publish?: (event: PipelineEvent) => void;
   /** Waits between looks at a worker's screen. Tests pass one that does not wait. */
   sleep?: (ms: number) => Promise<void>;
+}
+
+/** Is any stage waiting for a person? */
+function waitingForPerson(state: ItemState): boolean {
+  return Object.values(state.stages).some((s) => s.status === "needs-human");
+}
+
+/** Did the factory send the worker something after the latest time a stage began waiting for a person? */
+function answeredByFactory(events: StageEvent[]): boolean {
+  let asked = -1;
+  events.forEach((e, i) => {
+    if (e.type === "stage.status" && e.status === "needs-human") asked = i;
+  });
+  return events.slice(asked + 1).some((e) => e.type === "note" && FACTORY_ANSWER.test(e.text));
 }
 
 function summarize(item: WorkItem, state: ItemState): ItemSummary {
@@ -252,11 +273,17 @@ export class PipelineService {
   }
 
   /** Send the worker a message. With `answersGate`, it is delivered as the answer to the open gate decision. */
-  async steer(id: string, text: string, opts: { answersGate?: boolean } = {}): Promise<void> {
+  async steer(id: string, text: string, opts: { answersGate?: boolean; note?: string } = {}): Promise<void> {
     const { task, state } = await this.activeTask(id);
     const resolveKey = opts.answersGate ? (state.stages.gate.gate_key ?? undefined) : undefined;
     if (opts.answersGate && !resolveKey) throw new FactoryError("pipeline-invalid", "No gate decision is waiting for an answer");
-    await this.deps.runner.steer(task, text, { resolveKey });
+    const item = await this.load(id);
+    // The note is written under the same lock the ledger handler takes, so the worker's "resolved" line cannot be read before the note that says the factory sent the answer.
+    await serial(itemQueueKey(this.home, id), async () => {
+      await this.deps.runner.steer(task, text, { resolveKey });
+      await appendStageEvents(this.home, item, [{ type: "note", text: (opts.note ?? (opts.answersGate ? GATE_ANSWER_NOTE : MESSAGE_NOTE)).slice(0, 500) }]);
+    });
+    this.publish(item);
   }
 
   async peek(id: string, lines?: number): Promise<string> {
@@ -448,9 +475,16 @@ export class PipelineService {
 
       const effects = await serial(itemQueueKey(this.home, item.id), async () => {
         const config = await readStagesConfig(this.home);
-        const state = foldEvents(config, await readStageEvents(this.home, item));
+        const events = await readStageEvents(this.home, item);
+        const state = foldEvents(config, events);
         const derived = deriveFromLedger({ config, mode: mode as DeliveryMode }, state, ref.role, rec);
-        const { written } = await appendStageEvents(this.home, item, derived.events);
+        const toWrite: StageEventInput[] = [...derived.events];
+        // The first mate is told not to answer a worker, and the factory sends every answer itself. A question that was closed with no answer of
+        // the factory's after it was asked was closed some other way, and the item's log says so, so it is not a silent change.
+        if (rec.event === "task.status" && rec.state === "resolved" && derived.events.length > 0 && waitingForPerson(state) && !answeredByFactory(events)) {
+          toWrite.push({ type: "note", text: OUTSIDE_ANSWER_NOTE });
+        }
+        const { written } = await appendStageEvents(this.home, item, toWrite);
         return written.length > 0 ? derived.effects : [];
       });
       if (effects.length > 0) touched.set(item.id, item);

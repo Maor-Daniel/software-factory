@@ -10,6 +10,7 @@ import {
   type LedgerRecord,
   type MissionRunner,
   NoMistakesClient,
+  OUTSIDE_ANSWER_NOTE,
   PipelineService,
   type PreflightCheck,
   parseGateKey,
@@ -322,6 +323,27 @@ describe("GateService and a gate that is parked again to have fixes checked", ()
       const item = await toParkedGate(ctx, key);
       expect((await ctx.gate.view(item.id)).decision, key).toBeNull();
     }
+  });
+});
+
+describe("GateService.decide and the closing of the decision", () => {
+  const notesOf = async (ctx: Ctx, id: string) => (await ctx.pipeline.get(id)).events.filter((e) => e.type === "note").map((e) => (e as { text: string }).text);
+
+  it("is not taken for an answer from outside the factory, because the factory sent it", async () => {
+    const ctx = await setup();
+    const item = await toParkedGate(ctx);
+    await ctx.gate.decide(item.id, { action: "approve" });
+    await ctx.pipeline.handleRecords([status(`${item.id}-build`, "resolved", " decided", `nm-${RUN}-review`)]);
+    const notes = await notesOf(ctx, item.id);
+    expect(notes.some((n) => n.startsWith("Gate decision sent: approve"))).toBe(true);
+    expect(notes).not.toContain(OUTSIDE_ANSWER_NOTE);
+  });
+
+  it("is noted when the gate's decision was closed and the factory sent nothing", async () => {
+    const ctx = await setup();
+    const item = await toParkedGate(ctx);
+    await ctx.pipeline.handleRecords([status(`${item.id}-build`, "resolved", " decided", `nm-${RUN}-review`)]);
+    expect(await notesOf(ctx, item.id)).toContain(OUTSIDE_ANSWER_NOTE);
   });
 });
 

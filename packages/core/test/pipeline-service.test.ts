@@ -4,6 +4,9 @@ import { describe, expect, it } from "vitest";
 import {
   FactoryError,
   FactoryHome,
+  GATE_ANSWER_NOTE,
+  MESSAGE_NOTE,
+  OUTSIDE_ANSWER_NOTE,
   type DispatchRequest,
   type FleetSnapshot,
   type LedgerRecord,
@@ -733,6 +736,149 @@ describe("the Lavish page a worker has open", () => {
     ctx.runner.boardOpen = { url: "http://127.0.0.1:4387/session/0bd6e5b739cdc365", page: "plan.html" };
     await ctx.service.board(item.id);
     expect(JSON.stringify((await ctx.service.get(item.id)).events)).not.toContain("127.0.0.1");
+  });
+});
+
+describe("a worker's question closed outside the factory", () => {
+  async function asking() {
+    const ctx = await setup();
+    const { item } = await ctx.service.create(NEW);
+    await ctx.service.start(item.id);
+    const task = `${item.id}-plan`;
+    await ctx.service.handleRecords([status(task, "needs-decision", " which colour?", "q1")]);
+    return { ...ctx, id: item.id, task };
+  }
+  const notes = async (ctx: { service: PipelineService; id: string }) =>
+    (await ctx.service.get(ctx.id)).events.filter((e) => e.type === "note").map((e) => (e as { text: string }).text);
+
+  it("is noted in the item's log when the question was closed and the factory sent nothing", async () => {
+    const ctx = await asking();
+    await ctx.service.handleRecords([status(ctx.task, "resolved", " answered: Blue.", "q1")]);
+    expect(statuses(await ctx.service.get(ctx.id)).plan).toBe("running");
+    expect(await notes(ctx)).toContain(OUTSIDE_ANSWER_NOTE);
+  });
+
+  it("is not noted when the factory sent the answer, and the factory's own message is in the log", async () => {
+    const ctx = await asking();
+    await ctx.service.steer(ctx.id, "Blue.");
+    await ctx.service.handleRecords([status(ctx.task, "resolved", " answered: Blue.", "q1")]);
+    const all = await notes(ctx);
+    expect(all).toContain(MESSAGE_NOTE);
+    expect(all).not.toContain(OUTSIDE_ANSWER_NOTE);
+  });
+
+  it("is not noted when a decision was sent to the review gate, whichever note the gate wrote", async () => {
+    const ctx = await asking();
+    await ctx.service.steer(ctx.id, "Blue.", { note: "Gate decision sent: fix 1, decline 0" });
+    await ctx.service.handleRecords([status(ctx.task, "resolved", " answered", "q1")]);
+    expect(await notes(ctx)).not.toContain(OUTSIDE_ANSWER_NOTE);
+  });
+
+  it("is not noted when nothing was waiting, even though the record starts the scout", async () => {
+    const ctx = await setup();
+    const { item } = await ctx.service.create(NEW);
+    await ctx.service.handleRecords([status(`${item.id}-plan`, "resolved", " nothing was waiting")]);
+    expect(statuses(await ctx.service.get(item.id)).plan).toBe("running"); // the record did change the item
+    expect((await notes({ service: ctx.service, id: item.id })).filter((n) => n === OUTSIDE_ANSWER_NOTE)).toEqual([]);
+  });
+
+  it("is not noted when the record changes nothing, as when another worker's question is the one that is waiting", async () => {
+    const ctx = await asking();
+    await ctx.service.handleRecords([status(`${ctx.id}-build`, "resolved", " not this question", "q9")]);
+    expect(statuses(await ctx.service.get(ctx.id)).plan).toBe("needs-human");
+    expect(await notes(ctx)).not.toContain(OUTSIDE_ANSWER_NOTE);
+  });
+
+  it("is only noted when the line closes the question: a worker that simply goes on is not an answer from outside", async () => {
+    const ctx = await asking();
+    await ctx.service.handleRecords([status(ctx.task, "working", " carrying on")]);
+    expect(statuses(await ctx.service.get(ctx.id)).plan).toBe("running");
+    expect(await notes(ctx)).not.toContain(OUTSIDE_ANSWER_NOTE);
+  });
+
+  it("is still noted when the factory did something else in between, because only an answer counts", async () => {
+    const ctx = await asking();
+    await ctx.service.note(ctx.id, "Answered a question the worker had stopped at in its terminal");
+    await ctx.service.handleRecords([status(ctx.task, "resolved", " answered", "q1")]);
+    expect(await notes(ctx)).toContain(OUTSIDE_ANSWER_NOTE);
+  });
+
+  it("counts an answer sent to the review gate without a note of its own as the factory's, and says what it was", async () => {
+    const ctx = await setup();
+    const item = await toBuild(ctx);
+    await ctx.service.approve(item.id, "build");
+    const build = `${item.id}-build`;
+    await ctx.service.handleRecords([status(build, "needs-decision", " review findings", "nm-01M8926RWTKKZYSHX4XNC4BHDD-review")]);
+    expect(statuses(await ctx.service.get(item.id)).gate).toBe("needs-human");
+    await ctx.service.steer(item.id, "run the exact command", { answersGate: true });
+    await ctx.service.handleRecords([status(build, "resolved", " decided", "nm-01M8926RWTKKZYSHX4XNC4BHDD-review")]);
+    const all = (await ctx.service.get(item.id)).events.filter((e) => e.type === "note").map((e) => (e as { text: string }).text);
+    expect(all).toContain(GATE_ANSWER_NOTE);
+    expect(all).not.toContain(OUTSIDE_ANSWER_NOTE);
+  });
+
+  it("is only noted once, even when the same record is replayed, and not when nothing was waiting", async () => {
+    const ctx = await asking();
+    const resolved = status(ctx.task, "resolved", " answered", "q1");
+    await ctx.service.handleRecords([resolved, resolved]);
+    await ctx.service.handleRecords([resolved]);
+    expect((await notes(ctx)).filter((n) => n === OUTSIDE_ANSWER_NOTE)).toHaveLength(1);
+
+    const idle = await setup();
+    const { item } = await idle.service.create(NEW);
+    await idle.service.start(item.id);
+    await idle.service.handleRecords([status(`${item.id}-plan`, "resolved", " nothing was waiting")]);
+    expect((await notes({ service: idle.service, id: item.id })).filter((n) => n === OUTSIDE_ANSWER_NOTE)).toEqual([]);
+  });
+
+  it("counts an answer only if it came after the latest time the worker asked, so a second question is judged on its own", async () => {
+    const ctx = await asking();
+    await ctx.service.steer(ctx.id, "Blue.");
+    await ctx.service.handleRecords([status(ctx.task, "resolved", " answered", "q1")]);
+    await ctx.service.handleRecords([status(ctx.task, "needs-decision", " and which size?", "q2")]);
+    expect(statuses(await ctx.service.get(ctx.id)).plan).toBe("needs-human");
+    await ctx.service.handleRecords([status(ctx.task, "resolved", " answered: Large.", "q2")]);
+    expect((await notes(ctx)).filter((n) => n === OUTSIDE_ANSWER_NOTE)).toHaveLength(1);
+  });
+
+  it("does not take the closing of a question for an answer that is not there, when a first mate's own state line arrives instead", async () => {
+    const ctx = await asking();
+    await ctx.service.handleRecords([status(ctx.task, "captain-held", " held", "q1")]);
+    expect(statuses(await ctx.service.get(ctx.id)).plan).toBe("needs-human");
+    expect(await notes(ctx)).not.toContain(OUTSIDE_ANSWER_NOTE);
+  });
+
+  it("is not noted when the ledger line arrives while the factory is still sending the answer", async () => {
+    const ctx = await asking();
+    let release: () => void = () => undefined;
+    const original = ctx.runner.steer.bind(ctx.runner);
+    ctx.runner.steer = async (task: string, text: string, opts?: { resolveKey?: string }) => {
+      await original(task, text, opts);
+      await new Promise<void>((r) => (release = r)); // the script has written its line and has not returned yet
+    };
+    const sending = ctx.service.steer(ctx.id, "Blue.");
+    await new Promise((r) => setTimeout(r, 20));
+    const handling = ctx.service.handleRecords([status(ctx.task, "resolved", " answered: Blue.", "q1")]);
+    await new Promise((r) => setTimeout(r, 20));
+    release();
+    await Promise.all([sending, handling]);
+    const all = await notes(ctx);
+    expect(all).toContain(MESSAGE_NOTE);
+    expect(all).not.toContain(OUTSIDE_ANSWER_NOTE);
+    expect(statuses(await ctx.service.get(ctx.id)).plan).toBe("running");
+  });
+
+  it("keeps the worker's words out of the log", async () => {
+    const ctx = await asking();
+    await ctx.service.handleRecords([status(ctx.task, "resolved", " answered: SECRET-WORDS", "q1")]);
+    expect(JSON.stringify((await ctx.service.get(ctx.id)).events)).not.toContain("SECRET-WORDS");
+  });
+
+  it("does not send a note for a message that could not be sent", async () => {
+    const ctx = await asking();
+    ctx.runner.failing.add("steer");
+    await expect(ctx.service.steer(ctx.id, "Blue.")).rejects.toMatchObject({ code: "mission-failed" });
+    expect(await notes(ctx)).not.toContain(MESSAGE_NOTE);
   });
 });
 
