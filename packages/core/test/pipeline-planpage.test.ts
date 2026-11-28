@@ -1,7 +1,7 @@
 import { chmod, mkdir, symlink, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { FactoryHome, findPlanPage, firstmateHome, openInLavish, parseLavishOutput, planTaskDir } from "../src";
+import { FactoryHome, feedbackText, findPlanPage, firstmateHome, isApproval, openInLavish, parseLavishOutput, parsePollOutput, planTaskDir } from "../src";
 import { cleanupTempDirs, tempDir } from "./helpers";
 
 cleanupTempDirs();
@@ -125,5 +125,48 @@ describe("opening a page with lavish-axi", () => {
   it("gives up when the tool never answers", async () => {
     const bin = await script(`sleep 30`);
     await expect(openInLavish("/some/plan.html", { bin, timeoutMs: 300 })).rejects.toThrow();
+  });
+});
+
+const POLL_HEAD = "session:\n  file: /x/plan.html\n  status: feedback\n  session_ended: false\n";
+const POLL_APPROVED = `${POLL_HEAD.replace("false", "true")}  ended_by: user\nprompts[1]{uid,prompt,selector,tag,text}:\n  "",approved,"",message,Freeform message\nnext_step: Stop polling.\n`;
+
+describe("reading what lavish-axi poll printed", () => {
+  it("reads an approval the person sent, and that the session ended with it", () => {
+    const r = parsePollOutput(POLL_APPROVED);
+    expect(r).toEqual({ kind: "feedback", ended: true, prompts: [{ text: "approved", selector: "" }] });
+    if (r.kind === "feedback") expect(isApproval(r.prompts)).toBe(true);
+  });
+
+  it("reads comments, with commas and quotes inside a value and the part of the page they point at", () => {
+    const out = `${POLL_HEAD}prompts[2]{uid,prompt,selector,tag,text}:\n  "","Drop step 3\\, it is risky","",message,Freeform message\n  u2,"Use a table, not prose",section.risks,annotation,Selected\n`;
+    const r = parsePollOutput(out);
+    expect(r).toEqual({
+      kind: "feedback",
+      ended: false,
+      prompts: [
+        { text: "Drop step 3, it is risky", selector: "" },
+        { text: "Use a table, not prose", selector: "section.risks" },
+      ],
+    });
+    if (r.kind === "feedback") {
+      expect(isApproval(r.prompts)).toBe(false);
+      expect(feedbackText(r.prompts)).toBe('- Drop step 3, it is risky\n- About "section.risks": Use a table, not prose');
+    }
+  });
+
+  it("is an approval only when approved is all the person said", () => {
+    expect(isApproval([{ text: "Approved.", selector: "" }])).toBe(true);
+    expect(isApproval([{ text: "approved", selector: "h1" }])).toBe(false);
+    expect(isApproval([{ text: "approved, but drop step 3", selector: "" }])).toBe(false);
+    expect(isApproval([{ text: "approved", selector: "" }, { text: "also this", selector: "" }])).toBe(false);
+    expect(isApproval([])).toBe(false);
+  });
+
+  it("stops listening on anything that is not feedback, so output it does not understand can never approve", () => {
+    for (const out of ["", "status: browser_disconnected\n", "session:\n  status: waiting\n", "error: LISTENER_REPLACED\n", "approved\n"]) {
+      expect(parsePollOutput(out)).toEqual({ kind: "stopped" });
+    }
+    expect(parsePollOutput(`${POLL_HEAD}next_step: nothing\n`)).toEqual({ kind: "feedback", ended: false, prompts: [] });
   });
 });

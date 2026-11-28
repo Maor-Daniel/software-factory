@@ -1,4 +1,4 @@
-import { stat } from "node:fs/promises";
+import { mkdir, rename, stat } from "node:fs/promises";
 import { chooseDialogOption } from "../claude/choose";
 import { type ScreenDialog, parseScreenDialog } from "../claude/screen";
 import { FactoryError } from "../errors";
@@ -10,11 +10,11 @@ import type { TidyOutcome, TidyReason } from "../missions/housekeeping";
 import type { MissionRunner, PreflightCheck } from "../missions/types";
 import { listProjects } from "../projects";
 import { listReferences, referenceFilePath } from "../references";
-import type { Project, Reference } from "../schemas";
+import type { Project } from "../schemas";
 import { storeDirFor, type SkillsContext } from "../skills/scope";
 import { readSkillMeta } from "../skills/inventory";
 import { type BriefReference, buildBrief } from "./brief";
-import { type LavishOptions, findPlanPage, openInLavish } from "./planpage";
+import { type BoardPrompt, type LavishOptions, feedbackText, findPlanPage, isApproval, openInLavish, parsePollOutput, planTaskDir, pollPlanPage, replyOnPlanPage } from "./planpage";
 import path from "node:path";
 import { type DeliveryMode, type Effect, deriveFromLedger } from "./derive";
 import { foldEvents } from "./engine";
@@ -41,6 +41,17 @@ export const NUDGE_GATE_TEXT =
 
 /** What the item's log says when the factory sent the worker a message, and when a worker's question was closed by something other than the factory. */
 export const MESSAGE_NOTE = "Sent a message to the worker";
+
+/** How long after listening to a plan page ended it is not started again by itself. Opening the page from the app starts it at once. */
+const LISTENER_COOLDOWN_MS = 10 * 60_000;
+
+/** Moves a finished scout's folder out of firstmate's data folder, keeping it, the way a scout that is started over is set aside. */
+async function setAside(home: FactoryHome, dir: string, task: string): Promise<void> {
+  if (!(await stat(dir).then(() => true, () => false))) return;
+  const aside = home.resolve(".local", "replaced-tasks", `${task}-${new Date().toISOString().replace(/[:.]/g, "-")}`);
+  await mkdir(path.dirname(aside), { recursive: true });
+  await rename(dir, aside);
+}
 export const GATE_ANSWER_NOTE = "Sent an answer to the review gate";
 export const OUTSIDE_ANSWER_NOTE = "A worker's question was closed without an answer from the factory. Someone, or the first mate, answered it outside the factory";
 /** The notes that say the factory itself answered: a message, or a decision on the review gate. */
@@ -119,6 +130,10 @@ function summarize(item: WorkItem, state: ItemState): ItemSummary {
  */
 export class PipelineService {
   private readonly items = new Map<string, WorkItem>();
+  /** Items whose plan page the factory is listening to for the person's feedback. */
+  private readonly listeners = new Map<string, { stopped: boolean }>();
+  /** When listening to an item's page last ended, so a page that is closed is not asked about again at every look. */
+  private readonly listenerEnded = new Map<string, number>();
 
   constructor(private readonly deps: PipelineDeps) {}
 
@@ -253,6 +268,7 @@ export class PipelineService {
       for (const task of named) if (running.has(task)) await this.deps.runner.retire(task);
       await deleteItem(this.home, item);
       this.items.delete(id);
+      this.stopListening(id);
     });
     this.publish(item, "item.deleted");
   }
@@ -261,6 +277,11 @@ export class PipelineService {
   async approve(id: string, stage: StageId): Promise<ItemView> {
     const item = await this.load(id);
     return serial(itemQueueKey(this.home, id), async () => {
+      if (stage === "build") {
+        // A plan being revised still shows the build as waiting, so the plan has to be finished before anything can start on it.
+        const now = foldEvents(await readStagesConfig(this.home), await readStageEvents(this.home, item));
+        if (now.stages.plan.status !== "done") throw new FactoryError("pipeline-invalid", "The plan is being revised. Approve it when the new plan is ready");
+      }
       await appendStageEvents(this.home, item, [{ type: "approval", stage, decision: "approved" }], { strict: true });
 
       if (stage === "build") {
@@ -337,7 +358,131 @@ export class PipelineService {
     const item = await this.load(id);
     const file = await findPlanPage(this.home, item.id);
     if (!file) throw new FactoryError("pipeline-invalid", "The plan scout wrote no page for this item");
-    return { url: await openInLavish(file, this.deps.lavish) };
+    const url = await openInLavish(file, this.deps.lavish);
+    this.listenerEnded.delete(item.id); // the person asked for the page, so it is listened to even if it was closed a moment ago
+    this.listenToPlanPage(item, file);
+    return { url };
+  }
+
+  /**
+   * Starts listening to the person's feedback on the plan page, unless it already is. The page's chat and approve buttons only reach an agent that is
+   * polling it, and the scout is gone once its plan is written, so the factory is that agent. Nothing is started for a page that was closed recently.
+   * ponytail: one poll at a time per item, in memory. A restart of the server drops it, and the next look at the item (reconcile) starts it again.
+   */
+  private listenToPlanPage(item: WorkItem, file: string): void {
+    if (this.listeners.has(item.id)) return;
+    if (Date.now() - (this.listenerEnded.get(item.id) ?? 0) < LISTENER_COOLDOWN_MS) return;
+    const listener = { stopped: false };
+    this.listeners.set(item.id, listener);
+    void this.listen(item, file, listener).finally(() => {
+      if (this.listeners.get(item.id) === listener) this.listeners.delete(item.id);
+      this.listenerEnded.set(item.id, Date.now());
+    });
+  }
+
+  private stopListening(id: string): void {
+    const l = this.listeners.get(id);
+    if (l) l.stopped = true;
+    this.listeners.delete(id);
+  }
+
+  private async listen(item: WorkItem, file: string, listener: { stopped: boolean }): Promise<void> {
+    const sleep = this.deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    let reply: string | undefined;
+    let failures = 0;
+    while (!listener.stopped) {
+      const res = await pollPlanPage(file, this.deps.lavish, reply);
+      reply = undefined;
+      if (listener.stopped) return;
+      const polled = parsePollOutput(res.stdout);
+      if (polled.kind === "stopped") {
+        // A wait that ran out of time is simply asked again. Anything else that is not feedback is a page that is gone, or a tool that is not working.
+        if (res.code === 124) continue;
+        if (res.code === 0 || ++failures >= 3) return;
+        await sleep(5_000);
+        continue;
+      }
+      failures = 0;
+      const outcome = polled.prompts.length > 0 ? await this.handleBoardFeedback(item, file, polled.prompts, polled.ended) : null;
+      if (outcome?.done || polled.ended) return;
+      reply = outcome?.reply;
+    }
+  }
+
+  /** What the person sent from the plan page: "approved" approves the plan, and anything else is sent back to a scout as feedback. */
+  private async handleBoardFeedback(item: WorkItem, file: string, prompts: BoardPrompt[], ended: boolean): Promise<{ reply: string; done: boolean }> {
+    try {
+      const state = foldEvents(await readStagesConfig(this.home), await readStageEvents(this.home, item));
+      const waiting = state.stages.plan.status === "done" && state.stages.build.status === "awaiting-approval" && !state.stages.build.approved;
+      if (isApproval(prompts)) {
+        if (!waiting) {
+          await this.note(item.id, "An approval came from the plan page while the plan was not waiting for one, so it was ignored");
+          return { reply: "The plan is not waiting for approval right now.", done: false };
+        }
+        await this.note(item.id, "Approved the plan from the Lavish page");
+        await this.approve(item.id, "build");
+        if (!ended) await replyOnPlanPage(file, "Plan approved. The build is starting.", this.deps.lavish);
+        return { reply: "Plan approved. The build is starting.", done: true };
+      }
+      const text = feedbackText(prompts);
+      if (waiting) {
+        await this.revisePlan(item.id, text);
+        return { reply: "Got it. A scout is revising the plan. Open the plan page again when it is ready.", done: false };
+      }
+      if (state.stages.plan.status === "running" || state.stages.plan.status === "needs-human") {
+        await this.steer(item.id, `The captain sent this from the plan page:\n${text}`, { note: "Sent the captain's comments from the plan page to the scout" });
+        return { reply: "Got it. The scout has your comments.", done: false };
+      }
+      await this.note(item.id, "Comments came from the plan page while there was no plan to revise, so they were ignored");
+      return { reply: "There is no plan to revise right now.", done: false };
+    } catch (err) {
+      const why = err instanceof FactoryError ? err.message : "an unexpected error";
+      await this.note(item.id, `Could not act on what came from the plan page: ${why}`.slice(0, 500)).catch(() => {});
+      return { reply: "That could not be acted on. Use the factory's own Approve button.", done: false };
+    }
+  }
+
+  /**
+   * Revise a plan the person has read, from their comments. Only while the plan is finished and waiting for approval: the old scout is gone by then,
+   * so a new one starts with the comments and the earlier plan, and the plan stage is running again until it writes the new plan.
+   * The old scout's folder is set aside, not deleted, because firstmate will not write a brief over it.
+   */
+  async revisePlan(id: string, feedback: string): Promise<ItemView> {
+    const item = await this.load(id);
+    return serial(itemQueueKey(this.home, id), async () => {
+      await assertItemExists(this.home, item);
+      const state = foldEvents(await readStagesConfig(this.home), await readStageEvents(this.home, item));
+      if (state.stages.plan.status !== "done" || state.stages.build.status !== "awaiting-approval" || state.stages.build.approved) {
+        throw new FactoryError("pipeline-invalid", "The plan can only be revised while it waits for approval");
+      }
+      const blocking = (await this.deps.runner.preflight()).filter((c) => c.required && !c.ok);
+      if (blocking.length > 0) {
+        throw new FactoryError("missions-unavailable", `A new scout cannot start: ${blocking.map((c) => c.detail).join("; ")}`);
+      }
+      const task = taskIdFor(item.id, "plan");
+      const earlier = await readItemFile(this.home, item, "plan.md");
+      const running = new Set((await this.deps.runner.snapshot()).tasks.map((row) => row.id));
+      if (running.has(task)) await this.deps.runner.retire(task);
+      else await setAside(this.home, planTaskDir(this.home, item.id), task);
+      await this.dispatch(item, "plan", task, { feedback, plan: earlier });
+      await appendStageEvents(this.home, item, [
+        { type: "note", text: "Revising the plan from the captain's comments: a new scout started" },
+        // The plan was finished, which the stage rules do not let go back to running, so this is told as an event from outside them. The build stays waiting behind it.
+        { type: "stage.status", stage: "plan", status: "running", task, detail: "Scout is revising the plan", external: true },
+      ]);
+      this.publish(item);
+      return this.view(item);
+    });
+  }
+
+  /** Starts listening again for every plan that waits for approval, so a server that was restarted does not leave an open page with nobody on it. */
+  private async resumeListeners(): Promise<void> {
+    for (const summary of await this.list()) {
+      if (this.listeners.has(summary.id) || summary.stages.plan.status !== "done" || summary.stages.build.status !== "awaiting-approval") continue;
+      const item = await this.load(summary.id).catch(() => null);
+      const file = item ? await findPlanPage(this.home, item.id) : null;
+      if (item && file) this.listenToPlanPage(item, file);
+    }
   }
 
   /**
@@ -409,12 +554,12 @@ export class PipelineService {
 
   // ---- dispatch and effects -------------------------------------------------------------------------------------
 
-  private async dispatch(item: WorkItem, role: "plan" | "build", task: string): Promise<void> {
+  private async dispatch(item: WorkItem, role: "plan" | "build", task: string, revision?: { feedback: string; plan: string | null }): Promise<void> {
     const project = await this.project(item.project);
     const references = await this.referencesFor(item);
     const skills = await this.skillsFor(item, project);
     const plan = role === "build" ? await readItemFile(this.home, item, "plan.md") : null;
-    const { taskText, specText } = buildBrief({ item, role, references, skills, plan });
+    const { taskText, specText } = buildBrief({ item, role, references, skills, plan, revision });
     await writeItemFile(this.home, item, "brief.md", `${taskText}\n\n---\n\n${specText}\n`);
     try {
       await this.deps.runner.dispatch({ task, role, project, taskText, specText });
@@ -488,6 +633,12 @@ export class PipelineService {
           await writeItemFile(this.home, item, "plan.md", report);
           // Only once the plan is safe in the item, because the scout's checkout goes with it.
           await this.tidy(item, effect.task, "plan-saved");
+          // The scout is going away, and the page it opened is only answered by whoever listens to it from now on.
+          const page = await findPlanPage(this.home, item.id);
+          if (page) {
+            this.listenerEnded.delete(item.id);
+            this.listenToPlanPage(item, page);
+          }
         }
       } else if (effect.type === "nudge-gate") {
         await this.deps.runner.steer(effect.task, NUDGE_GATE_TEXT);
@@ -570,6 +721,7 @@ export class PipelineService {
     const records = snapshot.tasks.flatMap((row) => (parseTaskId(row.id) ? recordsFromSnapshotRow(row) : []));
     await this.handleRecords(records);
     await this.tidyFinished(snapshot.tasks.map((row) => row.id));
+    await this.resumeListeners();
     return { tasks: snapshot.tasks.length };
   }
 

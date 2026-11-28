@@ -83,6 +83,91 @@ export interface LavishOptions {
   timeoutMs?: number;
 }
 
+export interface BoardPrompt {
+  text: string;
+  /** The part of the page the person pointed at, when they pointed at one. */
+  selector: string;
+}
+
+/** What `lavish-axi poll` returned: feedback from the person, or an end to listening (a closed page, a replaced listener, an error). */
+export type PollResult = { kind: "feedback"; prompts: BoardPrompt[]; ended: boolean } | { kind: "stopped" };
+
+/** Splits one row of the tool's comma separated output. A value in quotes may hold commas, and \" \\ and \n inside it are escapes. */
+function splitRow(line: string): string[] {
+  const cols: string[] = [];
+  let cur = "";
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i] as string;
+    if (quoted) {
+      if (c === "\\" && i + 1 < line.length) {
+        const n = line[++i] as string;
+        cur += n === "n" ? "\n" : n;
+      } else if (c === '"') quoted = false;
+      else cur += c;
+    } else if (c === '"') quoted = true;
+    else if (c === ",") {
+      cols.push(cur);
+      cur = "";
+    } else cur += c;
+  }
+  cols.push(cur);
+  return cols;
+}
+
+const MAX_PROMPTS = 20;
+const MAX_PROMPT_CHARS = 2000;
+
+/**
+ * Reads what `lavish-axi poll` printed. Only a result that says it is feedback and has a prompt table is read as feedback, and nothing is guessed:
+ * anything else ends the listening, so output this does not understand can never approve a plan.
+ */
+export function parsePollOutput(output: string): PollResult {
+  if (field(output, "status") !== "feedback") return { kind: "stopped" };
+  const ended = /^\s*session_ended:\s*true\s*$/m.test(output);
+  const lines = output.split("\n");
+  const header = lines.findIndex((l) => /^\s*prompts\[\d+\]\{[^}]*\}:\s*$/.test(l));
+  const prompts: BoardPrompt[] = [];
+  if (header >= 0) {
+    for (const line of lines.slice(header + 1)) {
+      if (!/^\s{2,}\S/.test(line) || prompts.length >= MAX_PROMPTS) break;
+      const cols = splitRow(line.trim());
+      const text = (cols[1] ?? "").trim().slice(0, MAX_PROMPT_CHARS);
+      if (text) prompts.push({ text, selector: (cols[2] ?? "").trim().slice(0, 200) });
+    }
+  }
+  return { kind: "feedback", prompts, ended };
+}
+
+/** Whether the person only said "approved". Anything with more in it, or pointed at part of the page, is feedback, never an approval. */
+export function isApproval(prompts: BoardPrompt[]): boolean {
+  return prompts.length === 1 && (prompts[0]?.selector ?? "") === "" && /^(approved?|lgtm)[.!\s]*$/i.test(prompts[0]?.text ?? "");
+}
+
+/** The person's comments as one block of text for the scout that revises the plan. */
+export function feedbackText(prompts: BoardPrompt[]): string {
+  return prompts.map((p) => (p.selector ? `- About "${p.selector}": ${p.text}` : `- ${p.text}`)).join("\n");
+}
+
+/** How long one wait for feedback may last before it is asked again. */
+const POLL_TIMEOUT_MS = 50 * 60_000;
+
+/**
+ * Waits for the person's feedback on a page. The factory is the one listening, so it takes the place of any other listener, and a wait it started
+ * earlier ends with that. `reply` is shown on the page as the answer to the feedback that was just handled.
+ */
+export function pollPlanPage(file: string, opts: LavishOptions = {}, reply?: string): Promise<{ code: number; stdout: string; stderr: string }> {
+  const run = opts.run ?? runCommand;
+  const args = ["poll", file, "--owner", "software-factory", "--takeover", ...(reply ? ["--agent-reply", reply] : [])];
+  return run(opts.bin ?? "lavish-axi", args, { env: opts.env, timeoutMs: opts.timeoutMs ?? POLL_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 });
+}
+
+/** Shows a reply on the page without waiting for more feedback. Best effort: a page that was closed has nobody to show it to. */
+export async function replyOnPlanPage(file: string, message: string, opts: LavishOptions = {}): Promise<void> {
+  const run = opts.run ?? runCommand;
+  await run(opts.bin ?? "lavish-axi", ["reply", file, "--agent-reply", message], { env: opts.env, timeoutMs: OPEN_TIMEOUT_MS, maxBuffer: 1024 * 1024 });
+}
+
 /** Starts or resumes the Lavish session for a page, never forcing a reopen, and returns its local address. */
 export async function openInLavish(file: string, opts: LavishOptions = {}): Promise<string> {
   const run = opts.run ?? runCommand;
