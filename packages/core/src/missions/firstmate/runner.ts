@@ -3,6 +3,7 @@ import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/p
 import path from "node:path";
 import { claudeFirstRunDone } from "../../claude/firstrun";
 import { ClaudeLoginReader, KEEP_API_ENV, apiEnvPresent } from "../../claude/login";
+import { trustClaudeFolders } from "../../claude/trust";
 import { findOnPath } from "../../doctor";
 import { FactoryError } from "../../errors";
 import type { FactoryHome } from "../../home";
@@ -352,6 +353,8 @@ export class FirstmateRunner implements MissionRunner {
     }
 
     await this.prepareHome();
+    // Firstmate starts every worker with --add-dir on its inbox and data folders. Claude Code asks about each one every session unless a parent is trusted.
+    if (!/\s/.test(harness)) await trustClaudeFolders([path.join(this.fmHome, "state"), path.join(this.fmHome, "data")], this.baseEnv);
     const projectDir = await this.ensureProjectClone(req.project);
     if (req.role === "build") await this.gate?.ensure(req.project, projectDir);
     const base = ["--base-branch", req.project.default_branch];

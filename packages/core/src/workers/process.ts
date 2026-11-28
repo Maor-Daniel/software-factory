@@ -7,6 +7,8 @@ export interface StreamSummary {
   session_id: string | null;
   turns: number;
   activity: string | null;
+  /** What Claude wanted to do and was not allowed to, as `Tool: what`, from the final result. Nothing in a headless run can answer a permission prompt. */
+  denials: string[];
   /** The final `result` message, when there was one. */
   result: { is_error: boolean; text: string; subtype: string | null } | null;
 }
@@ -54,6 +56,13 @@ export function foldLine(sum: StreamSummary, line: string): void {
   } else if (m.type === "result") {
     sum.result = { is_error: m.is_error === true || (typeof m.subtype === "string" && m.subtype !== "success"), text: typeof m.result === "string" ? m.result : "", subtype: typeof m.subtype === "string" ? m.subtype : null };
     if (typeof m.num_turns === "number") sum.turns = m.num_turns;
+    if (Array.isArray(m.permission_denials)) {
+      sum.denials = m.permission_denials.slice(0, 20).map((d: any) => {
+        const input = d?.tool_input ?? {};
+        const what = [input.command, input.file_path, input.path, input.url, input.pattern].find((v) => typeof v === "string") as string | undefined;
+        return `${typeof d?.tool_name === "string" ? d.tool_name : "A tool"}${what ? `: ${what.slice(0, 160)}` : ""}`;
+      });
+    }
   }
 }
 
@@ -77,7 +86,7 @@ export interface Running {
  * ends it and whatever it started. This is `runCommand`'s way of running a command, kept apart because a run lasts minutes and is followed as it goes.
  */
 export function runClaude(o: RunOptions): Running {
-  const summary: StreamSummary = { session_id: null, turns: 0, activity: null, result: null };
+  const summary: StreamSummary = { session_id: null, turns: 0, activity: null, denials: [], result: null };
   let why = null as "timeout" | "cancelled" | null;
   let kill: () => void = () => {};
   const done = (async () => {

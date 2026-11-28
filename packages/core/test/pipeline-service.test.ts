@@ -9,6 +9,7 @@ import {
   OUTSIDE_ANSWER_NOTE,
   type DispatchRequest,
   type FleetSnapshot,
+  type LavishOptions,
   type LedgerRecord,
   type MissionRunner,
   type PipelineEvent,
@@ -21,6 +22,7 @@ import {
   createUrlReference,
   deleteReference,
   parseLedgerRecord,
+  planTaskDir,
   readStageEvents,
   saveProject,
   setLocalPath,
@@ -120,7 +122,7 @@ class FakeHousekeeping {
   }
 }
 
-async function setup(opts: { housekeeping?: boolean } = {}) {
+async function setup(opts: { housekeeping?: boolean; lavish?: LavishOptions } = {}) {
   const base = await tempDir();
   const home = await FactoryHome.init(path.join(base, "home"));
   await saveProject(home, { name: "acme-web", remote: "git@github.com:acme/web.git" });
@@ -135,6 +137,7 @@ async function setup(opts: { housekeeping?: boolean } = {}) {
     publish: (e) => published.push(e),
     sleep: async () => {},
     ...(opts.housekeeping ? { housekeeping } : {}),
+    ...(opts.lavish ? { lavish: opts.lavish } : {}),
   });
   return { base, home, runner, service, published, housekeeping };
 }
@@ -1311,5 +1314,102 @@ describe("deleting an item", () => {
     await expect(restarting).rejects.toMatchObject({ code: "item-not-found" });
     expect(ctx.runner.of("dispatch")).toHaveLength(before);
     expect(await exists(folder(ctx, running.id))).toBe(false);
+  });
+});
+
+describe("revising a plan the person has read", () => {
+  it("starts a new scout with the comments and the earlier plan, and keeps the build from starting until the new plan is done", async () => {
+    const ctx = await setup();
+    const item = await toBuild(ctx);
+    await mkdir(planTaskDir(ctx.home, item.id), { recursive: true });
+    await writeFile(path.join(planTaskDir(ctx.home, item.id), "plan.html"), "<p>old</p>");
+
+    const view = await ctx.service.revisePlan(item.id, "- Drop step 2, it is risky");
+    expect(statuses(view)).toMatchObject({ plan: "running", build: "awaiting-approval" });
+
+    const req = ctx.runner.of("dispatch").at(-1)?.args[0] as DispatchRequest;
+    expect(req).toMatchObject({ task: `${item.id}-plan`, role: "plan" });
+    expect(req.specText).toContain("### Revising your earlier plan");
+    expect(req.specText).toContain("Drop step 2, it is risky");
+    expect(req.specText).toContain("Add the login route");
+    // The old scout's folder was set aside, not deleted, so firstmate can write the new brief.
+    await expect(stat(planTaskDir(ctx.home, item.id))).rejects.toThrow();
+    expect((await readdir(ctx.home.resolve(".local", "replaced-tasks"))).some((n) => n.startsWith(`${item.id}-plan-`))).toBe(true);
+
+    await expect(ctx.service.approve(item.id, "build")).rejects.toMatchObject({ code: "pipeline-invalid" });
+    ctx.runner.report = "# The new plan\n\n1. Do it differently.";
+    await ctx.service.handleRecords([status(`${item.id}-plan`, "done", " revised")]);
+    const after = await ctx.service.get(item.id);
+    expect(statuses(after)).toMatchObject({ plan: "done", build: "awaiting-approval" });
+    expect(after.plan).toContain("Do it differently");
+    await expect(ctx.service.approve(item.id, "build")).resolves.toBeDefined();
+  });
+
+  it("is only for a plan that waits for approval", async () => {
+    const ctx = await setup();
+    const { item } = await ctx.service.create(NEW);
+    await expect(ctx.service.revisePlan(item.id, "x")).rejects.toMatchObject({ code: "pipeline-invalid" });
+    await ctx.service.start(item.id);
+    await expect(ctx.service.revisePlan(item.id, "x")).rejects.toMatchObject({ code: "pipeline-invalid" });
+    await ctx.service.handleRecords([status(`${item.id}-plan`, "done", " plan written")]);
+    await ctx.service.approve(item.id, "build");
+    await expect(ctx.service.revisePlan(item.id, "x")).rejects.toMatchObject({ code: "pipeline-invalid" });
+  });
+});
+
+describe("listening to the plan page", () => {
+  const FEEDBACK = (prompts: string, ended: boolean) =>
+    `session:\n  file: x\n  status: feedback\n  session_ended: ${ended}\nprompts[1]{uid,prompt,selector,tag,text}:\n  ${prompts}\n`;
+
+  /** A stand-in lavish-axi: opening prints an address, the first poll returns what the test gives, and later polls wait. */
+  async function lavish(firstPoll: string): Promise<LavishOptions> {
+    const dir = await tempDir();
+    const bin = path.join(dir, "lavish-axi");
+    await writeFile(path.join(dir, "first.txt"), firstPoll);
+    await writeFile(
+      bin,
+      `#!/bin/sh\ncase "$1" in\n  poll) if [ ! -e '${dir}/polled' ]; then touch '${dir}/polled'; cat '${dir}/first.txt'; else sleep 5; fi ;;\n  reply) ;;\n  *) printf '%s\\n' 'session:' '  url: "http://127.0.0.1:4387/session/70054418a0d21528"' '  status: opened' ;;\nesac\n`,
+      { mode: 0o755 },
+    );
+    return { bin, timeoutMs: 5000 };
+  }
+  const until = async (ok: () => boolean) => {
+    for (let i = 0; i < 100 && !ok(); i++) await new Promise((r) => setTimeout(r, 50));
+  };
+
+  async function withPage(opts: Parameters<typeof lavish>[0]) {
+    const ctx = await setup({ lavish: await lavish(opts) });
+    const item = await toBuild(ctx);
+    await mkdir(planTaskDir(ctx.home, item.id), { recursive: true });
+    await writeFile(path.join(planTaskDir(ctx.home, item.id), "plan.html"), "<p>plan</p>");
+    return { ctx, item };
+  }
+
+  it("treats approved as approving the plan, so the build starts", async () => {
+    const { ctx, item } = await withPage(FEEDBACK('"",approved,"",message,Freeform message', true));
+    await ctx.service.openPlanPage(item.id);
+    await until(() => ctx.runner.of("dispatch").length >= 2);
+    expect(ctx.runner.of("dispatch").at(-1)?.args[0]).toMatchObject({ task: `${item.id}-build`, role: "build" });
+    const events = await readStageEvents(ctx.home, (await ctx.service.get(item.id)).item);
+    expect(events.some((e) => e.type === "note" && e.text.includes("Approved the plan from the Lavish page"))).toBe(true);
+  });
+
+  it("sends anything else back to a scout as feedback and keeps the build waiting", async () => {
+    const { ctx, item } = await withPage(FEEDBACK('"","Please also cover rollback","",message,Freeform message', false));
+    await ctx.service.openPlanPage(item.id);
+    await until(() => ctx.runner.of("dispatch").length >= 2);
+    const req = ctx.runner.of("dispatch").at(-1)?.args[0] as DispatchRequest;
+    expect(req).toMatchObject({ task: `${item.id}-plan`, role: "plan" });
+    expect(req.specText).toContain("Please also cover rollback");
+    expect(statuses(await ctx.service.get(item.id))).toMatchObject({ plan: "running", build: "awaiting-approval" });
+    await ctx.service.remove(item.id); // stops the listener
+  });
+
+  it("does not approve on output it does not understand", async () => {
+    const { ctx, item } = await withPage("status: weird\napproved\n");
+    await ctx.service.openPlanPage(item.id);
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(ctx.runner.of("dispatch")).toHaveLength(1);
+    expect(statuses(await ctx.service.get(item.id))).toMatchObject({ plan: "done", build: "awaiting-approval" });
   });
 });

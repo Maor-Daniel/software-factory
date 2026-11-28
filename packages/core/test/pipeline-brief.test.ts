@@ -170,6 +170,10 @@ describe("a Lavish board in a plan scout's brief", () => {
   it("tells the scout to open the board, not wait on it, and to put the address in its done status", () => {
     const { specText } = buildBrief({ item: item({ skills: ["lavish"] }), role: "plan", references: [], skills: [lavish], plan: null });
     expect(specText).toContain("### Showing the plan on a Lavish board");
+    expect(specText).toContain("you must present your plan on a Lavish board");
+    expect(specText).not.toContain("If you present your plan");
+    expect(specText).toContain("a report alone is not enough");
+    expect(specText).toContain("`plan.html` in the same folder as your report, not in your worktree");
     expect(specText).toContain("`lavish-axi <the html file>`");
     expect(specText).toContain("Never run `lavish-axi poll` yourself");
     expect(specText).toContain("do not write a needs-decision status for it");

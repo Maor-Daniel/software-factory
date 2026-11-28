@@ -124,7 +124,6 @@ describe("interviews API", () => {
 
   it("refuses the wrong things with the right status", async () => {
     const research = (await call("POST", "/api/workspace", { title: "R" })).json.entry;
-    expect((await call("POST", `/api/workspace/${research.id}/interviews`, {})).status).toBe(400);
     expect((await call("POST", "/api/workspace/n-00000000/interviews", {})).status).toBe(404);
     expect((await call("POST", `/api/workspace/${research.id}/interviews`, { bogus: 1 })).status).toBe(400);
     const r = await upload(research.id, "plan.xlsx", "PK");

@@ -40,6 +40,10 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
   const [choosing, setChoosing] = useState<string | null>(null);
   // The Lavish page the worker has open for the person to review, when it has one.
   const [board, setBoard] = useState<Board | null>(null);
+  // Whether the plan scout left an HTML page for review. It stays after the scout is gone.
+  const [planPage, setPlanPage] = useState(false);
+  const [openingPlan, setOpeningPlan] = useState(false);
+  const [planPageError, setPlanPageError] = useState<string | null>(null);
   // Throwing the plan scout away needs a second click.
   const [confirmingRestart, setConfirmingRestart] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -58,6 +62,38 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
   useEffect(() => {
     void reload();
   }, [reload]);
+
+  // Looking for the plan page only reads. It is looked for again when the item's log grows, since the scout writes it while it works.
+  const logLength = view?.events.length ?? 0;
+  useEffect(() => {
+    let live = true;
+    api<{ exists: boolean }>(`${base}/plan/page`)
+      .then((r) => live && setPlanPage(r.exists))
+      .catch(() => live && setPlanPage(false));
+    return () => {
+      live = false;
+    };
+  }, [base, logLength]);
+
+  // The blank window is opened inside the click, before anything is awaited, so a pop-up blocker allows it. It is sent to Lavish when the address is known.
+  async function openPlanInLavish() {
+    const win = window.open("", "_blank");
+    if (win) win.opener = null;
+    setOpeningPlan(true);
+    setPlanPageError(null);
+    try {
+      const { url } = await send<{ url: string }>("POST", `${base}/plan/page/open`);
+      const safe = safeBoardUrl(url);
+      if (!safe) throw new Error("Lavish gave an address that is not a local session");
+      if (win) win.location.href = safe;
+      else window.open(safe, "_blank", "noopener,noreferrer");
+    } catch (err) {
+      win?.close();
+      setPlanPageError(errorMessage(err));
+    } finally {
+      setOpeningPlan(false);
+    }
+  }
 
   useEffect(() => onItemEvents((changed) => changed === id && void reload()), [id, reload]);
 
@@ -473,11 +509,27 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
                 ) : null}
 
                 {tab === "plan" ? (
-                  view.plan ? (
-                    <pre className="whitespace-pre-wrap break-words rounded-box bg-base-200 p-3 text-sm">{view.plan}</pre>
-                  ) : (
-                    <p className="py-6 text-center text-sm opacity-60">The scout has not written a plan yet.</p>
-                  )
+                  <div className="space-y-3">
+                    {hasWorker && board && safeBoardUrl(board.url) ? (
+                      <a className="btn btn-sm btn-primary" href={safeBoardUrl(board.url) ?? undefined} target="_blank" rel="noopener noreferrer">
+                        Open the plan in Lavish
+                      </a>
+                    ) : planPage ? (
+                      <button type="button" className="btn btn-sm btn-primary" disabled={openingPlan} onClick={() => void openPlanInLavish()}>
+                        {openingPlan ? "Opening..." : "Open the plan in Lavish"}
+                      </button>
+                    ) : null}
+                    {planPageError ? (
+                      <p role="alert" className="text-sm text-error">
+                        {planPageError}
+                      </p>
+                    ) : null}
+                    {view.plan ? (
+                      <pre className="whitespace-pre-wrap break-words rounded-box bg-base-200 p-3 text-sm">{view.plan}</pre>
+                    ) : (
+                      <p className="py-6 text-center text-sm opacity-60">The scout has not written a plan yet.</p>
+                    )}
+                  </div>
                 ) : null}
 
                 {tab === "gate" ? <GatePanel base={base} refreshKey={view.events.length} onChanged={onChanged} /> : null}

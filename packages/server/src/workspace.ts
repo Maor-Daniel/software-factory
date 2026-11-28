@@ -1,4 +1,5 @@
 import {
+  type ChatService,
   type FactoryHome,
   type InterviewService,
   type WorkerService,
@@ -26,6 +27,7 @@ const Tags = z.union([z.string().max(500), z.array(z.string().max(60)).max(30)])
 const EntryBody = z
   .object({
     title: z.string().max(400).optional(),
+    directory: z.string().max(4096).nullable().optional(),
     kind: z.string().max(20).optional(),
     status: z.string().max(20).optional(),
     tags: Tags.optional(),
@@ -52,7 +54,7 @@ const SearchParams = z
   .strict();
 
 /** The Workspace notebook, and the search that looks across the whole factory. Both sit behind the same token and host checks as every other route. */
-export function registerWorkspaceRoutes(app: Hono, opts: { home: FactoryHome; workers?: WorkerService; interviews?: InterviewService }): void {
+export function registerWorkspaceRoutes(app: Hono, opts: { home: FactoryHome; workers?: WorkerService; chats?: ChatService; interviews?: InterviewService }): void {
   const { home } = opts;
 
   app.get("/api/workspace", async (c) => c.json({ entries: await listWorkspace(home) }));
@@ -62,6 +64,7 @@ export function registerWorkspaceRoutes(app: Hono, opts: { home: FactoryHome; wo
   app.delete("/api/workspace/:id", async (c) => {
     // Its running workers are stopped first, so none of them is writing into the folder that is removed.
     await opts.workers?.stopEntry(c.req.param("id"));
+    await opts.chats?.stopEntry(c.req.param("id"));
     await opts.interviews?.stopEntry(c.req.param("id"));
     await deleteWorkspaceEntry(home, c.req.param("id"));
     return c.json({ ok: true });

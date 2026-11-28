@@ -16,6 +16,8 @@ export interface BriefInput {
   skills: BriefSkill[];
   /** The approved plan (the scout's report), for the build worker. */
   plan: string | null;
+  /** For a scout asked to revise a plan the person has read: their comments, and the plan they were about. */
+  revision?: { feedback: string; plan: string | null };
 }
 
 /**
@@ -80,8 +82,10 @@ function referencesSection(refs: BriefReference[]): string {
 function lavishSection(): string {
   return [
     "### Showing the plan on a Lavish board",
-    "If you present your plan on a Lavish board, only open it: run `lavish-axi <the html file>` once. It starts the review page and prints its address. Never run `lavish-axi poll` yourself.",
-    "Do not arm the board and do not write a needs-decision status for it. The captain reviews the plan with the Approve plan button, which is the only review.",
+    "The captain asked for the lavish skill, so you must present your plan on a Lavish board. Write the plan as one HTML file and open it: run `lavish-axi <the html file>` once. It starts the review page and prints its address. Never run `lavish-axi poll` yourself.",
+    "Save the HTML file as `plan.html` in the same folder as your report, not in your worktree. The worktree is thrown away when you finish, and the captain must still be able to open the page afterwards.",
+    "Still write your report. The board shows the plan, so a report alone is not enough.",
+    "Do not arm the board and do not write a needs-decision status for it. The factory listens to the board for the captain: an approval there starts the build, and comments there come back to you as a revision.",
     "Put the address in your done status, then stop.",
   ].join("\n") + "\n";
 }
@@ -110,6 +114,17 @@ export function buildBrief(input: BriefInput): { taskText: string; specText: str
         "Cover: which files and modules are affected, the approach in order, risks and open questions, and how to test it.",
       ].join("\n") + "\n",
     );
+    if (input.revision) {
+      parts.push(
+        [
+          "### Revising your earlier plan",
+          "The captain read an earlier plan for this task and sent comments. Write the plan again with them applied, and say in your report what you changed.",
+          "Their comments, in their words:",
+          neutralizeForBrief(clip(input.revision.feedback.trim(), MAX_NOTE_CHARS * 8)),
+          ...(input.revision.plan ? ["", "The earlier plan:", neutralizeForBrief(clip(input.revision.plan.trim(), MAX_PLAN_CHARS))] : []),
+        ].join("\n") + "\n",
+      );
+    }
   } else {
     parts.push(
       [

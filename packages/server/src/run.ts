@@ -2,6 +2,7 @@ import path from "node:path";
 import {
   ActivityService,
   ClaudeLoginReader,
+  ChatService,
   WorkerService,
   InterviewService,
   claudeConfigDir,
@@ -87,6 +88,8 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
   });
   // A worker the last run left running has no process any more.
   await workers.reconcile();
+  const chats = new ChatService({ home: opts.home, publish: (e) => hub.publish({ type: e.type, data: e.data }) });
+  await chats.reconcile();
   // So is a turn the last run left thinking.
   const interviews = new InterviewService({
     home: opts.home,
@@ -136,6 +139,7 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
     gateSetup: projectGate,
     activity,
     workers,
+    chats,
     interviews,
     supervisorStatus: () => supervisor.status(),
     firstMate,
@@ -160,6 +164,7 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
       // Workers are Claude Code processes of their own, so they are ended with the server.
       await interviews.shutdown();
       await workers.shutdown();
+      await chats.shutdown();
       await new Promise<void>((resolve) => {
         keeper.stop();
         supervisor.stop();

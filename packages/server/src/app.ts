@@ -6,6 +6,7 @@ import {
   ActivityService,
   ChangesService,
   ClaudeLoginReader,
+  ChatService,
   InterviewService,
   WorkerService,
   DecisionSchema,
@@ -91,6 +92,7 @@ import { bearerAuth, hostOriginGuard } from "./guard";
 import { jsonBodyLimit, securityHeaders } from "./headers";
 import { registerReferenceRoutes } from "./references";
 import { registerSystemRoutes } from "./system";
+import { registerChatRoutes } from "./chats";
 import { registerInterviewRoutes } from "./interviews";
 import { registerWorkerRoutes } from "./workers";
 import { registerWorkspaceRoutes } from "./workspace";
@@ -129,6 +131,8 @@ export interface AppOptions {
   firstMate?: FirstMateService;
   /** Runs workers in workspace entries. Defaults to Claude Code on this machine. Tests give one with a stand-in program. */
   workers?: WorkerService;
+  /** Chats in workspace entries. Defaults to Claude Code on this machine. Tests give one with a stand-in program. */
+  chats?: ChatService;
   /** Plans a presentation with the person, a few questions at a time. Defaults to Claude Code on this machine. Tests give one with a stand-in. */
   interviews?: InterviewService;
   version?: string;
@@ -162,6 +166,9 @@ const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503>> = {
   "worker-not-found": 404,
   "worker-conflict": 409,
   "worker-unavailable": 503,
+  "chat-not-found": 404,
+  "chat-conflict": 409,
+  "chat-unavailable": 503,
   "interview-not-found": 404,
   "interview-conflict": 409,
   "interview-unavailable": 503,
@@ -298,6 +305,7 @@ export function createApp(opts: AppOptions): Hono {
   const workers =
     opts.workers ??
     new WorkerService({ home, account, globalSkillsDir: ctx.globalDir, login: claude.login, publish: (e) => hub.publish({ type: e.type, data: e.data }) });
+  const chats = opts.chats ?? new ChatService({ home, publish: (e) => hub.publish({ type: e.type, data: e.data }) });
   const interviews =
     opts.interviews ??
     new InterviewService({ home, account, globalSkillsDir: ctx.globalDir, workers, publish: (e) => hub.publish({ type: e.type, data: e.data }) });
@@ -412,8 +420,9 @@ export function createApp(opts: AppOptions): Hono {
   });
 
   registerReferenceRoutes(app, { home, capture: opts.captureScreenshot });
-  registerWorkspaceRoutes(app, { home, workers, interviews });
+  registerWorkspaceRoutes(app, { home, workers, chats, interviews });
   registerWorkerRoutes(app, { workers });
+  registerChatRoutes(app, { chats });
   registerInterviewRoutes(app, { interviews });
 
   // ---- skills ---------------------------------------------------------------
@@ -564,6 +573,12 @@ export function createApp(opts: AppOptions): Hono {
 
   // The Lavish page the worker has open for the person to review, if any: a local address from firstmate's and Lavish's own records.
   app.get("/api/items/:id/board", async (c) => c.json(await pipeline.board(c.req.param("id"))));
+
+  // Whether the plan scout wrote a page for review. It is read from firstmate's data folder and has no side effects.
+  app.get("/api/items/:id/plan/page", async (c) => c.json(await pipeline.planPage(c.req.param("id"))));
+
+  // Starts or resumes the Lavish session for that page and returns Lavish's own local address. The page itself is never served from here.
+  app.post("/api/items/:id/plan/page/open", async (c) => c.json(await pipeline.openPlanPage(c.req.param("id"))));
 
   // What the worker wrote, for a person to read when it is waiting for a decision. The worker's own words: shown as text, never acted on.
   app.get("/api/items/:id/report", async (c) => c.json({ text: await pipeline.report(c.req.param("id")) }));

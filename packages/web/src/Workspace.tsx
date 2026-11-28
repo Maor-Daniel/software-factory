@@ -1,13 +1,14 @@
 import type { Reference, WorkspaceEntry, WorkspaceEntryView } from "@factory/core";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError, api, send } from "./api";
 import { MarkdownEditor } from "./MarkdownView";
 import { NewItemDialog } from "./NewItemDialog";
 import { Interview } from "./Interview";
 import { Workers } from "./Workers";
+import { Chats, WorkingFolder } from "./WorkspaceChats";
 import { browserLocal, hashParam } from "./search-ui";
 import { errorMessage } from "./skills-ui";
-import { DEFAULT_PREFS, KIND_LABEL, KIND_OPTIONS, STATUS_LABEL, STATUS_OPTIONS, type WorkspacePrefs, filterEntries, loadPrefs, pipelinePrefill, savePrefs } from "./workspace-ui";
+import { DEFAULT_PREFS, STATUS_LABEL, STATUS_OPTIONS, type WorkspacePrefs, filterEntries, loadPrefs, pipelinePrefill, savePrefs } from "./workspace-ui";
 import type { Project } from "@factory/core";
 
 export function Workspace() {
@@ -16,8 +17,11 @@ export function Workspace() {
   const [query, setQuery] = useState("");
   const [prefs, setPrefs] = useState<WorkspacePrefs>(() => loadPrefs(browserLocal()));
   const [noteHits, setNoteHits] = useState<Set<string>>(new Set());
-  const [openId, setOpenId] = useState<string | null>(() => hashParam("open") || null);
+  const [openId] = useState<string | null>(() => hashParam("open") || null);
   const [creating, setCreating] = useState(false);
+  // An entry is a page of its own at #/workspace?open=<id>, so the browser's back button and a reload both land where the person was.
+  const open = (id: string) => void (window.location.hash = `#/workspace?open=${encodeURIComponent(id)}`);
+  const back = () => void (window.location.hash = "#/workspace");
 
   const load = useCallback(async () => {
     try {
@@ -53,6 +57,22 @@ export function Workspace() {
   const linkedProjects = useMemo(() => [...new Set((entries ?? []).flatMap((e) => e.links.projects))].sort(), [entries]);
   const shown = useMemo(() => filterEntries(entries ?? [], query, prefs, noteHits), [entries, query, prefs, noteHits]);
 
+  if (openId !== null || creating) {
+    return (
+      <EntryPage
+        key={openId ?? "new"}
+        entry={openId}
+        onClose={() => (creating ? setCreating(false) : back())}
+        onSaved={(e) => {
+          void load();
+          // A new entry that was just saved is an entry like any other, so the page goes on from its own address.
+          if (creating) open(e.id);
+        }}
+        onDeleted={back}
+      />
+    );
+  }
+
   return (
     <div className="space-y-5">
       <header className="flex flex-wrap items-end justify-between gap-3">
@@ -73,14 +93,6 @@ export function Workspace() {
 
       <div className="flex flex-wrap items-center gap-3">
         <input type="search" className="input input-sm w-full sm:w-64" placeholder="Search the workspace" aria-label="Search the workspace" value={query} onChange={(e) => setQuery(e.target.value)} />
-        <select className="select select-sm w-full sm:w-40" aria-label="Kind" value={prefs.kind} onChange={(e) => change({ ...prefs, kind: e.target.value })}>
-          <option value="">All kinds</option>
-          {KIND_OPTIONS.map((k) => (
-            <option key={k.id} value={k.id}>
-              {k.label}
-            </option>
-          ))}
-        </select>
         <select className="select select-sm w-full sm:w-40" aria-label="Status" value={prefs.status} onChange={(e) => change({ ...prefs, status: e.target.value })}>
           <option value="">Any status</option>
           {STATUS_OPTIONS.map((s) => (
@@ -124,10 +136,9 @@ export function Workspace() {
         <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {shown.map((e) => (
             <li key={e.id}>
-              <button type="button" className="w-full rounded-box bg-base-100 p-4 text-left shadow transition hover:shadow-md" onClick={() => setOpenId(e.id)}>
+              <button type="button" className="w-full rounded-box bg-base-100 p-4 text-left shadow transition hover:shadow-md" onClick={() => open(e.id)}>
                 <span className="block truncate font-semibold">{e.title}</span>
                 <span className="mt-1 flex flex-wrap gap-1">
-                  <span className="badge badge-sm badge-primary badge-outline">{KIND_LABEL[e.kind]}</span>
                   <span className="badge badge-sm badge-ghost">{STATUS_LABEL[e.status]}</span>
                   {e.tags.map((t) => (
                     <span key={t} className="badge badge-sm badge-outline">
@@ -143,38 +154,11 @@ export function Workspace() {
           ))}
         </ul>
       )}
-
-      {creating ? (
-        <EntryDialog
-          entry={null}
-          onClose={() => setCreating(false)}
-          onSaved={(e) => {
-            setCreating(false);
-            void load();
-            setOpenId(e.id);
-          }}
-        />
-      ) : null}
-      {openId ? (
-        <EntryDialog
-          key={openId}
-          entry={openId}
-          onClose={() => {
-            setOpenId(null);
-            void load();
-          }}
-          onSaved={() => void load()}
-          onDeleted={() => {
-            setOpenId(null);
-            void load();
-          }}
-        />
-      ) : null}
     </div>
   );
 }
 
-interface DialogProps {
+interface PageProps {
   /** An id to open, or null to write a new one. */
   entry: string | null;
   onClose(): void;
@@ -182,12 +166,9 @@ interface DialogProps {
   onDeleted?(): void;
 }
 
-function EntryDialog({ entry: id, onClose, onSaved, onDeleted }: DialogProps) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const workersRef = useRef<HTMLDivElement>(null);
+function EntryPage({ entry: id, onClose, onSaved, onDeleted }: PageProps) {
   const [view, setView] = useState<WorkspaceEntryView | null>(null);
   const [title, setTitle] = useState("");
-  const [kind, setKind] = useState<string>("research");
   const [status, setStatus] = useState<string>("open");
   const [tags, setTags] = useState("");
   const [notes, setNotes] = useState("");
@@ -197,16 +178,9 @@ function EntryDialog({ entry: id, onClose, onSaved, onDeleted }: DialogProps) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [sending, setSending] = useState(false);
 
-  useEffect(() => {
-    const d = ref.current;
-    d?.showModal();
-    return () => d?.close();
-  }, []);
-
   const fill = useCallback((v: WorkspaceEntryView) => {
     setView(v);
     setTitle(v.title);
-    setKind(v.kind);
     setStatus(v.status);
     setTags(v.tags.join(", "));
     setNotes(v.notes);
@@ -223,12 +197,12 @@ function EntryDialog({ entry: id, onClose, onSaved, onDeleted }: DialogProps) {
     setBusy(true);
     setError(null);
     try {
-      const body = { title, kind, status, tags, notes, ...(view ? { expected_updated_at: view.updated_at } : {}) };
+      const body = { title, status, tags, notes, ...(view ? { expected_updated_at: view.updated_at } : {}) };
       const r = view ? await send<{ entry: WorkspaceEntryView }>("PUT", `/api/workspace/${view.id}`, body) : await send<{ entry: WorkspaceEntryView }>("POST", "/api/workspace", body);
       fill(r.entry);
       onSaved(r.entry);
     } catch (err) {
-      setError(err instanceof ApiError && err.code === "workspace-conflict" ? `${err.message}. Close this and open the entry again` : errorMessage(err));
+      setError(err instanceof ApiError && err.code === "workspace-conflict" ? `${err.message}. Go back to the workspace and open the entry again` : errorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -258,152 +232,153 @@ function EntryDialog({ entry: id, onClose, onSaved, onDeleted }: DialogProps) {
   const linkableProjects = projects.filter((p) => !view?.links.projects.includes(p.name));
   const prefill = view ? pipelinePrefill({ ...view, notes }) : null;
   return (
-    <dialog ref={ref} className="modal" aria-labelledby="entry-title" onClose={onClose}>
-      <form className="modal-box flex max-h-[90vh] w-11/12 max-w-3xl flex-col gap-4 overflow-y-auto" onSubmit={(e) => void save(e)}>
-        <h2 id="entry-title" className="text-xl font-bold">
-          {view ? "Workspace entry" : "New entry"}
-        </h2>
-        <label className="form-control w-full">
-          <span className="mb-1 block text-sm font-medium">Title</span>
-          <input className="input w-full" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} required />
-        </label>
-        <div className="grid gap-3 sm:grid-cols-3">
-          <label className="form-control">
-            <span className="mb-1 block text-sm font-medium">Kind</span>
-            <select className="select w-full" value={kind} onChange={(e) => setKind(e.target.value)}>
-              {KIND_OPTIONS.map((k) => (
-                <option key={k.id} value={k.id}>
-                  {k.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="form-control">
-            <span className="mb-1 block text-sm font-medium">Status</span>
-            <select className="select w-full" value={status} onChange={(e) => setStatus(e.target.value)}>
-              {STATUS_OPTIONS.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="form-control">
-            <span className="mb-1 block text-sm font-medium">Tags</span>
-            <input className="input w-full" value={tags} onChange={(e) => setTags(e.target.value)} placeholder="comma, separated" />
-          </label>
-        </div>
-        <div>
-          <span className="mb-1 block text-sm font-medium">Notes (Markdown)</span>
-          <MarkdownEditor value={notes} onChange={setNotes} label="Notes" startEditing={!view} />
-        </div>
-
+    <div className="mx-auto max-w-6xl space-y-4">
+      <header className="sticky top-0 z-10 -mx-2 flex flex-wrap items-center gap-2 bg-base-200/95 px-2 py-2 backdrop-blur">
+        <button type="button" className="btn btn-sm btn-ghost" onClick={onClose}>
+          ← Workspace
+        </button>
+        <h1 id="entry-title" className="min-w-0 flex-1 truncate text-xl font-bold">
+          {view ? title || "Workspace entry" : "New entry"}
+        </h1>
         {view ? (
-          <section className="space-y-2" aria-label="Links">
-            <h3 className="text-sm font-semibold">Linked references</h3>
-            <ul className="space-y-1 text-sm">
-              {view.links.references.map((rid) => (
-                <li key={rid} className="flex items-center justify-between gap-2">
-                  <span className="truncate">{refs.find((r) => r.id === rid)?.title ?? "A reference that was removed"}</span>
-                  <button type="button" className="btn btn-xs btn-ghost" onClick={() => void links("DELETE", { references: [rid] })}>
-                    Unlink
-                  </button>
-                </li>
-              ))}
-            </ul>
-            {linkable.length > 0 ? (
-              <select className="select select-sm w-full" aria-label="Link a reference" value="" onChange={(e) => e.target.value && void links("POST", { references: [e.target.value] })}>
-                <option value="">Link a reference...</option>
-                {linkable.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.title}
-                  </option>
-                ))}
-              </select>
-            ) : null}
-            <h3 className="text-sm font-semibold">Linked projects</h3>
-            {view.links.projects.length === 0 ? <p className="text-sm opacity-60">None yet.</p> : null}
-            <ul className="space-y-1 text-sm">
-              {view.links.projects.map((name) => (
-                <li key={name} className="flex items-center justify-between gap-2">
-                  <span className="truncate">
-                    {name}
-                    {projects.some((p) => p.name === name) ? "" : " (not on this machine)"}
-                  </span>
-                  <button type="button" className="btn btn-xs btn-ghost" onClick={() => void links("DELETE", { projects: [name] })}>
-                    Unlink
-                  </button>
-                </li>
-              ))}
-            </ul>
-            {linkableProjects.length > 0 ? (
-              <select className="select select-sm w-full" aria-label="Link a project" value="" onChange={(e) => e.target.value && void links("POST", { projects: [e.target.value] })}>
-                <option value="">Link a project...</option>
-                {linkableProjects.map((p) => (
-                  <option key={p.name} value={p.name}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            ) : null}
-            <h3 className="text-sm font-semibold">Work items made from this</h3>
-            {view.links.items.length === 0 ? <p className="text-sm opacity-60">None yet.</p> : null}
-            <ul className="space-y-1 text-sm">
-              {view.links.items.map((iid) => (
-                <li key={iid} className="flex items-center justify-between gap-2">
-                  <a className="link" href={`#/pipeline?item=${encodeURIComponent(iid)}`} onClick={() => ref.current?.close()}>
-                    {iid}
-                  </a>
-                  <button type="button" className="btn btn-xs btn-ghost" onClick={() => void links("DELETE", { items: [iid] })}>
-                    Unlink
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </section>
+          <>
+            <button type="button" className="btn btn-sm btn-ghost btn-error" onClick={() => void remove()}>
+              Delete
+            </button>
+            <button type="button" className="btn btn-sm" disabled={projects.length === 0} title={projects.length === 0 ? "Add a project first" : undefined} onClick={() => setSending(true)}>
+              Send to pipeline
+            </button>
+          </>
         ) : null}
-
-        {view?.kind === "presentation" ? <Interview entry={view.id} onWorker={() => workersRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })} /> : null}
-
+        <button type="submit" form="entry-form" className="btn btn-sm btn-primary" disabled={busy}>
+          {busy ? <span className="loading loading-spinner loading-xs" /> : null}
+          Save
+        </button>
+      </header>
+      <form id="entry-form" className={`grid gap-4 ${view ? "lg:grid-cols-2 lg:items-start" : "max-w-3xl"}`} onSubmit={(e) => void save(e)}>
+        <div className="flex flex-col gap-4">
+          <label className="form-control w-full">
+            <span className="mb-1 block text-sm font-medium">Title</span>
+            <input className="input w-full" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} required />
+          </label>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="form-control">
+              <span className="mb-1 block text-sm font-medium">Status</span>
+              <select className="select w-full" value={status} onChange={(e) => setStatus(e.target.value)}>
+                {STATUS_OPTIONS.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="form-control">
+              <span className="mb-1 block text-sm font-medium">Tags</span>
+              <input className="input w-full" value={tags} onChange={(e) => setTags(e.target.value)} placeholder="comma, separated" />
+            </label>
+          </div>
+          <div>
+            <span className="mb-1 block text-sm font-medium">Notes (Markdown)</span>
+            <MarkdownEditor value={notes} onChange={setNotes} label="Notes" startEditing={!view} />
+          </div>
+        </div>
         {view ? (
-          <div ref={workersRef}>
-          <Workers
-            entry={view.id}
-            notes={notes}
-            onSaveNotes={async (next) => {
-              // Sent with the updated_at this dialog last saw, so it cannot write over a newer edit.
-              const r = await send<{ entry: WorkspaceEntryView }>("PUT", `/api/workspace/${view.id}`, { notes: next, expected_updated_at: view.updated_at });
-              fill(r.entry);
-              onSaved(r.entry);
-            }}
-          />
+          <div className="flex flex-col gap-4 [&>section]:rounded-box [&>section]:bg-base-100 [&>section]:p-4 [&>section]:shadow">
+          {view ? (
+            <WorkingFolder
+              entry={view}
+              onChanged={(e) => {
+                fill(e);
+                onSaved(e);
+              }}
+            />
+          ) : null}
+          {view ? <Chats entry={view.id} directory={view.directory ?? null} /> : null}
+          {view ? <Interview entry={view.id} onWorker={() => document.querySelector('section[aria-label="Workers"]')?.scrollIntoView({ behavior: "smooth", block: "start" })} /> : null}
+          {view ? (
+            <Workers
+              entry={view.id}
+              notes={notes}
+              onSaveNotes={async (next) => {
+                // Sent with the updated_at this dialog last saw, so it cannot write over a newer edit.
+                const r = await send<{ entry: WorkspaceEntryView }>("PUT", `/api/workspace/${view.id}`, { notes: next, expected_updated_at: view.updated_at });
+                fill(r.entry);
+                onSaved(r.entry);
+              }}
+            />
+          ) : null}
+          {view ? (
+            <section className="space-y-2" aria-label="Links">
+              <h3 className="text-sm font-semibold">Linked references</h3>
+              {view.links.references.length === 0 ? <p className="text-sm opacity-60">None yet.</p> : null}
+              <ul className="space-y-1 text-sm">
+                {view.links.references.map((rid) => (
+                  <li key={rid} className="flex items-center justify-between gap-2">
+                    <span className="truncate">{refs.find((r) => r.id === rid)?.title ?? "A reference that was removed"}</span>
+                    <button type="button" className="btn btn-xs btn-ghost" onClick={() => void links("DELETE", { references: [rid] })}>
+                      Unlink
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              {linkable.length > 0 ? (
+                <select className="select select-sm w-full" aria-label="Link a reference" value="" onChange={(e) => e.target.value && void links("POST", { references: [e.target.value] })}>
+                  <option value="">Link a reference...</option>
+                  {linkable.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.title}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+              <h3 className="text-sm font-semibold">Linked projects</h3>
+              {view.links.projects.length === 0 ? <p className="text-sm opacity-60">None yet.</p> : null}
+              <ul className="space-y-1 text-sm">
+                {view.links.projects.map((name) => (
+                  <li key={name} className="flex items-center justify-between gap-2">
+                    <span className="truncate">
+                      {name}
+                      {projects.some((p) => p.name === name) ? "" : " (not on this machine)"}
+                    </span>
+                    <button type="button" className="btn btn-xs btn-ghost" onClick={() => void links("DELETE", { projects: [name] })}>
+                      Unlink
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              {linkableProjects.length > 0 ? (
+                <select className="select select-sm w-full" aria-label="Link a project" value="" onChange={(e) => e.target.value && void links("POST", { projects: [e.target.value] })}>
+                  <option value="">Link a project...</option>
+                  {linkableProjects.map((p) => (
+                    <option key={p.name} value={p.name}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+              <h3 className="text-sm font-semibold">Work items made from this</h3>
+              {view.links.items.length === 0 ? <p className="text-sm opacity-60">None yet.</p> : null}
+              <ul className="space-y-1 text-sm">
+                {view.links.items.map((iid) => (
+                  <li key={iid} className="flex items-center justify-between gap-2">
+                    <a className="link" href={`#/pipeline?item=${encodeURIComponent(iid)}`}>
+                      {iid}
+                    </a>
+                    <button type="button" className="btn btn-xs btn-ghost" onClick={() => void links("DELETE", { items: [iid] })}>
+                      Unlink
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
           </div>
         ) : null}
-
         {error ? (
-          <div role="alert" className="alert alert-error">
+          <div role="alert" className="alert alert-error lg:col-span-2">
             {error}
           </div>
         ) : null}
-        <div className="modal-action flex-wrap">
-          {view ? (
-            <>
-              <button type="button" className="btn btn-ghost btn-error mr-auto" onClick={() => void remove()}>
-                Delete
-              </button>
-              <button type="button" className="btn" disabled={projects.length === 0} title={projects.length === 0 ? "Add a project first" : undefined} onClick={() => setSending(true)}>
-                Send to pipeline
-              </button>
-            </>
-          ) : null}
-          <button type="button" className="btn btn-ghost" onClick={() => ref.current?.close()}>
-            Close
-          </button>
-          <button type="submit" className="btn btn-primary" disabled={busy}>
-            {busy ? <span className="loading loading-spinner loading-xs" /> : null}
-            Save
-          </button>
-        </div>
       </form>
       {sending && view ? (
         <NewItemDialog
@@ -417,6 +392,6 @@ function EntryDialog({ entry: id, onClose, onSaved, onDeleted }: DialogProps) {
           }}
         />
       ) : null}
-    </dialog>
+    </div>
   );
 }

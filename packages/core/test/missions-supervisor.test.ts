@@ -26,7 +26,8 @@ function fakeTail(batches: LedgerRecord[][] = []) {
 }
 
 const until = async (check: () => Promise<boolean>, what: string) => {
-  for (let i = 0; i < 100; i++) {
+  // Ten seconds, because starting a script is slow while the whole suite is running.
+  for (let i = 0; i < 333; i++) {
     if (await check()) return;
     await new Promise((r) => setTimeout(r, 30));
   }

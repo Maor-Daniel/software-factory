@@ -15,7 +15,6 @@ import {
   listMaterial,
   readTurn,
   readinessOf,
-  updateWorkspaceEntry,
 } from "../src";
 import { cleanupTempDirs, tempDir } from "./helpers";
 
@@ -270,11 +269,14 @@ describe("InterviewService", () => {
     expect(after.error).toMatch(/Stopped/);
   });
 
-  it("only starts for a presentation entry", async () => {
+  it("starts for any entry, whatever its kind or none", async () => {
     const { home, svc } = await setup();
-    const other = await createWorkspaceEntry(home, { title: "R", kind: "research" });
-    await expect(svc.start(other.id)).rejects.toThrow(/presentation/);
-    await updateWorkspaceEntry(home, other.id, { kind: "presentation" });
-    await expect(svc.start(other.id, { agent: "agent:nope" })).rejects.toThrow();
+    for (const input of [{ title: "No kind" }, { title: "R", kind: "research" }]) {
+      const entry = await createWorkspaceEntry(home, input);
+      // It gets as far as checking the agent, so the entry itself was accepted.
+      const err = await svc.start(entry.id, { agent: "agent:nope" }).catch((e: Error) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).not.toMatch(/presentation/);
+    }
   });
 });

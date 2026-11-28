@@ -216,7 +216,7 @@ describe("the worker prompt", () => {
 
 describe("the stream parser", () => {
   const fold = (lines: string[]) => {
-    const s: StreamSummary = { session_id: null, turns: 0, activity: null, result: null };
+    const s: StreamSummary = { session_id: null, turns: 0, activity: null, denials: [], result: null };
     for (const l of lines) foldLine(s, l);
     return s;
   };

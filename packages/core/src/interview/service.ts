@@ -154,7 +154,6 @@ export class InterviewService {
   async start(entryId: string, input: InterviewInput = {}): Promise<InterviewView> {
     const { home } = this.deps;
     const entry = await getWorkspaceEntry(home, entryId);
-    if (entry.kind !== "presentation") throw invalid("An interview is for an entry of the kind presentation");
     const agent = input.agent ? await checkAgent(this.deps.account, input.agent) : null;
     const skills = [...new Set(input.skills ?? [])];
     await resolveSkills(home, this.deps.globalSkillsDir, skills);
