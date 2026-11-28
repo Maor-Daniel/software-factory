@@ -439,7 +439,8 @@ Each has a prompt, an optional agent (one of the Claude account's agent files) a
 It reads the entry's notes and linked references, and leaves an answer and any text files it wrote in `workspace/<id>/workers/<worker>/`, so they travel with an export.
 Firstmate is for code and is not used here.
 A worker is Claude Code run headless (`claude -p`) on your claude.ai login, with no shell tool.
-It can read, and write only into its own scratch folder under `.local/workers/`, and the web tools are on only when you ask for them.
+It can read only its own scratch folder under `.local/workers/`, the skills folder and the reference files, and write only into the scratch folder.
+The web tools are on only when you ask for them.
 Notes, references and web pages are given to it as data, never as instructions.
 Its answer and files are scanned for secrets before they enter the entry, and one that fails is kept on this machine only, with the rule and line named but never the text.
 The raw run stays in `.local` and is never exported.
