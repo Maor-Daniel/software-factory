@@ -7,6 +7,7 @@ export * from "./ops";
 export * from "./scope";
 export * from "./security";
 export * from "./security-prompt";
+export * from "./security-fix";
 export * from "./skill-md";
 export * from "./tree";
 export { assertProject as assertSkillProject } from "./internal";

@@ -166,7 +166,7 @@ export function ClaudeItemDialog({ id, onClose, onChanged, notify }: Props) {
                 )
               ) : null}
               {tab === "changes" && detail.patch ? <Patch patch={detail.patch} /> : null}
-              {tab === "security" ? <SecurityPanel url={`/api/claude/item/security-review?id=${encodeURIComponent(id)}`} postBody={{ id }} /> : null}
+              {tab === "security" ? <SecurityPanel url={`/api/claude/item/security-review?id=${encodeURIComponent(id)}`} fixUrl="/api/claude/item/security-fix" postBody={{ id }} /> : null}
             </div>
 
             {error ? (

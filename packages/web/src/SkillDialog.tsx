@@ -191,7 +191,7 @@ export function SkillDialog({ target, onClose, onChanged, notify }: Props) {
                 />
               ) : null}
 
-              {activeTab === "security" ? <SecurityPanel url={`${url}/security-review`} /> : null}
+              {activeTab === "security" ? <SecurityPanel url={`${url}/security-review`} fixUrl={`${url}/security-fix`} /> : null}
 
               {activeTab === "changes" ? (
                 <div className="space-y-4">

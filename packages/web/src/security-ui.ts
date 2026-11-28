@@ -1,6 +1,6 @@
-import type { SecurityFinding, SecurityReview, SecurityState, Severity, Verdict } from "@factory/core";
+import type { FixResult, ReviewAllEntry, SecurityFinding, SecurityReview, SecurityState, Severity, Verdict } from "@factory/core";
 
-export type { SecurityFinding, SecurityReview, SecurityState };
+export type { FixResult, ReviewAllEntry, SecurityFinding, SecurityReview, SecurityState };
 
 /** The words say "review", not "scan passed": a verdict is advice, and a clean one is only as good as what it covered. */
 export const VERDICT: Record<Verdict, { text: string; cls: string }> = {
@@ -35,4 +35,13 @@ export function chipOf(state: SecurityState | null): { text: string; cls: string
   if (!state?.review) return null;
   if (state.stale) return { text: "Review out of date", cls: "badge-soft badge-warning" };
   return VERDICT[state.review.verdict];
+}
+
+/** One line for the result of reviewing every skill: how many came out each way, and how many could not be reviewed. */
+export function reviewAllNote(results: ReviewAllEntry[]): string {
+  const count = (v: Verdict) => results.filter((r) => r.state?.review?.verdict === v).length;
+  const failed = results.filter((r) => r.error !== null).length;
+  const parts = [`${count("safe")} no findings`, `${count("caution")} caution`, `${count("unsafe")} unsafe`];
+  if (failed > 0) parts.push(`${failed} could not be reviewed`);
+  return `Reviewed ${results.length} skills: ${parts.join(", ")}.`;
 }

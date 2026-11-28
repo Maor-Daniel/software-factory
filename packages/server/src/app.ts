@@ -38,6 +38,8 @@ import {
   STAGE_IDS,
   SkillScopeSchema,
   type SkillScope,
+  type FixAnswer,
+  type FixInput,
   type ReviewInput,
   type SecurityReview,
   type SkillGenerator,
@@ -57,8 +59,11 @@ import {
   deleteSkillFile,
   discoverGithubSkills,
   generateSkillTurn,
+  fixAccountItemSecurity,
+  fixSkillSecurity,
   getAccountItemSecurity,
   getSkillSecurity,
+  reviewAllSkillsSecurity,
   reviewAccountItemSecurity,
   reviewSkillSecurity,
   firstmateRoot,
@@ -154,6 +159,8 @@ export interface AppOptions {
   generateSkill?: SkillGenerator;
   /** Reviews a skill or an agent file for security. Defaults to the local Claude Code CLI. Tests replace it, so none of them calls a model. */
   reviewSecurity?: (input: ReviewInput) => Promise<SecurityReview>;
+  /** Rewrites files to fix security findings. Defaults to the local Claude Code CLI. Tests replace it, so none of them calls a model. */
+  fixSecurity?: (input: FixInput) => Promise<FixAnswer>;
   /** Fetches firstmate into the factory. Defaults to cloning it from GitHub. Tests replace it, so none of them touches the network. */
   installFirstmate?: () => Promise<FirstmateInstallResult>;
 }
@@ -471,7 +478,10 @@ export function createApp(opts: AppOptions): Hono {
       reviewing = false;
     }
   }
-  const securityDeps = async (c: Context) => ({ review: opts.reviewSecurity, model: (await readSettings(home)).skills.security_model, signal: c.req.raw.signal });
+  const securityDeps = async (c: Context) => ({ review: opts.reviewSecurity, model: (await readSettings(home)).skills.security_model, signal: c.req.raw.signal, fix: opts.fixSecurity });
+
+  // Every skill in turn, one model run each. It shares the one-at-a-time lock with single reviews.
+  app.post("/api/skills/security-review-all", async (c) => c.json({ results: await reviewOnce(async () => reviewAllSkillsSecurity(ctx, await securityDeps(c))) }));
 
   for (const base of ["/api/skills/global/:name", "/api/projects/:project/skills/:name"]) {
     app.get(base, async (c) => c.json(await getSkillDetail(ctx, scopeOf(c), nameOf(c))));
@@ -505,6 +515,9 @@ export function createApp(opts: AppOptions): Hono {
     app.post(`${base}/security-review`, async (c) =>
       c.json(await reviewOnce(async () => reviewSkillSecurity(ctx, scopeOf(c), nameOf(c), await securityDeps(c)))),
     );
+
+    // Fixes what the last review found, in the factory's copy, and reviews again. The review must be current.
+    app.post(`${base}/security-fix`, async (c) => c.json(await reviewOnce(async () => fixSkillSecurity(ctx, scopeOf(c), nameOf(c), await securityDeps(c)))));
 
     app.post(`${base}/adopt`, async (c) => c.json(await adoptSkill(ctx, scopeOf(c), nameOf(c))));
 
@@ -692,6 +705,10 @@ export function createApp(opts: AppOptions): Hono {
   app.post("/api/claude/item/security-review", async (c) => {
     const { id } = await body(c, AccountIdBody);
     return c.json(await reviewOnce(async () => reviewAccountItemSecurity(account, id, await securityDeps(c))));
+  });
+  app.post("/api/claude/item/security-fix", async (c) => {
+    const { id } = await body(c, AccountIdBody);
+    return c.json(await reviewOnce(async () => fixAccountItemSecurity(account, id, await securityDeps(c))));
   });
   app.put("/api/claude/item", async (c) => {
     const { id, content } = await body(c, AccountSaveBody);
