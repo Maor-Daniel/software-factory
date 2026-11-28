@@ -61,6 +61,13 @@ export const MissionsSettingsSchema = z.object({
 });
 export type MissionsSettings = z.infer<typeof MissionsSettingsSchema>;
 
+/** Workspace workers: headless Claude Code runs inside a workspace entry. */
+export const WorkersSettingsSchema = z.object({
+  max_concurrent: z.number().int().min(1).max(8).default(2),
+  timeout_minutes: z.number().int().min(1).max(240).default(20),
+});
+export type WorkersSettings = z.infer<typeof WorkersSettingsSchema>;
+
 export const SEARCH_SOURCES = ["projects", "items", "references", "workspace", "skills", "activity"] as const;
 export type SearchSource = (typeof SEARCH_SOURCES)[number];
 
@@ -78,6 +85,7 @@ export const SettingsSchema = z.object({
   port: z.number().int().min(1024).max(65535).default(4400),
   agents: z.array(z.enum(AGENTS)).min(1).default(["claude"]),
   missions: MissionsSettingsSchema.default({ harness: "claude", real_workers_confirmed: false, permission_mode: "auto", supervision: "factory" }),
+  workers: WorkersSettingsSchema.default({ max_concurrent: 2, timeout_minutes: 20 }),
   search: SearchSettingsSchema.default({ sources: ["projects", "items", "references", "workspace", "skills"], sort: "relevance", limit: 20, include_bodies: true }),
 });
 export type Settings = z.infer<typeof SettingsSchema>;

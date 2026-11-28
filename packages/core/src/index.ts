@@ -25,4 +25,5 @@ export * from "./secrets";
 export * from "./settings";
 export * from "./skills";
 export * from "./tools";
+export * from "./workers";
 export * from "./workspace";

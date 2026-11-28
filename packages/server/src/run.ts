@@ -1,6 +1,9 @@
 import path from "node:path";
 import {
   ActivityService,
+  ClaudeLoginReader,
+  WorkerService,
+  claudeConfigDir,
   type FactoryHome,
   FirstmateRunner,
   FirstMateService,
@@ -74,6 +77,16 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
   const projectGate = new ProjectGateSetup({ home: opts.home, clones: runner, setup: gateSetup, client: noMistakes });
   const activity = new ActivityService({ home: opts.home, github: new GithubClient(), publish: (e) => hub.publish({ type: e.type, data: e.data }) });
 
+  const workers = new WorkerService({
+    home: opts.home,
+    account: { home: opts.home, configDir: claudeConfigDir() },
+    globalSkillsDir,
+    login: new ClaudeLoginReader(),
+    publish: (e) => hub.publish({ type: e.type, data: e.data }),
+  });
+  // A worker the last run left running has no process any more.
+  await workers.reconcile();
+
   const firstMate = new FirstMateService({ home: opts.home, primary: runner.primary, scripts: runner.scripts, keeper, runner });
   const supervisor = new MissionSupervisor({
     tail: new FleetLedgerTail(
@@ -112,6 +125,7 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
     gate,
     gateSetup: projectGate,
     activity,
+    workers,
     supervisorStatus: () => supervisor.status(),
     firstMate,
   });
@@ -131,13 +145,16 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
     port,
     token,
     hub,
-    close: () =>
-      new Promise<void>((resolve) => {
+    close: async () => {
+      // Workers are Claude Code processes of their own, so they are ended with the server.
+      await workers.shutdown();
+      await new Promise<void>((resolve) => {
         keeper.stop();
         supervisor.stop();
         server.close(() => resolve());
         // Open SSE streams would keep close() waiting forever.
         (server as { closeAllConnections?: () => void }).closeAllConnections?.();
-      }),
+      });
+    },
   };
 }

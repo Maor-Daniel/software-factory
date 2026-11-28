@@ -211,6 +211,9 @@ export async function deleteWorkspaceEntry(home: FactoryHome, id: string): Promi
   assertId(id);
   await serial(queue(home, id), async () => {
     if (!(await readEntry(home, id))) throw new FactoryError("workspace-not-found", `No workspace entry ${id}`);
+    // The entry's workers keep their raw runs on this machine only, outside the entry's folder, so those go with it.
+    const workers = await readdir(home.resolve("workspace", id, "workers")).catch(() => [] as string[]);
+    for (const w of workers.filter((n) => /^wk-[0-9a-f]{8}$/.test(n))) await rm(home.resolve(".local", "workers", w), { recursive: true, force: true });
     await rm(dir(home, id), { recursive: true, force: true });
   });
   await recordEvent(home, { type: "workspace.deleted", data: { id } });

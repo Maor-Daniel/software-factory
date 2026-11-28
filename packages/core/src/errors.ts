@@ -46,6 +46,10 @@ export type ErrorCode =
   | "workspace-not-found"
   | "workspace-invalid"
   | "workspace-conflict"
+  | "worker-not-found"
+  | "worker-invalid"
+  | "worker-unavailable"
+  | "worker-conflict"
   | "search-invalid";
 
 /** Every error the core raises on purpose carries a stable code so the CLI and API can map it. */

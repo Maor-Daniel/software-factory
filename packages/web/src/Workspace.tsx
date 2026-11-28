@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api, send } from "./api";
 import { MarkdownEditor } from "./MarkdownView";
 import { NewItemDialog } from "./NewItemDialog";
+import { Workers } from "./Workers";
 import { browserLocal, hashParam } from "./search-ui";
 import { errorMessage } from "./skills-ui";
 import { DEFAULT_PREFS, KIND_LABEL, KIND_OPTIONS, STATUS_LABEL, STATUS_OPTIONS, type WorkspacePrefs, filterEntries, loadPrefs, pipelinePrefill, savePrefs } from "./workspace-ui";
@@ -358,6 +359,19 @@ function EntryDialog({ entry: id, onClose, onSaved, onDeleted }: DialogProps) {
               ))}
             </ul>
           </section>
+        ) : null}
+
+        {view ? (
+          <Workers
+            entry={view.id}
+            notes={notes}
+            onSaveNotes={async (next) => {
+              // Sent with the updated_at this dialog last saw, so it cannot write over a newer edit.
+              const r = await send<{ entry: WorkspaceEntryView }>("PUT", `/api/workspace/${view.id}`, { notes: next, expected_updated_at: view.updated_at });
+              fill(r.entry);
+              onSaved(r.entry);
+            }}
+          />
         ) : null}
 
         {error ? (

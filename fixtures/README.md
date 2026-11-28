@@ -62,6 +62,7 @@ invoked by hand (not by a live worker). `derived` = trimmed or reformatted from 
 | `fm-inbox-record.msg` | real | `state/<id>.inbox/001.msg` from `fm-send.sh` (`schema=fm-task-inbox.v1`) |
 | `fm-peek.txt`, `fm-crew-state.txt` | real | `fm-peek.sh` pane tail (includes the WATCHER DOWN banner) and `fm-crew-state.sh` line |
 | `fm-teardown.ok.txt` | real | stdout/stderr of `fm-teardown.sh` (note the trailing LLM-directed backlog instruction) |
+| `claude-stream.read-only.jsonl` | real (trimmed) | `claude -p --output-format stream-json --verbose` for a read-only task: init, a `Read` tool call, its result, the answer and the final `result` line. Hook, MCP and rate-limit lines and the usage blocks are removed, and the folder is `/work` |
 | `fm-watch-arm.log` | real | `fm-watch-arm.sh` headless: `watcher: started`, then `signal: <status file>`, exit 0 |
 
 ## Not captured yet
