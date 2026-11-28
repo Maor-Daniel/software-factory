@@ -90,6 +90,7 @@ export function ChatThread({ entry, id, directory, tick, onError }: { entry: str
   const shown = visiblePending(messages, pending);
   const running = chat?.status === "running";
   const sending = shown?.state === "sending";
+  const failed = shown?.state === "failed";
 
   function toBottom() {
     // Braces matter: scrollTo returns a Promise in current browsers, and an effect that returns one crashes React.
@@ -147,7 +148,7 @@ export function ChatThread({ entry, id, directory, tick, onError }: { entry: str
   }
 
   function submit() {
-    if (text.trim() === "" || running || sending) return;
+    if (text.trim() === "" || running || sending || failed) return;
     const kept = text;
     setText("");
     void post(kept);
@@ -327,7 +328,7 @@ export function ChatThread({ entry, id, directory, tick, onError }: { entry: str
               Stop
             </button>
           ) : null}
-          <button type="button" className="btn btn-sm btn-primary" disabled={running || sending || text.trim() === ""} onClick={submit}>
+          <button type="button" className="btn btn-sm btn-primary" disabled={running || sending || failed || text.trim() === ""} onClick={submit}>
             Send
           </button>
         </div>
