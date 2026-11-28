@@ -14,7 +14,7 @@ import { readSettings } from "../../settings";
 import { gateEnv } from "../../nomistakes/client";
 import type { DispatchRequest, DispatchResult, GatePrep, MissionRunner, PreflightCheck, ScreenKey } from "../types";
 import { type Board, findBoard } from "./board";
-import { FirstMatePrimary, keepBacklogManual } from "./primary";
+import { FirstMatePrimary, PRIMARY_SESSION, keepBacklogManual } from "./primary";
 import { type ExecFn, FirstmateScripts, nodeExec } from "./scripts";
 import type { FleetSnapshot } from "./snapshot";
 
@@ -353,6 +353,7 @@ export class FirstmateRunner implements MissionRunner {
     }
 
     await this.prepareHome();
+    await this.clearStrayWindow(req.task);
     // Firstmate starts every worker with --add-dir on its inbox and data folders. Claude Code asks about each one every session unless a parent is trusted.
     if (!/\s/.test(harness)) await trustClaudeFolders([path.join(this.fmHome, "state"), path.join(this.fmHome, "data")], this.baseEnv);
     const projectDir = await this.ensureProjectClone(req.project);
@@ -386,8 +387,31 @@ export class FirstmateRunner implements MissionRunner {
       // A refused spawn leaves its launch brief behind, so a folder this call made is cleared for the next try.
       // A folder that was already there belongs to an earlier attempt (possibly a task that is running), so it is left alone.
       if (!taskDirExisted) await rm(taskDir, { recursive: true, force: true });
+      // A spawn that could not get a worktree says why in its own window, and leaves the window, which the next try would be refused for.
+      const full = await this.fullPoolMessage(req.task);
+      await this.clearStrayWindow(req.task);
+      if (full) throw new FactoryError("missions-unavailable", full);
       throw err;
     }
+  }
+
+  private windowTarget = (task: string) => `=${PRIMARY_SESSION}:=fm-${task}`;
+
+  /**
+   * Closes the window of a task that has no record. A spawn that fails after it opened its window, for want of a worktree for one, leaves it,
+   * and the next try is then refused because the window is already there. A worker that is running always has a record, so none is ever closed here.
+   */
+  private async clearStrayWindow(task: string): Promise<void> {
+    if (await stat(path.join(this.fmHome, "state", `${task}.meta`)).then(() => true, () => false)) return;
+    await this.exec("tmux", ["kill-window", "-t", this.windowTarget(task)], { env: this.env, timeoutMs: 10_000 }).catch(() => undefined);
+  }
+
+  /** What the window of a spawn that could not get a worktree says, when it says the pool of worktrees is full. */
+  private async fullPoolMessage(task: string): Promise<string | null> {
+    const res = await this.exec("tmux", ["capture-pane", "-p", "-t", this.windowTarget(task), "-S", "-40"], { env: this.env, timeoutMs: 10_000 }).catch(() => null);
+    const m = /all (\d+) worktrees are in use or dirty \(max_trees = (\d+)\)/.exec(res?.stdout ?? "");
+    if (!m) return null;
+    return `All ${m[1]} worktrees are in use or dirty, so a new worker has nowhere to start. A worktree is free once its worker is torn down, which the factory does when a plan is saved or a PR is merged. Run \`treehouse status\` in firstmate's project clone to see what holds them. The limit is max_trees = ${m[2]} in treehouse.toml.`;
   }
 
   steer(task: string, text: string, opts?: { resolveKey?: string }): Promise<void> {
