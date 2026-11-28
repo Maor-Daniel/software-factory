@@ -388,7 +388,7 @@ function EntryDialog({ entry: id, onClose, onSaved, onDeleted }: DialogProps) {
       {sending && view ? (
         <NewItemDialog
           projects={projects}
-          defaultProject={prefill?.project ?? ""}
+          defaultProject={projects.some((p) => p.name === prefill?.project) ? (prefill?.project ?? "") : ""}
           prefill={prefill ?? undefined}
           onClose={() => setSending(false)}
           onCreated={(itemId) => {
