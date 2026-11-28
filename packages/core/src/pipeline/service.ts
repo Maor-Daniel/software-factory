@@ -14,6 +14,8 @@ import type { Project, Reference } from "../schemas";
 import { storeDirFor, type SkillsContext } from "../skills/scope";
 import { readSkillMeta } from "../skills/inventory";
 import { type BriefReference, buildBrief } from "./brief";
+import { type LavishOptions, findPlanPage, openInLavish } from "./planpage";
+import path from "node:path";
 import { type DeliveryMode, type Effect, deriveFromLedger } from "./derive";
 import { foldEvents } from "./engine";
 import {
@@ -80,6 +82,8 @@ export interface PipelineDeps {
   sleep?: (ms: number) => Promise<void>;
   /** Asks the first mate to tear down what has finished. Left out, or answering "off", when the factory supervises the workers itself. */
   housekeeping?: { tidy(task: string, reason: TidyReason): Promise<TidyOutcome> };
+  /** How the lavish-axi tool is run, to open a finished plan page. Defaults to the one on the PATH. Tests give a stand-in script. */
+  lavish?: LavishOptions;
 }
 
 /** Is any stage waiting for a person? */
@@ -319,6 +323,21 @@ export class PipelineService {
   /** The Lavish page the current worker has open for the person to review, if it has one. A local address, found from the tools' own records. */
   async board(id: string): Promise<{ board: Board | null }> {
     return { board: await this.deps.runner.board((await this.activeTask(id)).task) };
+  }
+
+  /** Whether the plan scout wrote an HTML page for the person to review, and its file name. It outlasts the scout. Reads only. */
+  async planPage(id: string): Promise<{ exists: boolean; file: string | null }> {
+    const item = await this.load(id);
+    const file = await findPlanPage(this.home, item.id);
+    return { exists: file !== null, file: file ? path.basename(file) : null };
+  }
+
+  /** Starts or resumes the Lavish session for the plan page and returns its local address. A session the person ended is not reopened. */
+  async openPlanPage(id: string): Promise<{ url: string }> {
+    const item = await this.load(id);
+    const file = await findPlanPage(this.home, item.id);
+    if (!file) throw new FactoryError("pipeline-invalid", "The plan scout wrote no page for this item");
+    return { url: await openInLavish(file, this.deps.lavish) };
   }
 
   /**

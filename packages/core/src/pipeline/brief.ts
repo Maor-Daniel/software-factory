@@ -80,7 +80,9 @@ function referencesSection(refs: BriefReference[]): string {
 function lavishSection(): string {
   return [
     "### Showing the plan on a Lavish board",
-    "If you present your plan on a Lavish board, only open it: run `lavish-axi <the html file>` once. It starts the review page and prints its address. Never run `lavish-axi poll` yourself.",
+    "The captain asked for the lavish skill, so you must present your plan on a Lavish board. Write the plan as one HTML file and open it: run `lavish-axi <the html file>` once. It starts the review page and prints its address. Never run `lavish-axi poll` yourself.",
+    "Save the HTML file as `plan.html` in the same folder as your report, not in your worktree. The worktree is thrown away when you finish, and the captain must still be able to open the page afterwards.",
+    "Still write your report. The board shows the plan, so a report alone is not enough.",
     "Do not arm the board and do not write a needs-decision status for it. The captain reviews the plan with the Approve plan button, which is the only review.",
     "Put the address in your done status, then stop.",
   ].join("\n") + "\n";

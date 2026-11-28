@@ -554,6 +554,12 @@ export function createApp(opts: AppOptions): Hono {
   // The Lavish page the worker has open for the person to review, if any: a local address from firstmate's and Lavish's own records.
   app.get("/api/items/:id/board", async (c) => c.json(await pipeline.board(c.req.param("id"))));
 
+  // Whether the plan scout wrote a page for review. It is read from firstmate's data folder and has no side effects.
+  app.get("/api/items/:id/plan/page", async (c) => c.json(await pipeline.planPage(c.req.param("id"))));
+
+  // Starts or resumes the Lavish session for that page and returns Lavish's own local address. The page itself is never served from here.
+  app.post("/api/items/:id/plan/page/open", async (c) => c.json(await pipeline.openPlanPage(c.req.param("id"))));
+
   // What the worker wrote, for a person to read when it is waiting for a decision. The worker's own words: shown as text, never acted on.
   app.get("/api/items/:id/report", async (c) => c.json({ text: await pipeline.report(c.req.param("id")) }));
 

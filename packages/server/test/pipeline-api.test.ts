@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -13,6 +13,7 @@ import {
   type LedgerRecord,
   type MissionRunner,
   PipelineService,
+  firstmateHome,
   parseLedgerRecord,
   projectCloneDir,
   saveProject,
@@ -142,6 +143,8 @@ describe("items API", () => {
       ["GET", "/api/items/w-00000000/peek"],
       ["GET", "/api/items/w-00000000/report"],
       ["GET", "/api/items/w-00000000/board"],
+      ["GET", "/api/items/w-00000000/plan/page"],
+      ["POST", "/api/items/w-00000000/plan/page/open"],
       ["GET", "/api/items/w-00000000/screen"],
       ["POST", "/api/items/w-00000000/screen/answer"],
       ["GET", "/api/items/w-00000000/gate"],
@@ -610,5 +613,77 @@ describe("gate API", () => {
       expect(res.status, err.code).toBe(status);
       expect(res.json).toMatchObject({ code: err.code, error: err.message });
     }
+  });
+});
+
+describe("the plan page of an item", () => {
+  const LOCAL = "http://127.0.0.1:4387/session/0bd6e5b739cdc365";
+
+  /** A real executable standing in for lavish-axi: it prints what the real one prints. */
+  async function lavish(output: string, exit = 0) {
+    const bin = path.join(base, "lavish-axi");
+    await writeFile(bin, `#!/bin/sh\ncat <<'EOF'\n${output}\nEOF\nexit ${exit}\n`);
+    await chmod(bin, 0o755);
+    return bin;
+  }
+  async function appWith(bin: string) {
+    const p = new PipelineService({ home, runner, globalSkillsDir: path.join(base, "skills"), lavish: { bin } });
+    return createApp({ home, token: TOKEN, allowedHosts: [HOST], runner, pipeline: p, supervisorStatus: () => null });
+  }
+  async function newItem() {
+    return (await call("POST", "/api/items", NEW)).json.item.id as string;
+  }
+  async function writePage(id: string, name = "plan.html") {
+    const dir = path.join(firstmateHome(home), "data", `${id}-plan`);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, name), "<p>plan</p>");
+  }
+
+  it("says there is no page until the scout wrote one, and a report alone is not a page", async () => {
+    const id = await newItem();
+    expect((await call("GET", `/api/items/${id}/plan/page`)).json).toEqual({ exists: false, file: null });
+    await writePage(id, "report.md");
+    expect((await call("GET", `/api/items/${id}/plan/page`)).json).toEqual({ exists: false, file: null });
+    await writePage(id);
+    expect((await call("GET", `/api/items/${id}/plan/page`)).json).toEqual({ exists: true, file: "plan.html" });
+  });
+
+  it("answers 404 for an item that does not exist and refuses to open when there is no page", async () => {
+    expect((await call("GET", "/api/items/w-00000000/plan/page")).status).toBe(404);
+    const id = await newItem();
+    const a = await appWith(await lavish(`session:\n  url: "${LOCAL}"\n  status: opened`));
+    const res = await call("POST", `/api/items/${id}/plan/page/open`, undefined, true, a);
+    expect(res.status).toBe(409);
+    expect(res.json.error).toMatch(/no page/);
+  });
+
+  it("starts the session and returns Lavish's own local address", async () => {
+    const id = await newItem();
+    await writePage(id);
+    const a = await appWith(await lavish(`session:\n  url: "${LOCAL}"\n  status: opened`));
+    const res = await call("POST", `/api/items/${id}/plan/page/open`, undefined, true, a);
+    expect(res.status).toBe(200);
+    expect(res.json).toEqual({ url: LOCAL });
+  });
+
+  it("passes on the refusal when the person ended the session, and returns no address", async () => {
+    const id = await newItem();
+    await writePage(id);
+    const a = await appWith(await lavish(`session:\n  url: "${LOCAL}"\n  status: user-ended\nnext_step: "The user explicitly ended this session, so it did not reopen it."`));
+    const res = await call("POST", `/api/items/${id}/plan/page/open`, undefined, true, a);
+    expect(res.status).toBe(409);
+    expect(res.json.error).toContain("did not reopen it");
+    expect(res.json.url).toBeUndefined();
+  });
+
+  it("refuses an address that is not a local session, and reports a tool that fails", async () => {
+    const id = await newItem();
+    await writePage(id);
+    const evil = await appWith(await lavish(`session:\n  url: "http://evil.example/session/0bd6e5b739cdc365"\n  status: opened`));
+    const bad = await call("POST", `/api/items/${id}/plan/page/open`, undefined, true, evil);
+    expect(bad.status).toBe(409);
+    expect(JSON.stringify(bad.json)).not.toContain("evil.example");
+    const broken = await appWith(path.join(base, "no-such-lavish"));
+    expect((await call("POST", `/api/items/${id}/plan/page/open`, undefined, true, broken)).status).toBe(502);
   });
 });
