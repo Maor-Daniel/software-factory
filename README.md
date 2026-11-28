@@ -418,7 +418,10 @@ How often GitHub is asked:
 The Workspace page is a notebook for work that is not code: research, presentations, things you are learning.
 An entry has a title, a kind, a status, tags and Markdown notes, kept in `workspace/<id>/` in the factory home, so it travels with an export.
 Notes are scanned for secrets when you save, and a save over a newer one from another tab is refused.
-An entry can link to references and to work items, and **Send to pipeline** opens the new item form already filled from it and links the item it makes.
+An entry can link to references, to work items and to projects.
+A project must be registered here to be linked, and an entry imported onto a machine without it keeps the name and lets you unlink it.
+The page can be filtered by linked project.
+**Send to pipeline** opens the new item form already filled from the entry, starts it on the entry's project when exactly one is linked, and links the item it makes.
 The kind, status, sort and "search inside notes" choices on that page are kept in your browser only.
 
 The search box (`/` or Ctrl/Cmd+K) looks across projects, work items (and their brief and plan text), references, workspace entries and skills.

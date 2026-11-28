@@ -1,6 +1,8 @@
 import type { WorkspaceEntry, WorkspaceEntryView } from "@factory/core";
 import { type KeyValueStore } from "./search-ui";
 
+const PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/; // same rule as core, which the browser bundle does not import as a value
+
 export const KIND_OPTIONS: { id: WorkspaceEntry["kind"]; label: string }[] = [
   { id: "research", label: "Research" },
   { id: "presentation", label: "Presentation" },
@@ -19,10 +21,11 @@ export const STATUS_LABEL = Object.fromEntries(STATUS_OPTIONS.map((s) => [s.id, 
 export interface WorkspacePrefs {
   kind: string;
   status: string;
+  project: string;
   sort: "edited" | "title";
   inNotes: boolean;
 }
-export const DEFAULT_PREFS: WorkspacePrefs = { kind: "", status: "", sort: "edited", inNotes: true };
+export const DEFAULT_PREFS: WorkspacePrefs = { kind: "", status: "", project: "", sort: "edited", inNotes: true };
 const PREFS_KEY = "factory.workspace.prefs";
 
 /** Storage that is missing, throws or holds something odd is the same as storage that is empty. */
@@ -33,6 +36,7 @@ export function loadPrefs(store: KeyValueStore | null): WorkspacePrefs {
     return {
       kind: KIND_OPTIONS.some((k) => k.id === raw.kind) ? (raw.kind as string) : "",
       status: STATUS_OPTIONS.some((s) => s.id === raw.status) ? (raw.status as string) : "",
+      project: typeof raw.project === "string" && PROJECT_NAME.test(raw.project) ? raw.project : "",
       sort: raw.sort === "title" ? "title" : "edited",
       inNotes: raw.inNotes !== false,
     };
@@ -55,6 +59,7 @@ export function filterEntries(entries: WorkspaceEntry[], query: string, prefs: W
   const out = entries.filter((e) => {
     if (prefs.kind !== "" && e.kind !== prefs.kind) return false;
     if (prefs.status !== "" && e.status !== prefs.status) return false;
+    if (prefs.project !== "" && !e.links.projects.includes(prefs.project)) return false;
     if (words.length === 0) return true;
     if (prefs.inNotes && inNotes.has(e.id)) return true;
     const hay = [e.title, ...e.tags].join(" ").toLowerCase();
@@ -64,8 +69,8 @@ export function filterEntries(entries: WorkspaceEntry[], query: string, prefs: W
 }
 
 /** What the new work item dialog starts with when an entry is sent to the pipeline. The idea is capped at what a work item accepts. */
-export function pipelinePrefill(entry: WorkspaceEntryView): { title: string; idea: string; references: string[] } {
+export function pipelinePrefill(entry: WorkspaceEntryView): { title: string; idea: string; references: string[]; project: string } {
   const head = `From workspace entry "${entry.title}" (${KIND_LABEL[entry.kind]}).`;
   const notes = entry.notes.trim();
-  return { title: entry.title.slice(0, 200), idea: (notes === "" ? head : `${head}\n\n${notes}`).slice(0, 20_000), references: entry.links.references };
+  return { title: entry.title.slice(0, 200), idea: (notes === "" ? head : `${head}\n\n${notes}`).slice(0, 20_000), references: entry.links.references, project: entry.links.projects.length === 1 ? (entry.links.projects[0] ?? "") : "" };
 }

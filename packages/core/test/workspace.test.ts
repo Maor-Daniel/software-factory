@@ -1,5 +1,6 @@
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { stringify } from "yaml";
 import { describe, expect, it } from "vitest";
 import {
   FactoryHome,
@@ -61,10 +62,21 @@ describe("workspace entries", () => {
     const item = await createItem(home, { project: "app", title: "t", idea: "i" });
     const e = await createWorkspaceEntry(home, { title: "a" });
     const linked = await changeWorkspaceLinks(home, e.id, "link", { references: [ref.id], items: [item.id] });
-    expect(linked.links).toEqual({ references: [ref.id], items: [item.id] });
+    expect(linked.links).toEqual({ references: [ref.id], items: [item.id], projects: [] });
     await expect(changeWorkspaceLinks(home, e.id, "link", { references: ["r-nope"] })).rejects.toMatchObject({ code: "workspace-invalid" });
     await expect(changeWorkspaceLinks(home, e.id, "link", { items: ["w-nope"] })).rejects.toMatchObject({ code: "workspace-invalid" });
     expect((await changeWorkspaceLinks(home, e.id, "unlink", { references: [ref.id, "r-gone"] })).links.references).toEqual([]);
+  });
+
+  it("links projects, refuses an unknown one, lets a gone one be unlinked, and reads an entry written before projects existed", async () => {
+    const home = await newHome();
+    await saveProject(home, { name: "app", remote: "git@x:app.git" });
+    const e = await createWorkspaceEntry(home, { title: "a" });
+    expect((await changeWorkspaceLinks(home, e.id, "link", { projects: ["app", "app"] })).links.projects).toEqual(["app"]);
+    await expect(changeWorkspaceLinks(home, e.id, "link", { projects: ["nope"] })).rejects.toMatchObject({ code: "workspace-invalid" });
+    expect((await changeWorkspaceLinks(home, e.id, "unlink", { projects: ["app", "gone"] })).links.projects).toEqual([]);
+    await writeFile(home.resolve("workspace", e.id, "entry.yaml"), stringify({ ...e, notes: undefined, links: { references: [], items: [] } }));
+    expect((await getWorkspaceEntry(home, e.id)).links.projects).toEqual([]);
   });
 
   it("records events without any text, and travels in an export", async () => {

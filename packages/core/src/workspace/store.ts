@@ -7,8 +7,10 @@ import { atomicWrite } from "../fsx";
 import type { FactoryHome } from "../home";
 import { recordEvent } from "../ledger";
 import { listItems } from "../pipeline/items";
+import { listProjects } from "../projects";
 import { serial } from "../queue";
 import { cleanTags, cleanTitle, listReferences } from "../references";
+import { PROJECT_NAME } from "../schemas";
 import { scanText } from "../secrets";
 
 export const WORKSPACE_KINDS = ["research", "presentation", "learning", "other"] as const;
@@ -22,7 +24,14 @@ export const WorkspaceEntrySchema = z.object({
   title: z.string().min(1).max(200),
   status: z.enum(WORKSPACE_STATUSES).default("open"),
   tags: z.array(z.string().min(1)).default([]),
-  links: z.object({ references: z.array(z.string()).default([]), items: z.array(z.string()).default([]) }).default({ references: [], items: [] }),
+  links: z
+    .object({
+      references: z.array(z.string()).default([]),
+      items: z.array(z.string()).default([]),
+      // Names of factory projects. An entry written before this existed has none.
+      projects: z.array(z.string().regex(PROJECT_NAME)).default([]),
+    })
+    .default({ references: [], items: [], projects: [] }),
   created_at: z.string().min(1),
   updated_at: z.string().min(1),
 });
@@ -102,7 +111,7 @@ async function write(home: FactoryHome, entry: WorkspaceEntry, notes: string | u
 }
 
 /** A link can only point at something that exists, as a work item's references can. */
-async function checkLinks(home: FactoryHome, links: { references: string[]; items: string[] }): Promise<void> {
+async function checkLinks(home: FactoryHome, links: { references: string[]; items: string[]; projects: string[] }): Promise<void> {
   if (links.references.length > 0) {
     const known = new Set((await listReferences(home)).map((r) => r.id));
     const missing = links.references.filter((r) => !known.has(r));
@@ -112,6 +121,11 @@ async function checkLinks(home: FactoryHome, links: { references: string[]; item
     const known = new Set((await listItems(home)).map((i) => i.id));
     const missing = links.items.filter((i) => !known.has(i));
     if (missing.length > 0) throw invalid(`Unknown work item: ${missing.join(", ")}`);
+  }
+  if (links.projects.length > 0) {
+    const known = new Set((await listProjects(home)).map((p) => p.name));
+    const missing = links.projects.filter((p) => !known.has(p));
+    if (missing.length > 0) throw invalid(`Unknown project: ${missing.join(", ")}`);
   }
 }
 
@@ -169,12 +183,13 @@ export async function updateWorkspaceEntry(home: FactoryHome, id: string, patch:
 export interface LinkChange {
   references?: string[];
   items?: string[];
+  projects?: string[];
 }
 
-/** Add or remove links to references and work items. Unknown targets are refused when adding; removing one that is gone is always allowed. */
+/** Add or remove links to references, work items and projects. Unknown targets are refused when adding; removing one that is gone is always allowed. */
 export async function changeWorkspaceLinks(home: FactoryHome, id: string, op: "link" | "unlink", change: LinkChange): Promise<WorkspaceEntryView> {
   assertId(id);
-  const add = { references: change.references ?? [], items: change.items ?? [] };
+  const add = { references: change.references ?? [], items: change.items ?? [], projects: change.projects ?? [] };
   if (op === "link") await checkLinks(home, add);
   const result = await serial(queue(home, id), async () => {
     const current = await readEntry(home, id);
@@ -182,7 +197,7 @@ export async function changeWorkspaceLinks(home: FactoryHome, id: string, op: "l
     const merge = (have: string[], more: string[]) => (op === "link" ? [...new Set([...have, ...more])] : have.filter((x) => !more.includes(x)));
     const next: WorkspaceEntry = {
       ...current,
-      links: { references: merge(current.links.references, add.references), items: merge(current.links.items, add.items) },
+      links: { references: merge(current.links.references, add.references), items: merge(current.links.items, add.items), projects: merge(current.links.projects, add.projects) },
       updated_at: new Date().toISOString(),
     };
     await write(home, next, undefined);
