@@ -181,9 +181,10 @@ export function Chats({ entry, directory }: { entry: string; directory: string |
 function Thread({ entry, id, directory, tick, onError }: { entry: string; id: string; directory: string | null; tick: number; onError: (m: string | null) => void }) {
   const [chat, setChat] = useState<ChatView | null>(null);
   const [text, setText] = useState("");
-  const [sending, setSending] = useState(false);
+  // The message shows at once as a bubble marked "sending" until the server has it.
+  const [sending, setSending] = useState<string | null>(null);
   const [terminalNote, setTerminalNote] = useState<string | null>(null);
-  const end = useRef<HTMLDivElement>(null);
+  const log = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let stale = false; // only the newest response may land, so an older GET cannot show an old state
@@ -192,24 +193,28 @@ function Thread({ entry, id, directory, tick, onError }: { entry: string; id: st
       stale = true;
     };
   }, [entry, id, tick, onError]);
-  useEffect(() => { end.current?.scrollIntoView?.({ block: "end" }); }, [chat?.messages.length, chat?.status]);
+  // Scroll the log itself. scrollIntoView would also move the whole page.
+  // Braces matter: scrollTo returns a Promise in current browsers, and an effect that returns one crashes React.
+  useEffect(() => {
+    log.current?.scrollTo?.({ top: log.current.scrollHeight });
+  }, [chat?.messages.length, chat?.status, sending]);
 
   const running = chat?.status === "running";
 
-  async function submit(e?: React.FormEvent) {
-    e?.preventDefault();
-    e?.stopPropagation(); // never let a chat send bubble into another form
-    if (text.trim() === "" || running || sending) return;
-    setSending(true);
+  async function submit() {
+    if (text.trim() === "" || running || sending !== null) return;
+    const kept = text;
+    setSending(kept);
+    setText("");
     onError(null);
     try {
-      const r = await send<{ chat: ChatView }>("POST", `/api/workspace/${entry}/chats/${id}/messages`, { text });
-      setChat(r.chat);
-      setText("");
+      setChat((await send<{ chat: ChatView }>("POST", `/api/workspace/${entry}/chats/${id}/messages`, { text: kept })).chat);
     } catch (err) {
       onError(errorMessage(err));
+      // A refused message is given back, not lost.
+      setText((cur) => (cur === "" ? kept : cur));
     } finally {
-      setSending(false);
+      setSending(null);
     }
   }
 
@@ -234,7 +239,7 @@ function Thread({ entry, id, directory, tick, onError }: { entry: string; id: st
   if (!chat) return <div className="mt-2 text-sm opacity-60">Loading...</div>;
   return (
     <div className="mt-3 space-y-2">
-      <div className="max-h-96 space-y-2 overflow-y-auto rounded-box bg-base-100 p-3" role="log" aria-label="Conversation" aria-live="polite">
+      <div ref={log} className="max-h-96 space-y-2 overflow-y-auto rounded-box bg-base-100 p-3" role="log" aria-label="Conversation" aria-live="polite">
         {chat.messages.length === 0 ? <p className="text-sm opacity-60">Write a message below to start.</p> : null}
         {chat.messages.map((m, i) =>
           m.role === "user" ? (
@@ -253,15 +258,21 @@ function Thread({ entry, id, directory, tick, onError }: { entry: string; id: st
             </p>
           ),
         )}
-        {running ? (
+        {sending !== null ? (
+          <div className="chat chat-end">
+            <div className="chat-bubble chat-bubble-primary max-w-[85%] whitespace-pre-wrap break-words text-sm opacity-70">{sending}</div>
+            <div className="chat-footer text-xs opacity-60">Sending...</div>
+          </div>
+        ) : null}
+        {running || sending !== null ? (
           <p className="flex items-center gap-2 text-xs opacity-70" role="status">
             <span className="loading loading-spinner loading-xs" />
             {chat.activity ?? "Claude is thinking"}
           </p>
         ) : null}
-        <div ref={end} />
       </div>
-      <form className="space-y-2" onSubmit={(e) => void submit(e)}>
+      {/* Not a <form>: this sits inside the entry's own form, and a submit here would also save the entry. */}
+      <div className="space-y-2">
         <textarea
           className="textarea w-full"
           rows={3}
@@ -271,7 +282,11 @@ function Thread({ entry, id, directory, tick, onError }: { entry: string; id: st
           aria-label="Message"
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void submit();
+            // Enter sends and Shift+Enter starts a new line, as in the planning chat.
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void submit();
+            }
           }}
         />
         <div className="flex flex-wrap items-center justify-end gap-2">
@@ -285,12 +300,12 @@ function Thread({ entry, id, directory, tick, onError }: { entry: string; id: st
               Stop
             </button>
           ) : null}
-          <button type="submit" className="btn btn-sm btn-primary" disabled={running || sending || text.trim() === ""}>
+          <button type="button" className="btn btn-sm btn-primary" disabled={running || sending !== null || text.trim() === ""} onClick={() => void submit()}>
             Send
           </button>
         </div>
-      </form>
-      <p className="text-xs opacity-60">Claude can read the files in the folder. It is refused anything that needs your permission, such as running a command or changing a file. Continue in Terminal to allow those.</p>
+      </div>
+      <p className="text-xs opacity-60">Enter sends, Shift+Enter starts a new line. Claude can read the files in the folder. It is refused anything that needs your permission, such as running a command or changing a file. Continue in Terminal to allow those.</p>
       {terminalNote ? (
         <p role="status" className="break-all text-xs">
           {terminalNote}
