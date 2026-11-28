@@ -12,7 +12,7 @@ import {
   FleetLedgerTail,
   GateService,
   GithubClient,
-  Housekeeper,
+  WorkerCleaner,
   MissionSupervisor,
   PipelineService,
   PrimaryKeeper,
@@ -64,14 +64,14 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
   let active = false;
   // A real first mate, when the settings say it supervises. It is started while there is work and stopped when there is none for a while.
   const keeper = new PrimaryKeeper({ primary: runner.primary, enabled: supervisedByFirstMate, wanted: () => active });
-  // A first mate tears down finished workers when it is asked to, so the pipeline asks it, while one supervises.
-  const housekeeping = new Housekeeper({ home: opts.home, scripts: runner.scripts, keeper, enabled: supervisedByFirstMate });
+  // A finished worker holds one of a fixed number of worktrees until it is torn down, and a first mate left to do it did not keep up, so the factory does it itself.
+  const cleanup = new WorkerCleaner({ scripts: runner.scripts });
   const pipeline = new PipelineService({
     home: opts.home,
     runner,
     globalSkillsDir,
     publish: (e) => hub.publish({ type: e.type, data: e.data }),
-    housekeeping,
+    cleanup,
   });
 
   const gate = new GateService({ home: opts.home, client: noMistakes, pipeline, runner });
