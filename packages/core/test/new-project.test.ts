@@ -161,6 +161,17 @@ describe("createNewProject", () => {
     await expect(go()).rejects.toMatchObject({ code: "git-refused", message: expect.stringContaining("someone/else") });
   });
 
+  it("does not publish a checkout of the person's own that happens to have the name", async () => {
+    const { go, folder, gh } = await setup();
+    await mkdir(folder);
+    await git(folder, "init", "--quiet", "-b", "main");
+    await writeFile(path.join(folder, "mine.txt"), "keep\n");
+    await git(folder, "add", ".");
+    await git(folder, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "mine");
+    await expect(go()).rejects.toMatchObject({ code: "git-refused", message: expect.stringContaining("not a project this started") });
+    expect(await gh.calls()).toEqual([]);
+  });
+
   it("never removes a folder it did not make", async () => {
     const { go, folder } = await setup({ identity: false });
     await mkdir(folder);

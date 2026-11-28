@@ -1,11 +1,11 @@
 import { realpath, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { FactoryError } from "./errors";
-import type { GitActionsApi } from "./git-actions";
+import { type GitActionsApi, REPO_NAME } from "./git-actions";
 import type { FactoryHome } from "./home";
 import { registerProject, stripCredentials } from "./project-add";
 import { type Run, runCommand } from "./run-command";
-import type { Project } from "./schemas";
+import { PROJECT_NAME, type Project } from "./schemas";
 import { scanText } from "./secrets";
 
 /**
@@ -87,6 +87,12 @@ export async function createNewProject(
     }
   };
 
+  if (!PROJECT_NAME.test(req.name) || !REPO_NAME.test(req.name) || req.name.endsWith(".git")) {
+    throw refused("A project name starts with a letter or digit and has only letters, digits, dots, dashes and underscores, up to 100 of them.");
+  }
+  if (!PROJECT_NAME.test(req.name) || !REPO_NAME.test(req.name) || req.name.endsWith(".git")) {
+    throw refused("A project name starts with a letter or digit and has only letters, digits, dots, dashes and underscores, up to 100 of them.");
+  }
   checkIdea(req.idea);
 
   // A folder that is already there is only carried on with when it is a repository that an earlier call of this made.
