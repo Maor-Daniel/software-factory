@@ -60,7 +60,13 @@ Reading and editing:
 
 Adding skills:
 
-- New skill writes one from scratch: a name, when the agent should use it, and the instructions.
+- New skill, Describe it, is a chat: say what the skill should do, and the local Claude Code drafts it.
+  The draft is shown beside the chat as it will look (or as `SKILL.md`), with its name, when to use it and the instructions, and you can ask for changes, rename it, or Edit by hand.
+  Nothing is made until you press Create skill, and then it goes through the same checks as a skill written by hand.
+  Claude Code runs as `claude -p` without tools, settings or a saved session, in an empty folder, on your claude.ai sign-in (API key variables are removed), one draft at a time.
+  The conversation goes to Anthropic through that sign-in and is not kept by the factory.
+  The model is `skills.generator_model` in `config/settings.yaml` (default `sonnet`).
+- New skill, Write it yourself, writes one from scratch: a name, when the agent should use it, and the instructions.
   It is made in the factory, for the tab you are on (global, or a project), and it is not installed until you install it.
 - Add skills, from a folder, copies a skill folder on this machine into the factory.
   Its name comes from its `SKILL.md`, and the folder itself is never changed.

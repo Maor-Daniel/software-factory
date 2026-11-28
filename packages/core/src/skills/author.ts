@@ -25,11 +25,13 @@ export function buildSkillMd(input: { name: string; description: string; body: s
   return `---\n${front}\n---\n\n${input.body.replace(/\r\n?/g, "\n").trim()}\n`;
 }
 
+function secretError(what: string, hits: ReturnType<typeof scanText>): FactoryError {
+  return new FactoryError("skill-invalid", `${what} appears to contain a secret (${hits.map((h) => `line ${h.line}, ${h.rule}`).join("; ")}). A secret kept in the factory would stop every export, so remove it first`);
+}
+
 function refuseSecrets(what: string, text: string): void {
   const hits = scanText(text);
-  if (hits.length > 0) {
-    throw new FactoryError("skill-invalid", `${what} appears to contain a secret (${hits.map((h) => `line ${h.line}, ${h.rule}`).join("; ")}). A secret kept in the factory would stop every export, so remove it first`);
-  }
+  if (hits.length > 0) throw secretError(what, hits);
 }
 
 function assertNotManagedByAnotherTool(name: string): void {
@@ -38,23 +40,51 @@ function assertNotManagedByAnotherTool(name: string): void {
   }
 }
 
-/** Make a new skill in the factory. It is not installed anywhere until the person installs it. */
-export async function createSkill(ctx: SkillsContext, scope: SkillScope, input: { name: string; description: string; body: string }): Promise<{ name: string }> {
-  assertSkillName(input.name);
-  assertNotManagedByAnotherTool(input.name);
-  await assertProject(ctx, scope);
-  if (input.description.trim() === "") throw new FactoryError("skill-invalid", "A skill needs a description that says when the agent should use it");
-  if (input.body.trim() === "") throw new FactoryError("skill-invalid", "A skill needs instructions for the agent");
+export interface SkillDraftInput {
+  name: string;
+  description: string;
+  body: string;
+}
+
+/**
+ * Everything wrong with a skill that is about to be made, in the order a person would hit it. Empty means createSkill would accept it
+ * (but for a name the factory already has). createSkill throws the first, and the skill generator shows them all.
+ */
+export function skillDraftProblems(input: SkillDraftInput): FactoryError[] {
+  const out: FactoryError[] = [];
+  if (!SKILL_NAME.test(input.name)) out.push(new FactoryError("invalid-name", `Invalid skill name: ${input.name}`));
+  else if (TOOL_MANAGED.has(input.name) || APP_MANAGED.has(input.name)) {
+    out.push(new FactoryError("skill-blocked", `${input.name} is a name that another tool manages, so a skill cannot be made with it`));
+  }
+  if (input.description.trim() === "") out.push(new FactoryError("skill-invalid", "A skill needs a description that says when the agent should use it"));
+  if (input.body.trim() === "") out.push(new FactoryError("skill-invalid", "A skill needs instructions for the agent"));
+  if (out.length > 0) return out;
 
   const text = buildSkillMd(input);
-  if (Buffer.byteLength(text) > MAX_SKILL_MD_BYTES) throw new FactoryError("skill-invalid", `SKILL.md is larger than ${MAX_SKILL_MD_BYTES / 1024} KiB`);
+  if (Buffer.byteLength(text) > MAX_SKILL_MD_BYTES) return [new FactoryError("skill-invalid", `SKILL.md is larger than ${MAX_SKILL_MD_BYTES / 1024} KiB`)];
   const { problems } = parseSkillMd(text, input.name);
-  if (problems.length > 0) throw new FactoryError("skill-invalid", problems.join("; "));
-  refuseSecrets("This skill", text);
+  if (problems.length > 0) return [new FactoryError("skill-invalid", problems.join("; "))];
+  const hits = scanText(text);
+  if (hits.length > 0) return [secretError("This skill", hits)];
+  return [];
+}
+
+/** Whether the factory already has a skill with this name in this scope. */
+export async function skillExistsInStore(ctx: SkillsContext, scope: SkillScope, name: string): Promise<boolean> {
+  return SKILL_NAME.test(name) && (await lstatOrNull(path.join(storeDirFor(ctx, scope), name))) !== null;
+}
+
+/** Make a new skill in the factory. It is not installed anywhere until the person installs it. */
+export async function createSkill(ctx: SkillsContext, scope: SkillScope, input: SkillDraftInput): Promise<{ name: string }> {
+  const [first] = skillDraftProblems(input);
+  if (first && (first.code === "invalid-name" || first.code === "skill-blocked")) throw first;
+  await assertProject(ctx, scope);
+  if (first) throw first;
+  const text = buildSkillMd(input);
 
   const storeRoot = storeDirFor(ctx, scope);
   const storePath = path.join(storeRoot, input.name);
-  if (await lstatOrNull(storePath)) throw new FactoryError("skill-exists", `The factory already has a skill named ${input.name}`);
+  if (await skillExistsInStore(ctx, scope, input.name)) throw new FactoryError("skill-exists", `The factory already has a skill named ${input.name}`);
   await mkdir(storeRoot, { recursive: true });
   const staging = path.join(storeRoot, `.${input.name}.new-${suffix()}`);
   try {

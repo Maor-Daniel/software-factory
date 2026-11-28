@@ -81,12 +81,19 @@ export const SearchSettingsSchema = z.object({
 });
 export type SearchSettings = z.infer<typeof SearchSettingsSchema>;
 
+/** The skill generator on the Skills screen. The model is what `claude --model` takes: an alias such as sonnet or opus, or a full model name. */
+export const SkillsSettingsSchema = z.object({
+  generator_model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,99}$/).default("sonnet"),
+});
+export type SkillsSettings = z.infer<typeof SkillsSettingsSchema>;
+
 export const SettingsSchema = z.object({
   port: z.number().int().min(1024).max(65535).default(4400),
   agents: z.array(z.enum(AGENTS)).min(1).default(["claude"]),
   missions: MissionsSettingsSchema.default({ harness: "claude", real_workers_confirmed: false, permission_mode: "auto", supervision: "factory" }),
   workers: WorkersSettingsSchema.default({ max_concurrent: 2, timeout_minutes: 20 }),
   search: SearchSettingsSchema.default({ sources: ["projects", "items", "references", "workspace", "skills"], sort: "relevance", limit: 20, include_bodies: true }),
+  skills: SkillsSettingsSchema.default({ generator_model: "sonnet" }),
 });
 export type Settings = z.infer<typeof SettingsSchema>;
 
