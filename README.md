@@ -513,6 +513,7 @@ Pinned tool versions:
 Settings:
 
 - The page can change the port, which is used the next time the factory starts.
+- It also sets what the search looks in (see Workspace and search).
 - It can also make the factory safer: turn real workers off again, and go back to Claude Code's own permission prompts.
 - It cannot turn real workers on, skip permission prompts or change the worker program.
   The first two go through the warning on the Pipeline page, and the last is only set by editing `config/settings.yaml`, because it decides what runs unattended.
