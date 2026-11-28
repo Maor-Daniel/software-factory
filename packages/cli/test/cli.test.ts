@@ -357,6 +357,40 @@ describe("factory CLI", () => {
       expect((await cli(["project", "--home", home], env)).code).toBe(2);
     });
 
+    it("starts a project from nothing, and says what a missing option is", async () => {
+      const { home } = await setup();
+      const parent = path.join(base, "code");
+      const remotes = path.join(base, "remotes");
+      const bin = path.join(base, "bin");
+      await mkdir(parent);
+      await mkdir(bin);
+      await sh("git", ["init", "-q", "--bare", "-b", "main", path.join(remotes, "octocat", "photos.git")]);
+      // A stand-in gh that signs in as octocat and "creates" the repository by adding it as origin.
+      await writeFile(
+        path.join(bin, "gh"),
+        '#!/bin/bash\ncase "$1 $2" in\n"--version "*) echo gh;;\n"api user") echo octocat;;\n"api user/orgs") ;;\n"repo create") while [ $# -gt 0 ]; do [ "$1" = "--source" ] && src="$2"; shift; done; git -C "$src" remote add origin "https://github.com/octocat/photos.git";;\n*) exit 2;;\nesac\n',
+      );
+      await chmod(path.join(bin, "gh"), 0o755);
+      const gitconfig = path.join(base, "gitconfig");
+      await writeFile(gitconfig, `[user]\n\tname = T\n\temail = t@example.invalid\n[url "file://${remotes}/"]\n\tinsteadOf = https://github.com/\n`);
+      const env = { PATH: `${bin}:/usr/bin:/bin`, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: "1", HOME: base };
+
+      expect((await cli(["project", "new", "--home", home], env)).code).toBe(2);
+      expect((await cli(["project", "new", "photos", "--owner", "octocat", "--home", home], env)).code).toBe(2);
+
+      const started = await cli(["project", "new", "photos", "--parent", parent, "--owner", "octocat", "--idea", "Sort my photos.", "--home", home], env);
+      expect(started.err).toBe("");
+      expect(started.code).toBe(0);
+      expect(started.out).toContain("Started photos");
+      expect(started.out).toContain("Done: folder, git, repository, push, project");
+      expect(await readFile(path.join(parent, "photos", "README.md"), "utf8")).toBe("# photos\n\nSort my photos.\n");
+      expect((await cli(["project", "list", "--home", home], env)).out).toContain("photos");
+
+      const again = await cli(["project", "new", "photos", "--parent", parent, "--owner", "octocat", "--home", home], env);
+      expect(again.code).toBe(0);
+      expect(again.out).toContain("Already there: folder, git, repository, push");
+    });
+
     it("lists, adopts, installs and uninstalls a skill, explaining each refusal", async () => {
       const { home, claude, env } = await setup();
       const args = (...a: string[]) => [...a, "--home", home];

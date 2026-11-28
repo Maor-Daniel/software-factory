@@ -102,6 +102,13 @@ npm run factory -- items list
 
 Everything above can also be done from the UI.
 The Projects page has an Add project button, which registers a git checkout the same way as `factory project add`.
+The Projects page also has a New project button, for when there is nothing yet: no folder and no repository.
+It asks for a name, the folder to make it in, the GitHub account or organisation, and optionally what the project is for.
+Then it makes the folder with a README.md and a .gitignore, runs `git init` and one commit on main, creates a private GitHub repository, pushes main, and adds the project.
+`factory project new <name> --parent DIR --owner OWNER [--idea TEXT]` does the same from a terminal.
+If a step fails, what was done is kept, and running it again with the same name carries on from there without making anything twice.
+The idea text goes into the README and is pushed, so it is checked for secrets first.
+Setting the review gate up for the new project is a separate step on the same page.
 The Pipeline page always shows its stages, even with no projects, and says what is missing.
 A search box on the Pipeline page filters the visible items by title as you type.
 When firstmate is not installed it has a Set up firstmate button.
