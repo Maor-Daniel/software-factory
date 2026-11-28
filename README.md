@@ -113,7 +113,7 @@ Things to know:
   If the screen is no longer the one you were shown, or the highlight does not move as expected, nothing is chosen and the job says so.
   The only keys the factory ever presses are Down, Up and Enter, and never typed text.
   What the screen says is the worker's own, so it is shown as text, never kept in the job's facts, and never run.
-- A plan scout that was asked to follow the lavish skill is told to open its Lavish page as well as arm it, because arming only starts a listener and nothing is shown until the page is opened.
+- A plan scout that was asked to follow the lavish skill is told to only open its Lavish page and give the address in its done status, not to arm it or wait on it, because Approve plan is the one review of the plan.
   While the page is open, the job window shows an Open the Lavish page link, and the notes you send from that page go back to the worker through firstmate.
   The link is found from firstmate's note of which page the task armed and from Lavish's own list of open pages (in `~/.lavish-axi`, or the folder `LAVISH_AXI_STATE_DIR` names), not from anything the worker says.
   Only a local address of the form `http://127.0.0.1:<port>/session/<id>` ever becomes a link.
@@ -175,7 +175,8 @@ Things to know:
   You say yes on the Pipeline page with Review and enable, which shows the warning and needs a ticked box, or with `factory missions enable-real-workers --yes`.
   The Settings screen can only turn them off again.
   When a job is refused because they are off, the job dialog says so and has a Review and enable real workers button, and once you have said yes it goes ahead with what you had asked for.
-- By default Claude Code keeps its permission prompts on.
+- By default Claude Code keeps its permission prompts on for build workers.
+- A plan scout only reads, so it never gets those prompts.
 - Set `permission_mode: skip-permissions` under `missions` in `config/settings.yaml` only if you want `--dangerously-skip-permissions`.
 - Workers branch from a clone kept in `.local/fm-home/projects`, never from your own checkout.
 - firstmate gets its own tmux server and its own home (`.local/fm-home`), which holds verbatim worker output and is never exported.

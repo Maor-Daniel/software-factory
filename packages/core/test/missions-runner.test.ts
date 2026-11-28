@@ -335,15 +335,18 @@ describe("dispatch", () => {
     expect((await stat(path.join(base, "tmux"))).mode & 0o777).toBe(0o700);
   });
 
-  it("turns Claude's permission prompts on by default, and off only when the user chose that", async () => {
+  it("turns Claude's permission prompts on for a build by default, off for a scout, and off for a build only when the user chose that", async () => {
     const { home, runner, project } = await setup();
     await runner.dispatch(req(project));
     const modeFile = path.join(runner.fmHome, "config", "claude-permission-mode");
     expect(await readFile(modeFile, "utf8")).toBe("auto\n");
     expect((await stat(path.join(runner.fmHome, "config", "fleet-ledger"))).isFile()).toBe(true); // ledger switch
 
-    await updateMissionsSettings(home, { permission_mode: "skip-permissions" });
     await runner.dispatch(req(project, { task: "w-0a1b2c3d-plan", role: "plan" }));
+    await expect(stat(modeFile)).rejects.toThrow(); // a scout only reads
+
+    await updateMissionsSettings(home, { permission_mode: "skip-permissions" });
+    await runner.dispatch(req(project, { task: "w-0a1b2c3d-build2", role: "build" }));
     await expect(stat(modeFile)).rejects.toThrow();
   });
 
