@@ -29,6 +29,13 @@ export function canRestartPlan(current: StageId | null, status: StageStatus | un
   return current === "plan" && (status === "running" || status === "needs-human");
 }
 
+/** What the person is told before an item is deleted, by how far it got. */
+export function deleteWarning(current: StageId | null, planStatus: StageStatus | undefined): string {
+  if (current === null) return "Removes the factory's record only. The merged change stays.";
+  if (current === "plan" && planStatus === "pending") return "Delete this item? Nothing has run.";
+  return "This stops the worker and discards what it did. Its files are set aside on this machine. A PR it opened on GitHub is not closed.";
+}
+
 /** How often an open job looks at its worker's terminal for a question it is stopped at. The look is read-only. */
 export const SCREEN_POLL_MS = 4000;
 
@@ -73,7 +80,7 @@ export function onItemEvents(onChange: (itemId: string) => void): () => void {
   const controller = new AbortController();
   subscribe(
     (m) => {
-      if (m.event !== "item.updated" && m.event !== "item.created") return;
+      if (m.event !== "item.updated" && m.event !== "item.created" && m.event !== "item.deleted") return;
       try {
         const data = JSON.parse(m.data) as { id?: unknown };
         if (typeof data.id === "string") onChange(data.id);

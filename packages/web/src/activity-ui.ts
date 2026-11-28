@@ -102,7 +102,7 @@ export function onActivityEvents(onChange: () => void): () => void {
   const controller = new AbortController();
   subscribe(
     (m) => {
-      if (m.event === "activity.updated" || m.event === "item.updated" || m.event === "item.created") onChange();
+      if (m.event === "activity.updated" || m.event === "item.updated" || m.event === "item.created" || m.event === "item.deleted") onChange();
     },
     () => undefined,
     controller.signal,

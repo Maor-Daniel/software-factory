@@ -19,7 +19,9 @@ import { foldEvents } from "./engine";
 import {
   type NewItem,
   appendStageEvents,
+  assertItemExists,
   createItem,
+  deleteItem,
   findItem,
   itemQueueKey,
   listItems,
@@ -64,7 +66,7 @@ export interface ItemView {
 }
 
 export interface PipelineEvent {
-  type: "item.created" | "item.updated";
+  type: "item.created" | "item.updated" | "item.deleted";
   data: { id: string; project: string };
 }
 
@@ -181,6 +183,7 @@ export class PipelineService {
   async start(id: string): Promise<ItemView> {
     const item = await this.load(id);
     return serial(itemQueueKey(this.home, id), async () => {
+      await assertItemExists(this.home, item);
       const state = foldEvents(await readStagesConfig(this.home), await readStageEvents(this.home, item));
       const plan = state.stages.plan;
       if (state.stopped || (plan.status !== "pending" && plan.status !== "failed")) {
@@ -202,6 +205,7 @@ export class PipelineService {
   async restartPlan(id: string): Promise<ItemView> {
     const item = await this.load(id);
     return serial(itemQueueKey(this.home, id), async () => {
+      await assertItemExists(this.home, item);
       const state = foldEvents(await readStagesConfig(this.home), await readStageEvents(this.home, item));
       const plan = state.stages.plan;
       if (plan.status !== "running" && plan.status !== "needs-human") {
@@ -228,6 +232,25 @@ export class PipelineService {
       this.publish(item);
       return this.view(item);
     });
+  }
+
+  /**
+   * Delete an item and stop whatever is working for it. A worker that cannot be stopped keeps the item, so nothing is left running with no item behind it.
+   * Only the tasks the fleet lists are stopped, so an item that never started asks the first mate for nothing.
+   * The item's folder is set aside, not removed. A PR the worker opened on GitHub is left as it is.
+   */
+  async remove(id: string): Promise<void> {
+    const item = await this.load(id);
+    await serial(itemQueueKey(this.home, id), async () => {
+      const state = foldEvents(await readStagesConfig(this.home), await readStageEvents(this.home, item));
+      const named = new Set<string>([taskIdFor(id, "plan"), taskIdFor(id, "build")]);
+      for (const s of Object.values(state.stages)) if (s.task) named.add(s.task);
+      const running = new Set((await this.deps.runner.snapshot()).tasks.map((row) => row.id));
+      for (const task of named) if (running.has(task)) await this.deps.runner.retire(task);
+      await deleteItem(this.home, item);
+      this.items.delete(id);
+    });
+    this.publish(item, "item.deleted");
   }
 
   /** Approve the stage that is waiting for a human. Approving Build starts the worker, and approving Merge merges the PR. */
@@ -442,6 +465,7 @@ export class PipelineService {
       if (effect.type === "save-plan") {
         const report = await this.deps.runner.readReport(effect.task);
         if (report) {
+          await assertItemExists(this.home, item);
           await writeItemFile(this.home, item, "plan.md", report);
           // Only once the plan is safe in the item, because the scout's checkout goes with it.
           await this.tidy(item, effect.task, "plan-saved");
@@ -495,23 +519,28 @@ export class PipelineService {
       }
       const mode = (await this.project(item.project).catch(() => null))?.delivery_mode ?? "no-mistakes";
 
-      const effects = await serial(itemQueueKey(this.home, item.id), async () => {
-        const config = await readStagesConfig(this.home);
-        const events = await readStageEvents(this.home, item);
-        const state = foldEvents(config, events);
-        const derived = deriveFromLedger({ config, mode: mode as DeliveryMode }, state, ref.role, rec);
-        const toWrite: StageEventInput[] = [...derived.events];
-        // The first mate is told not to answer a worker, and the factory sends every answer itself. A question that was closed with no answer of
-        // the factory's after it was asked was closed some other way, and the item's log says so, so it is not a silent change.
-        if (rec.event === "task.status" && rec.state === "resolved" && derived.events.length > 0 && waitingForPerson(state) && !answeredByFactory(events)) {
-          toWrite.push({ type: "note", text: OUTSIDE_ANSWER_NOTE });
-        }
-        const { written } = await appendStageEvents(this.home, item, toWrite);
-        return written.length > 0 ? derived.effects : [];
-      });
-      if (effects.length > 0) touched.set(item.id, item);
-      for (const effect of effects) await this.runEffect(item, effect);
-      touched.set(item.id, item);
+      try {
+        const effects = await serial(itemQueueKey(this.home, item.id), async () => {
+          const config = await readStagesConfig(this.home);
+          const events = await readStageEvents(this.home, item);
+          const state = foldEvents(config, events);
+          const derived = deriveFromLedger({ config, mode: mode as DeliveryMode }, state, ref.role, rec);
+          const toWrite: StageEventInput[] = [...derived.events];
+          // The first mate is told not to answer a worker, and the factory sends every answer itself. A question that was closed with no answer of
+          // the factory's after it was asked was closed some other way, and the item's log says so, so it is not a silent change.
+          if (rec.event === "task.status" && rec.state === "resolved" && derived.events.length > 0 && waitingForPerson(state) && !answeredByFactory(events)) {
+            toWrite.push({ type: "note", text: OUTSIDE_ANSWER_NOTE });
+          }
+          const { written } = await appendStageEvents(this.home, item, toWrite);
+          return written.length > 0 ? derived.effects : [];
+        });
+        if (effects.length > 0) touched.set(item.id, item);
+        for (const effect of effects) await this.runEffect(item, effect);
+        touched.set(item.id, item);
+      } catch (err) {
+        if (err instanceof FactoryError && err.code === "item-not-found") continue;
+        throw err;
+      }
     }
     for (const item of touched.values()) this.publish(item);
   }

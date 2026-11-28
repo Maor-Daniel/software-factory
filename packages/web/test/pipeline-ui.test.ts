@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../src/api";
-import { canRestartPlan, isConsentError, reflowScreenText, safeBoardUrl, waitsForDecision } from "../src/pipeline-ui";
+import { canRestartPlan, deleteWarning, isConsentError, reflowScreenText, safeBoardUrl, waitsForDecision } from "../src/pipeline-ui";
 
 describe("isConsentError", () => {
   it("is true for the answer the server gives when real workers are off", () => {
@@ -139,5 +139,22 @@ describe("safeBoardUrl", () => {
     }
     expect(safeBoardUrl(null)).toBeNull();
     expect(safeBoardUrl(undefined)).toBeNull();
+  });
+});
+
+describe("deleteWarning", () => {
+  it("says nothing has run for an item that has not started", () => {
+    expect(deleteWarning("plan", "pending")).toBe("Delete this item? Nothing has run.");
+  });
+
+  it("warns that a worker is stopped for an item that has started, and that a PR on GitHub stays open", () => {
+    for (const [current, plan] of [["plan", "running"], ["plan", "needs-human"], ["build", "done"], ["pr_ci", "done"]] as const) {
+      expect(deleteWarning(current, plan)).toContain("stops the worker");
+    }
+    expect(deleteWarning("build", "done")).toContain("not closed");
+  });
+
+  it("says only the record goes for a merged item", () => {
+    expect(deleteWarning(null, "done")).toContain("record only");
   });
 });

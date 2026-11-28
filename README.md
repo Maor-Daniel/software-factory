@@ -181,6 +181,9 @@ Things to know:
 - Rejecting a stage stops the item until you reopen it.
   Reopen is in the item dialog and at `POST /api/items/:id/reopen`.
   Only the stage that was rejected can be reopened, and it then waits for a fresh approval.
+- An item you no longer want can be deleted from the item dialog, after a confirmation, or at `DELETE /api/items/:id`.
+  Its workers are stopped and its folder is moved to `.local/deleted-items/<id>-<time>`, which nothing reads, so it can be fetched back by hand.
+  A pull request already on GitHub is left alone.
 - `missions setup` and the project clone step only remove folders they created themselves.
   A folder that was already there is left alone, and a non-empty folder that is not a git checkout is refused.
 - An existing firstmate clone is used as it is.

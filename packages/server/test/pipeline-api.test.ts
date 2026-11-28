@@ -56,8 +56,12 @@ class FakeRunner implements MissionRunner {
     this.calls.push({ op: "control", args: [task, action] });
   }
   async teardown() {}
+  /** What the fleet lists, and an error for stopping a worker, so a delete can be made to fail. */
+  snapshotRows: FleetSnapshot["tasks"] = [];
+  retireError: Error | null = null;
   async retire(task: string) {
     this.calls.push({ op: "retire", args: [task] });
+    if (this.retireError) throw this.retireError;
   }
   async prCheck() {}
   async prMerge(task: string, pr: string) {
@@ -75,7 +79,7 @@ class FakeRunner implements MissionRunner {
     return "# Plan\n\nDo the thing.";
   }
   async snapshot(): Promise<FleetSnapshot> {
-    return { schema: "fm-fleet-snapshot.v1", generated: "t", tasks: [] };
+    return { schema: "fm-fleet-snapshot.v1", generated: "t", tasks: this.snapshotRows };
   }
   of(op: string) {
     return this.calls.filter((c) => c.op === op);
@@ -130,6 +134,7 @@ describe("items API", () => {
       ["GET", "/api/items"],
       ["POST", "/api/items"],
       ["GET", "/api/items/w-00000000"],
+      ["DELETE", "/api/items/w-00000000"],
       ["POST", "/api/items/w-00000000/start"],
       ["POST", "/api/items/w-00000000/plan/restart"],
       ["POST", "/api/items/w-00000000/approve"],
@@ -173,6 +178,26 @@ describe("items API", () => {
     expect((await call("POST", "/api/items", { ...NEW, title: "   " })).status).toBe(400);
     expect((await call("POST", "/api/items", { ...NEW, project: "nope" })).json.code).toBe("project-invalid");
     expect((await call("POST", "/api/items", { ...NEW, references: ["ref-nope"] })).status).toBe(409);
+  });
+
+  it("deletes an item, and then it is gone", async () => {
+    const id = (await call("POST", "/api/items", NEW)).json.item.id as string;
+    const res = await call("DELETE", `/api/items/${id}`);
+    expect(res.status).toBe(200);
+    expect(res.json).toEqual({ ok: true });
+    expect((await call("GET", `/api/items/${id}`)).status).toBe(404);
+    expect((await call("DELETE", `/api/items/${id}`)).status).toBe(404);
+    expect((await call("DELETE", "/api/items/w-00000000")).status).toBe(404);
+  });
+
+  it("keeps the item when its worker cannot be stopped", async () => {
+    const id = (await call("POST", "/api/items", NEW)).json.item.id as string;
+    await call("POST", `/api/items/${id}/start`);
+    runner.snapshotRows = [{ id: `${id}-plan`, kind: "scout" }];
+    runner.retireError = new FactoryError("mission-failed", "teardown refused");
+    const res = await call("DELETE", `/api/items/${id}`);
+    expect(res.status).toBe(502);
+    expect((await call("GET", `/api/items/${id}`)).status).toBe(200);
   });
 
   it("starts the plan, then refuses to start it again", async () => {

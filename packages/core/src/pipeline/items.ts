@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { readFile, readdir, rm } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, stat } from "node:fs/promises";
 import path from "node:path";
 import { parse, stringify } from "yaml";
 import { FactoryError } from "../errors";
@@ -142,6 +142,16 @@ export interface AppendResult {
   written: StageEvent[];
 }
 
+/** A deleted item can still be in a service's cache. Refuse it, so a late command or event does not act on, or bring back, its folder. */
+export async function assertItemExists(home: FactoryHome, item: WorkItem): Promise<void> {
+  try {
+    await stat(path.join(itemDir(home, item), "item.yaml"));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") throw new FactoryError("item-not-found", `No item ${item.id}`);
+    throw err;
+  }
+}
+
 /**
  * Append events to an item's stage log, checking each against the stage rules first.
  * With `strict`, an event the rules refuse throws and nothing after it is written. Without it, refused events are skipped,
@@ -154,6 +164,7 @@ export async function appendStageEvents(
   inputs: StageEventInput[],
   opts: { strict?: boolean } = {},
 ): Promise<AppendResult> {
+  await assertItemExists(home, item);
   const config = await readStagesConfig(home);
   let state = foldEvents(config, await readStageEvents(home, item));
   const written: StageEvent[] = [];
@@ -195,8 +206,20 @@ export async function readItemFile(home: FactoryHome, item: WorkItem, name: Item
   }
 }
 
-/** Remove an item and everything stored with it. */
-export async function deleteItem(home: FactoryHome, item: WorkItem): Promise<void> {
-  await rm(itemDir(home, item), { recursive: true, force: true });
+/**
+ * Delete an item by moving its folder to `.local/deleted-items/<id>-<stamp>`, so a plan that took a scout a long time to write
+ * can be fetched back by hand. Nothing in the factory reads that folder. Returns where it went.
+ */
+export async function deleteItem(home: FactoryHome, item: WorkItem): Promise<string> {
+  const dir = itemDir(home, item);
+  const target = home.resolve(".local", "deleted-items", `${item.id}-${new Date().toISOString().replace(/[:.]/g, "-")}`);
+  await mkdir(path.dirname(target), { recursive: true });
+  try {
+    await rename(dir, target);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") throw new FactoryError("item-not-found", `No item ${item.id}`);
+    throw err;
+  }
+  return target;
 }
 
