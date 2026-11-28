@@ -194,7 +194,10 @@ function Thread({ entry, id, directory, tick, onError }: { entry: string; id: st
     };
   }, [entry, id, tick, onError]);
   // Scroll the log itself. scrollIntoView would also move the whole page.
-  useEffect(() => log.current?.scrollTo?.({ top: log.current.scrollHeight }), [chat?.messages.length, chat?.status, sending]);
+  // Braces matter: scrollTo returns a Promise in current browsers, and an effect that returns one crashes React.
+  useEffect(() => {
+    log.current?.scrollTo?.({ top: log.current.scrollHeight });
+  }, [chat?.messages.length, chat?.status, sending]);
 
   const running = chat?.status === "running";
 
