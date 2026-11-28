@@ -1,0 +1,68 @@
+[
+  {
+    "additions": 2,
+    "author": {
+      "id": "<GH_NODE_ID>",
+      "is_bot": false,
+      "login": "<GH_USER>",
+      "name": "<GH_USER>"
+    },
+    "baseRefName": "master",
+    "body": "Added a new feature.txt file for GitHub Pull Request practice.",
+    "changedFiles": 1,
+    "closedAt": null,
+    "createdAt": "2026-11-26T17:17:44Z",
+    "deletions": 0,
+    "headRefName": "feature-update",
+    "isDraft": false,
+    "mergedAt": null,
+    "number": 11799,
+    "state": "OPEN",
+    "title": "Added feature update file",
+    "updatedAt": "2026-11-26T17:17:44Z"
+  },
+  {
+    "additions": 1,
+    "author": {
+      "id": "<GH_NODE_ID>",
+      "is_bot": false,
+      "login": "<GH_USER>",
+      "name": "<GH_USER>"
+    },
+    "baseRefName": "master",
+    "body": "Added a newline at the end of the file. So relevant.\n",
+    "changedFiles": 1,
+    "closedAt": "2012-03-06T23:06:50Z",
+    "createdAt": "2011-09-14T04:43:08Z",
+    "deletions": 1,
+    "headRefName": "patch-1",
+    "isDraft": false,
+    "mergedAt": "2012-03-06T23:06:50Z",
+    "number": 6,
+    "state": "MERGED",
+    "title": "New line at end of file.",
+    "updatedAt": "2026-10-25T16:58:45Z"
+  },
+  {
+    "additions": 0,
+    "author": {
+      "id": "<GH_NODE_ID>",
+      "is_bot": false,
+      "login": "<GH_USER>",
+      "name": "<GH_USER>"
+    },
+    "baseRefName": "master",
+    "body": "temporary diagnostic",
+    "changedFiles": 0,
+    "closedAt": "2026-11-28T12:19:58Z",
+    "createdAt": "2026-11-28T12:18:42Z",
+    "deletions": 0,
+    "headRefName": "diag-test",
+    "isDraft": false,
+    "mergedAt": null,
+    "number": 11808,
+    "state": "CLOSED",
+    "title": "diag test - will close",
+    "updatedAt": "2026-11-28T12:19:58Z"
+  }
+]

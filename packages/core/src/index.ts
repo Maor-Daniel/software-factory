@@ -1,5 +1,6 @@
 export * from "./activity";
 export * from "./bundle";
+export * from "./changes";
 export * from "./claude";
 export * from "./doctor";
 export * from "./errors";
