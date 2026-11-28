@@ -71,7 +71,7 @@ async function collect(home: FactoryHome, source: SearchSource, bodies: boolean)
     case "workspace": {
       const out: Doc[] = [];
       for (const e of await listWorkspace(home)) {
-        const notes = bodies ? (await getWorkspaceEntry(home, e.id)).notes.slice(0, MAX_BODY) : "";
+        const notes = bodies ? await getWorkspaceEntry(home, e.id).then((x) => x.notes.slice(0, MAX_BODY), () => "") : "";
         out.push({ source, id: e.id, title: e.title, tags: [...e.tags, e.kind], body: notes, ts: e.updated_at, hash: `#/workspace?open=${enc(e.id)}` });
       }
       return out;
@@ -163,7 +163,9 @@ export async function searchAll(home: FactoryHome, query: SearchQuery): Promise<
   const words = parseWords(query.q);
   const hits: SearchHit[] = [];
   for (const source of query.sources) {
-    for (const doc of await collect(home, source, query.include_bodies)) {
+    // One unreadable source must not take the healthy sources' results down with it.
+    const docs = await collect(home, source, query.include_bodies).catch(() => [] as Doc[]);
+    for (const doc of docs) {
       const score = scoreDoc(doc, words);
       if (score === 0) continue;
       const inTitle = words.every((w) => lower(doc.title).includes(w));
