@@ -23,6 +23,7 @@ import {
   type GitActionsApi,
   type GateProjectSetup,
   GithubClient,
+  MAX_MESSAGES,
   type MissionRunner,
   NoMistakesClient,
   type PipelineEvent,
@@ -31,11 +32,13 @@ import {
   STAGE_IDS,
   SkillScopeSchema,
   type SkillScope,
+  type SkillGenerator,
   type SkillsContext,
   type SupervisorStatus,
   accountOverview,
   adoptAccountItem,
   adoptSkill,
+  assertSkillProject,
   checkGateReadiness,
   claudeConfigDir,
   createGate,
@@ -45,6 +48,7 @@ import {
   deleteAccountItem,
   deleteSkillFile,
   discoverGithubSkills,
+  generateSkillTurn,
   firstmateRoot,
   deleteSkill,
   getAccountItemDetail,
@@ -126,6 +130,8 @@ export interface AppOptions {
   downloadDir?: string;
   /** Puts a GitHub repository's files in a folder, for importing skills. Defaults to a shallow git clone. Tests replace it, so none of them touches the network. */
   cloneSkills?: CloneFn;
+  /** Drafts a skill from a conversation. Defaults to the Claude Code on this machine. Tests replace it, so none of them calls a model. */
+  generateSkill?: SkillGenerator;
   /** Fetches firstmate into the factory. Defaults to cloning it from GitHub. Tests replace it, so none of them touches the network. */
   installFirstmate?: () => Promise<FirstmateInstallResult>;
 }
@@ -200,6 +206,13 @@ const NewAccountItemBody = z
 const AccountSaveBody = z.object({ id: z.string().min(1).max(300), content: z.string() }).strict();
 const SkillFileBody = z.object({ path: z.string().min(1).max(300), content: z.string() }).strict();
 const NewSkillBody = z.object({ scope: SkillScopeSchema, name: z.string().max(100), description: z.string().max(2000), body: z.string().max(300_000) }).strict();
+const GenerateSkillBody = z
+  .object({
+    scope: SkillScopeSchema,
+    messages: z.array(z.object({ role: z.enum(["user", "assistant"]), content: z.string().max(20_000) }).strict()).min(1).max(MAX_MESSAGES),
+    draft: z.object({ name: z.string().max(100), description: z.string().max(2000), body: z.string().max(300_000) }).strict().nullish(),
+  })
+  .strict();
 const ImportFolderBody = z.object({ scope: SkillScopeSchema, path: z.string().min(1).max(4096) }).strict();
 const GithubDiscoverBody = z.object({ scope: SkillScopeSchema, source: z.string().min(1).max(300) }).strict();
 const GithubImportBody = z.object({ scope: SkillScopeSchema, source: z.string().min(1).max(300), names: z.array(z.string().max(100)).min(1).max(100) }).strict();
@@ -435,6 +448,22 @@ export function createApp(opts: AppOptions): Hono {
   app.post("/api/skills", async (c) => {
     const { scope, name, description, body: text } = await body(c, NewSkillBody);
     return c.json(await createSkill(ctx, scope, { name, description, body: text }), 201);
+  });
+  // One draft at a time, so a stuck or repeated click cannot start a pile of model runs. The browser sends the whole conversation each turn,
+  // and a browser that goes away (the dialog was closed) ends the run.
+  let drafting = false;
+  app.post("/api/skills/generate", async (c) => {
+    const { scope, messages, draft } = await body(c, GenerateSkillBody);
+    await assertSkillProject(ctx, scope);
+    if (drafting) throw new FactoryError("skill-conflict", "A skill is already being drafted. Wait for it to finish, or stop it");
+    drafting = true;
+    try {
+      const generate: SkillGenerator =
+        opts.generateSkill ?? (async (s, input, signal) => generateSkillTurn(ctx, s, input, { model: (await readSettings(home)).skills.generator_model, signal }));
+      return c.json(await generate(scope, { messages, draft: draft ?? null }, c.req.raw.signal));
+    } finally {
+      drafting = false;
+    }
   });
   app.post("/api/skills/import-folder", async (c) => {
     const { scope, path: given } = await body(c, ImportFolderBody);

@@ -64,6 +64,7 @@ invoked by hand (not by a live worker). `derived` = trimmed or reformatted from 
 | `fm-teardown.ok.txt` | real | stdout/stderr of `fm-teardown.sh` (note the trailing LLM-directed backlog instruction) |
 | `claude-stream.read-only.jsonl` | real (trimmed) | `claude -p --output-format stream-json --verbose` for a read-only task: init, a `Read` tool call, its result, the answer and the final `result` line. Hook, MCP and rate-limit lines and the usage blocks are removed, and the folder is `/work` |
 | `fm-watch-arm.log` | real | `fm-watch-arm.sh` headless: `watcher: started`, then `signal: <status file>`, exit 0 |
+| `claude-p-skill-draft.json` | real | `claude -p --output-format json --json-schema ...` for the skill generator (claude 2.1.x, sonnet): the answer is a JSON string in `result` (session id redacted) |
 
 ## Not captured yet
 

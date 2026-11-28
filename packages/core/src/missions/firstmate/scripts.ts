@@ -17,6 +17,8 @@ export interface ExecOptions {
   timeoutMs: number;
   /** Written to the program's standard input, which is then closed. */
   input?: string;
+  /** Ends the program when it aborts. Only runners that support it look at this. */
+  signal?: AbortSignal;
 }
 
 export type ExecFn = (file: string, args: string[], opts: ExecOptions) => Promise<ExecResult>;

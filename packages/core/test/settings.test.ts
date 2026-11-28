@@ -22,6 +22,16 @@ describe("updateSettings", () => {
     expect((await readSettings(home)).port).toBe(4555);
   });
 
+  it("has a skill generator model that defaults to sonnet, keeps one the file sets, and refuses one that is not a model name", async () => {
+    const home = await newHome();
+    expect((await readSettings(home)).skills.generator_model).toBe("sonnet");
+    await writeFile(home.resolve("config", "settings.yaml"), "skills:\n  generator_model: haiku\n");
+    expect((await readSettings(home)).skills.generator_model).toBe("haiku");
+    expect((await updateSettings(home, { port: 4555 })).skills.generator_model).toBe("haiku");
+    await writeFile(home.resolve("config", "settings.yaml"), "skills:\n  generator_model: --evil flag\n");
+    await expect(readSettings(home)).rejects.toThrow();
+  });
+
   it("validates the port", async () => {
     const home = await newHome();
     for (const port of [80, 1023, 65536, 4400.5, Number.NaN]) await expect(updateSettings(home, { port })).rejects.toThrow();

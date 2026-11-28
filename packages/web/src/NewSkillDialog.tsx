@@ -1,8 +1,9 @@
 import type { SkillScope } from "@factory/core";
 import { useEffect, useRef, useState } from "react";
-import { send } from "./api";
-import { MarkdownEditor } from "./MarkdownView";
-import { STARTER_BODY, errorMessage, scopeLabel, skillNameProblem } from "./skills-ui";
+import { GenerateSkillPanel } from "./GenerateSkillPanel";
+import { NewSkillForm } from "./NewSkillForm";
+import type { Draft } from "./skills-generate-ui";
+import { scopeLabel } from "./skills-ui";
 
 interface Props {
   scope: SkillScope;
@@ -11,14 +12,12 @@ interface Props {
   onCreated(name: string): void;
 }
 
-/** Write a skill from scratch. It is made in the factory, and installing it is a separate step. */
+/** Make a skill: by describing it to a chat that drafts it, or by writing it. It is made in the factory, and installing it is a separate step. */
 export function NewSkillDialog({ scope, onClose, onCreated }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
-  const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
-  const [body, setBody] = useState(STARTER_BODY);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<"describe" | "write">("describe");
+  // The form is started again from a draft each time "Edit by hand" is used, and left alone otherwise.
+  const [seed, setSeed] = useState<{ n: number; draft?: Draft }>({ n: 0 });
 
   useEffect(() => {
     const d = ref.current;
@@ -26,26 +25,11 @@ export function NewSkillDialog({ scope, onClose, onCreated }: Props) {
     return () => d?.close();
   }, []);
 
-  const nameProblem = skillNameProblem(name);
-  const ready = name !== "" && nameProblem === null && description.trim() !== "" && body.trim() !== "";
-
-  async function create() {
-    setBusy(true);
-    setError(null);
-    try {
-      await send("POST", "/api/skills", { scope, name, description, body });
-      onCreated(name);
-      ref.current?.close();
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(false);
-    }
-  }
+  const done = () => ref.current?.close();
 
   return (
     <dialog ref={ref} className="modal" aria-labelledby="new-skill-title" onClose={onClose}>
-      <div className="modal-box flex max-h-[92vh] w-11/12 max-w-3xl flex-col gap-4 overflow-hidden">
+      <div className="modal-box flex max-h-[92vh] w-11/12 max-w-5xl flex-col gap-3 overflow-hidden">
         <div className="flex items-start justify-between gap-4">
           <div>
             <h2 id="new-skill-title" className="text-xl font-bold">
@@ -62,41 +46,29 @@ export function NewSkillDialog({ scope, onClose, onCreated }: Props) {
           </form>
         </div>
 
-        <div className="-mx-1 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-1 pb-1">
-          <label className="flex w-full flex-col gap-1">
-            <span className="text-sm font-medium">Name</span>
-            <input className={`input w-full font-mono ${nameProblem ? "input-error" : ""}`} placeholder="write-tests" value={name} maxLength={120} onChange={(e) => setName(e.target.value)} autoFocus spellCheck={false} aria-invalid={nameProblem !== null} />
-            <span className={`text-xs ${nameProblem ? "text-error" : "opacity-60"}`}>{nameProblem ?? "Becomes the folder name. Letters, digits, dots, dashes and underscores."}</span>
-          </label>
-
-          <label className="flex w-full flex-col gap-1">
-            <span className="text-sm font-medium">When should the agent use it?</span>
-            <textarea className="textarea textarea-bordered h-20 w-full" placeholder="Use when asked to add tests to a project, or when a change has none." value={description} maxLength={2000} onChange={(e) => setDescription(e.target.value)} />
-            <span className="text-xs opacity-60">This is the line the agent reads to decide whether the skill applies, so say when, not only what.</span>
-          </label>
-
-          <div className="flex flex-col gap-1">
-            <span className="text-sm font-medium">Instructions</span>
-            <MarkdownEditor value={body} onChange={setBody} label="Instructions" startEditing />
-          </div>
-
-          {error ? (
-            <div role="alert" className="alert alert-error text-sm">
-              {error}
-            </div>
-          ) : null}
+        <div role="tablist" className="tabs tabs-border">
+          <button type="button" role="tab" aria-selected={tab === "describe"} className={`tab px-2 sm:px-3 ${tab === "describe" ? "tab-active" : ""}`} onClick={() => setTab("describe")}>
+            Describe it
+          </button>
+          <button type="button" role="tab" aria-selected={tab === "write"} className={`tab px-2 sm:px-3 ${tab === "write" ? "tab-active" : ""}`} onClick={() => setTab("write")}>
+            Write it yourself
+          </button>
         </div>
 
-        <div className="modal-action mt-0">
-          <form method="dialog">
-            <button type="submit" className="btn btn-sm btn-ghost">
-              Cancel
-            </button>
-          </form>
-          <button type="button" className="btn btn-sm btn-primary" disabled={busy || !ready} onClick={() => void create()}>
-            {busy ? <span className="loading loading-spinner loading-xs" /> : null}
-            Create skill
-          </button>
+        {/* Both stay mounted, so a chat is not lost by looking at the form. */}
+        <div className={`${tab === "describe" ? "flex" : "hidden"} min-h-0 flex-1 flex-col`}>
+          <GenerateSkillPanel
+            scope={scope}
+            onCreated={onCreated}
+            onDone={done}
+            onEditByHand={(draft) => {
+              setSeed((s) => ({ n: s.n + 1, draft }));
+              setTab("write");
+            }}
+          />
+        </div>
+        <div className={`${tab === "write" ? "flex" : "hidden"} min-h-0 flex-1 flex-col`}>
+          <NewSkillForm key={seed.n} scope={scope} initial={seed.draft} onCreated={onCreated} onDone={done} />
         </div>
       </div>
       <form method="dialog" className="modal-backdrop">
