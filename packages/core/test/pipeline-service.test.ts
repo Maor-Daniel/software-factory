@@ -1293,4 +1293,23 @@ describe("deleting an item", () => {
     await expect(approving).rejects.toMatchObject({ code: "item-not-found" });
     expect(await exists(folder(ctx, item.id))).toBe(false);
   });
+
+  it("does not start a scout for a start or restart that was waiting behind the delete", async () => {
+    const ctx = await setup();
+    const fresh = (await ctx.service.create(NEW)).item;
+    const removing = ctx.service.remove(fresh.id);
+    const starting = ctx.service.start(fresh.id);
+    await removing;
+    await expect(starting).rejects.toMatchObject({ code: "item-not-found" });
+
+    const running = (await ctx.service.create(NEW)).item;
+    await ctx.service.start(running.id);
+    const before = ctx.runner.of("dispatch").length;
+    const removing2 = ctx.service.remove(running.id);
+    const restarting = ctx.service.restartPlan(running.id);
+    await removing2;
+    await expect(restarting).rejects.toMatchObject({ code: "item-not-found" });
+    expect(ctx.runner.of("dispatch")).toHaveLength(before);
+    expect(await exists(folder(ctx, running.id))).toBe(false);
+  });
 });

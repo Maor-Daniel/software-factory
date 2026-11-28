@@ -142,6 +142,16 @@ export interface AppendResult {
   written: StageEvent[];
 }
 
+/** A deleted item can still be in a service's cache. Refuse it, so a late command or event does not act on, or bring back, its folder. */
+export async function assertItemExists(home: FactoryHome, item: WorkItem): Promise<void> {
+  try {
+    await stat(path.join(itemDir(home, item), "item.yaml"));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") throw new FactoryError("item-not-found", `No item ${item.id}`);
+    throw err;
+  }
+}
+
 /**
  * Append events to an item's stage log, checking each against the stage rules first.
  * With `strict`, an event the rules refuse throws and nothing after it is written. Without it, refused events are skipped,
@@ -154,13 +164,7 @@ export async function appendStageEvents(
   inputs: StageEventInput[],
   opts: { strict?: boolean } = {},
 ): Promise<AppendResult> {
-  // A deleted item can still be in a service's cache. Refuse, so a late event does not bring its folder back.
-  try {
-    await stat(path.join(itemDir(home, item), "item.yaml"));
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") throw new FactoryError("item-not-found", `No item ${item.id}`);
-    throw err;
-  }
+  await assertItemExists(home, item);
   const config = await readStagesConfig(home);
   let state = foldEvents(config, await readStageEvents(home, item));
   const written: StageEvent[] = [];

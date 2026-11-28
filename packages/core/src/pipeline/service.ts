@@ -19,6 +19,7 @@ import { foldEvents } from "./engine";
 import {
   type NewItem,
   appendStageEvents,
+  assertItemExists,
   createItem,
   deleteItem,
   findItem,
@@ -182,6 +183,7 @@ export class PipelineService {
   async start(id: string): Promise<ItemView> {
     const item = await this.load(id);
     return serial(itemQueueKey(this.home, id), async () => {
+      await assertItemExists(this.home, item);
       const state = foldEvents(await readStagesConfig(this.home), await readStageEvents(this.home, item));
       const plan = state.stages.plan;
       if (state.stopped || (plan.status !== "pending" && plan.status !== "failed")) {
@@ -203,6 +205,7 @@ export class PipelineService {
   async restartPlan(id: string): Promise<ItemView> {
     const item = await this.load(id);
     return serial(itemQueueKey(this.home, id), async () => {
+      await assertItemExists(this.home, item);
       const state = foldEvents(await readStagesConfig(this.home), await readStageEvents(this.home, item));
       const plan = state.stages.plan;
       if (plan.status !== "running" && plan.status !== "needs-human") {
