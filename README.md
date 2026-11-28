@@ -420,6 +420,26 @@ How often GitHub is asked:
   The timeline keeps showing what was read before.
 - Each repository shows whether it is up to date, rate limited, not readable because `gh` is signed out or missing, not found, or not on GitHub.
 
+## Changes
+
+The Changes page shows what each pull request changed in your code, and what it was for.
+It lists the pull requests of every project whose remote is on github.com, newest first.
+A row shows the title, the lines added and removed, and the reason behind it.
+Opening a row shows the reason in full and the diff of each file.
+
+Where the reason comes from, strongest first (the row says which one it used):
+
+- **Factory item.** The work item that opened the pull request, with the ask in your own words and its approved plan.
+  A pull request is tied to an item by the pull request address the item recorded, and only for the project's own repository.
+- **PR description.** What the author wrote on GitHub. The factory did not check it.
+- **No stated intent.** The pull request has no description and no factory item.
+
+Pull requests are read with `gh pr list` and `gh api`, so the factory uses your existing GitHub sign-in.
+The list is cached in `.cache/changes.sqlite`, which is never exported, and is refreshed the same way as Activity.
+The files of a pull request are read only when you open it, and a merged one is read once.
+A very large pull request is cut: at most 300 files, and long diffs are shortened with a link to GitHub.
+What GitHub wrote, such as a title, a description or a diff, is shown as text and never as markup.
+
 ## Workspace and search
 
 The Workspace page is a notebook for work that is not code: research, presentations, things you are learning.

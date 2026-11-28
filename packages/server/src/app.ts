@@ -4,6 +4,7 @@ import path from "node:path";
 import {
   type AccountContext,
   ActivityService,
+  ChangesService,
   ClaudeLoginReader,
   WorkerService,
   DecisionSchema,
@@ -23,6 +24,7 @@ import {
   type GitActionsApi,
   type GateProjectSetup,
   GithubClient,
+  PROJECT_NAME,
   MAX_MESSAGES,
   type MissionRunner,
   NoMistakesClient,
@@ -115,6 +117,8 @@ export interface AppOptions {
   captureScreenshot?: (url: string) => Promise<Buffer>;
   /** The merged timeline of GitHub Actions runs and factory events. Defaults to one that uses the gh on the PATH. */
   activity?: ActivityService;
+  /** The pull requests of each project and why they were made. Defaults to one that uses the gh on the PATH. */
+  changes?: ChangesService;
   /** The Claude account the factory carries files from. Defaults to this machine's own (CLAUDE_CONFIG_DIR, else ~/.claude). */
   claude?: { configDir: string; login: ClaudeLoginReader };
   /** Reports the state of the background loop that follows firstmate. */
@@ -143,6 +147,7 @@ const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503>> = {
   "git-failed": 502,
   "skill-not-found": 404,
   "item-not-found": 404,
+  "pull-not-found": 404,
   "home-missing": 404,
   "export-blocked": 409,
   "reference-not-found": 404,
@@ -196,6 +201,12 @@ const ActivityQuery = z.object({
   source: z.enum(["all", "ci", "factory"]).optional(),
   limit: z.coerce.number().int().min(1).max(500).optional(),
 });
+const ChangesQuery = z.object({
+  project: z.string().min(1).max(100).optional(),
+  state: z.enum(["all", "active", "merged", "open", "closed"]).optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+});
+const ChangeParams = z.object({ project: z.string().regex(PROJECT_NAME), number: z.coerce.number().int().min(1).max(Number.MAX_SAFE_INTEGER) });
 const ActivityRefreshBody = z.object({ project: z.string().min(1).max(100).optional() }).strict();
 const AccountIdBody = z.object({ id: z.string().min(1).max(300) }).strict();
 const AccountOverwriteBody = z.object({ id: z.string().min(1).max(300), overwrite: z.boolean().optional() }).strict();
@@ -260,6 +271,7 @@ export function createApp(opts: AppOptions): Hono {
       publish: (e: PipelineEvent) => hub.publish({ type: e.type, data: e.data }),
     });
   const activity = opts.activity ?? new ActivityService({ home, github: new GithubClient(), publish: (e) => hub.publish({ type: e.type, data: e.data }) });
+  const changes = opts.changes ?? new ChangesService({ home, github: new GithubClient(), publish: (e) => hub.publish({ type: e.type, data: e.data }) });
   const claude = opts.claude ?? { configDir: claudeConfigDir(), login: new ClaudeLoginReader() };
   const account: AccountContext = { home, configDir: claude.configDir };
   const gate = opts.gate ?? new GateService({ home, client: new NoMistakesClient({ home }), pipeline, runner });
@@ -576,6 +588,20 @@ export function createApp(opts: AppOptions): Hono {
     const { project } = await body(c, ActivityRefreshBody);
     await activity.refresh({ project, force: true });
     return c.json(await activity.overview({ project }));
+  });
+
+  // ---- changes --------------------------------------------------------------
+  // The pull requests of each project, with the intent behind each, and one pull request's files on request. Reading answers from the cache
+  // the same way activity does, and the files of a pull request are read from GitHub only when it is opened.
+  app.get("/api/changes", async (c) => c.json(await changes.overview(ChangesQuery.parse(c.req.query()))));
+  app.get("/api/changes/:project/:number", async (c) => {
+    const { project, number } = ChangeParams.parse(c.req.param());
+    return c.json(await changes.detail(project, number));
+  });
+  app.post("/api/changes/refresh", async (c) => {
+    const { project } = await body(c, ActivityRefreshBody);
+    await changes.refresh({ project, force: true });
+    return c.json(await changes.overview({ project }));
   });
 
   // ---- the Claude account ---------------------------------------------------

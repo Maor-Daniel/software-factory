@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Activity } from "./Activity";
 import { UNAUTHORIZED_EVENT, captureToken } from "./api";
+import { Changes } from "./Changes";
 import { Claude } from "./Claude";
 import { Dashboard } from "./Dashboard";
 import { Pipeline } from "./Pipeline";
@@ -12,7 +13,7 @@ import { Skills } from "./Skills";
 import { Workspace } from "./Workspace";
 import { parseHash } from "./search-ui";
 
-type PageId = "dashboard" | "projects" | "pipeline" | "workspace" | "skills" | "claude" | "activity" | "references" | "settings";
+type PageId = "dashboard" | "projects" | "pipeline" | "workspace" | "skills" | "claude" | "activity" | "changes" | "references" | "settings";
 
 interface NavItem {
   label: string;
@@ -27,11 +28,12 @@ const NAV: NavItem[] = [
   { label: "Skills", page: "skills" },
   { label: "Claude account", page: "claude" },
   { label: "Activity", page: "activity" },
+  { label: "Changes", page: "changes" },
   { label: "References", page: "references" },
   { label: "Export & settings", page: "settings" },
 ];
 
-const HASH: Record<PageId, string> = { dashboard: "#/", projects: "#/projects", pipeline: "#/pipeline", workspace: "#/workspace", skills: "#/skills", claude: "#/claude", activity: "#/activity", references: "#/references", settings: "#/settings" };
+const HASH: Record<PageId, string> = { dashboard: "#/", projects: "#/projects", pipeline: "#/pipeline", workspace: "#/workspace", skills: "#/skills", claude: "#/claude", activity: "#/activity", changes: "#/changes", references: "#/references", settings: "#/settings" };
 
 const SCREENS: Record<PageId, () => React.JSX.Element> = {
   dashboard: Dashboard,
@@ -41,6 +43,7 @@ const SCREENS: Record<PageId, () => React.JSX.Element> = {
   skills: Skills,
   claude: Claude,
   activity: Activity,
+  changes: Changes,
   references: References,
   settings: Settings,
 };
