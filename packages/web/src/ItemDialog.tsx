@@ -1,11 +1,11 @@
 import type { Board, ItemView, ScreenDialog, StageId } from "@factory/core";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, send } from "./api";
+import { ApiError, api, send } from "./api";
 import { CodeText } from "./CodeText";
 import { EnableRealWorkersDialog } from "./EnableRealWorkersDialog";
 import { GatePanel } from "./GatePanel";
 import { Markdown } from "./MarkdownView";
-import { SCREEN_POLL_MS, STAGE_ORDER, STAGE_TITLE, STATUS, canRestartPlan, isConsentError, onItemEvents, reflowScreenText, safeBoardUrl, safePrUrl, waitsForDecision } from "./pipeline-ui";
+import { SCREEN_POLL_MS, STAGE_ORDER, STAGE_TITLE, STATUS, canRestartPlan, deleteWarning, isConsentError, onItemEvents, reflowScreenText, safeBoardUrl, safePrUrl, waitsForDecision } from "./pipeline-ui";
 import { errorMessage } from "./skills-ui";
 
 type Tab = "pipeline" | "plan" | "gate" | "activity";
@@ -42,6 +42,7 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
   const [board, setBoard] = useState<Board | null>(null);
   // Throwing the plan scout away needs a second click.
   const [confirmingRestart, setConfirmingRestart] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
 
   const base = `/api/items/${encodeURIComponent(id)}`;
 
@@ -91,6 +92,23 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
     } finally {
       setBusy(false);
     }
+  }
+
+  async function deleteItem() {
+    setBusy(true);
+    setError(null);
+    try {
+      await send("DELETE", base);
+    } catch (err) {
+      // Already gone, for instance deleted from another tab: the same result.
+      if (!(err instanceof ApiError && err.status === 404)) {
+        setError(errorMessage(err));
+        setBusy(false);
+        return;
+      }
+    }
+    onChanged();
+    onClose();
   }
 
   async function showPeek() {
@@ -510,6 +528,29 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
                 </div>
               ) : null}
             </>
+          ) : null}
+
+          {view ? (
+            <div className="space-y-2">
+              {confirmingDelete ? (
+                <div className="space-y-2 rounded-box border border-error/40 bg-error/10 p-3 text-sm">
+                  <p>{deleteWarning(view.state.current, view.state.stages.plan.status)}</p>
+                  <div className="flex gap-2">
+                    <button type="button" className="btn btn-sm btn-error" disabled={busy} onClick={() => void deleteItem()}>
+                      {busy ? <span className="loading loading-spinner loading-xs" /> : null}
+                      Yes, delete
+                    </button>
+                    <button type="button" className="btn btn-sm btn-ghost" disabled={busy} onClick={() => setConfirmingDelete(false)}>
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button type="button" className="btn btn-sm btn-ghost text-error" disabled={busy} onClick={() => setConfirmingDelete(true)}>
+                  Delete item
+                </button>
+              )}
+            </div>
           ) : null}
 
           <div className="modal-action mt-0">

@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -77,8 +77,11 @@ class FakeRunner implements MissionRunner {
   async teardown(task: string) {
     this.note("teardown", task);
   }
+  /** Runs while a task is being retired, so a test can look at what is still there. */
+  onRetire: (() => Promise<void>) | null = null;
   async retire(task: string) {
     this.note("retire", task);
+    await this.onRetire?.();
   }
   async prCheck(task: string, pr: string) {
     this.note("prCheck", task, pr);
@@ -1217,5 +1220,77 @@ describe("reconcile", () => {
     const before = JSON.stringify(view.events);
     await ctx.service.reconcile();
     expect(JSON.stringify((await ctx.service.get(item.id)).events)).toBe(before);
+  });
+});
+
+describe("deleting an item", () => {
+  const folder = (ctx: { home: FactoryHome }, id: string) => path.join(ctx.home.root, "projects", "acme-web", "items", id);
+  const exists = (p: string) => stat(p).then(() => true, () => false);
+
+  it("removes an item that never started without asking the fleet to stop anything, and keeps its folder aside", async () => {
+    const ctx = await setup();
+    const { item } = await ctx.service.create(NEW);
+    await ctx.service.get(item.id);
+    await ctx.service.remove(item.id);
+    expect(ctx.runner.of("retire")).toEqual([]);
+    expect(await exists(folder(ctx, item.id))).toBe(false);
+    expect(await readdir(path.join(ctx.home.root, ".local", "deleted-items"))).toEqual([expect.stringMatching(new RegExp(`^${item.id}-`))]);
+    expect(await ctx.service.list()).toEqual([]);
+    await expect(ctx.service.get(item.id)).rejects.toMatchObject({ code: "item-not-found" });
+    expect(ctx.published.at(-1)).toEqual({ type: "item.deleted", data: { id: item.id, project: "acme-web" } });
+    await expect(ctx.service.remove(item.id)).rejects.toMatchObject({ code: "item-not-found" });
+  });
+
+  it("stops a running scout before the folder goes", async () => {
+    const ctx = await setup();
+    const { item } = await ctx.service.create(NEW);
+    await ctx.service.start(item.id);
+    ctx.runner.snapshotRows = [{ id: `${item.id}-plan`, kind: "scout" }];
+    ctx.runner.onRetire = async () => expect(await exists(folder(ctx, item.id))).toBe(true);
+    await ctx.service.remove(item.id);
+    expect(ctx.runner.of("retire").map((c) => c.args)).toEqual([[`${item.id}-plan`]]);
+    expect(await exists(folder(ctx, item.id))).toBe(false);
+  });
+
+  it("stops only the tasks the fleet lists", async () => {
+    const ctx = await setup();
+    const item = await toBuild(ctx);
+    await ctx.service.approve(item.id, "build");
+    ctx.runner.snapshotRows = [{ id: `${item.id}-build`, kind: "ship" }];
+    await ctx.service.remove(item.id);
+    expect(ctx.runner.of("retire").map((c) => c.args[0])).toEqual([`${item.id}-build`]);
+  });
+
+  it("keeps the item, its log and its listing when a worker cannot be stopped", async () => {
+    const ctx = await setup();
+    const { item } = await ctx.service.create(NEW);
+    await ctx.service.start(item.id);
+    ctx.runner.snapshotRows = [{ id: `${item.id}-plan`, kind: "scout" }];
+    ctx.runner.failing.add("retire");
+    const before = ctx.published.length;
+    await expect(ctx.service.remove(item.id)).rejects.toMatchObject({ code: "mission-failed" });
+    expect(await exists(folder(ctx, item.id))).toBe(true);
+    expect((await ctx.service.get(item.id)).state.stages.plan.status).toBe("running");
+    expect(ctx.published.length).toBe(before);
+  });
+
+  it("does not bring the folder back when a late ledger record arrives for the deleted item", async () => {
+    const ctx = await setup();
+    const { item } = await ctx.service.create(NEW);
+    await ctx.service.start(item.id);
+    await ctx.service.get(item.id);
+    await ctx.service.remove(item.id);
+    await ctx.service.handleRecords([status(`${item.id}-plan`, "done", " plan written")]);
+    expect(await exists(folder(ctx, item.id))).toBe(false);
+  });
+
+  it("answers a command that was waiting behind the delete with item-not-found", async () => {
+    const ctx = await setup();
+    const item = await toBuild(ctx);
+    const removing = ctx.service.remove(item.id);
+    const approving = ctx.service.approve(item.id, "plan");
+    await removing;
+    await expect(approving).rejects.toMatchObject({ code: "item-not-found" });
+    expect(await exists(folder(ctx, item.id))).toBe(false);
   });
 });

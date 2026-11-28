@@ -461,6 +461,12 @@ export function createApp(opts: AppOptions): Hono {
 
   app.get("/api/items/:id", async (c) => c.json(await pipeline.get(c.req.param("id"))));
 
+  // Stops the item's workers and sets its folder aside. A PR already on GitHub is left alone.
+  app.delete("/api/items/:id", async (c) => {
+    await pipeline.remove(c.req.param("id"));
+    return c.json({ ok: true });
+  });
+
   app.post("/api/items/:id/start", async (c) => c.json(await pipeline.start(c.req.param("id"))));
 
   // Stops the plan scout and starts a new one from the idea. What the old one wrote is set aside, not shown again.

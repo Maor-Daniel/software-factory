@@ -20,6 +20,7 @@ import {
   type NewItem,
   appendStageEvents,
   createItem,
+  deleteItem,
   findItem,
   itemQueueKey,
   listItems,
@@ -64,7 +65,7 @@ export interface ItemView {
 }
 
 export interface PipelineEvent {
-  type: "item.created" | "item.updated";
+  type: "item.created" | "item.updated" | "item.deleted";
   data: { id: string; project: string };
 }
 
@@ -228,6 +229,25 @@ export class PipelineService {
       this.publish(item);
       return this.view(item);
     });
+  }
+
+  /**
+   * Delete an item and stop whatever is working for it. A worker that cannot be stopped keeps the item, so nothing is left running with no item behind it.
+   * Only the tasks the fleet lists are stopped, so an item that never started asks the first mate for nothing.
+   * The item's folder is set aside, not removed. A PR the worker opened on GitHub is left as it is.
+   */
+  async remove(id: string): Promise<void> {
+    const item = await this.load(id);
+    await serial(itemQueueKey(this.home, id), async () => {
+      const state = foldEvents(await readStagesConfig(this.home), await readStageEvents(this.home, item));
+      const named = new Set<string>([taskIdFor(id, "plan"), taskIdFor(id, "build")]);
+      for (const s of Object.values(state.stages)) if (s.task) named.add(s.task);
+      const running = new Set((await this.deps.runner.snapshot()).tasks.map((row) => row.id));
+      for (const task of named) if (running.has(task)) await this.deps.runner.retire(task);
+      await deleteItem(this.home, item);
+      this.items.delete(id);
+    });
+    this.publish(item, "item.deleted");
   }
 
   /** Approve the stage that is waiting for a human. Approving Build starts the worker, and approving Merge merges the PR. */
