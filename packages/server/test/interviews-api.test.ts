@@ -83,6 +83,15 @@ describe("interviews API", () => {
     }
   });
 
+  it("accepts a PDF over the 2 MiB JSON limit", async () => {
+    const entry = (await call("POST", "/api/workspace", { title: "Q3", kind: "presentation" })).json.entry;
+    const form = new FormData();
+    form.set("file", new File([Buffer.concat([Buffer.from("%PDF-1.4\n"), Buffer.alloc(3 * 1024 * 1024)])], "risk.pdf"));
+    const res = await call("POST", `/api/workspace/${entry.id}/files`, form);
+    expect(res.status).toBe(201);
+    expect(res.json.file.bytes).toBeGreaterThan(3 * 1024 * 1024);
+  });
+
   it("runs an interview from start to the worker handoff", async () => {
     const entry = (await call("POST", "/api/workspace", { title: "Q3", kind: "presentation" })).json.entry;
     expect((await upload(entry.id, "risk.csv", "id,risk\n1,a\n")).status).toBe(201);

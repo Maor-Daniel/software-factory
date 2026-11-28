@@ -306,7 +306,7 @@ export function createApp(opts: AppOptions): Hono {
   app.use("*", securityHeaders());
   app.use("*", hostOriginGuard(() => opts.allowedHosts));
   app.use("/api/*", bearerAuth(opts.token));
-  app.use("/api/*", jsonBodyLimit("/api/references/upload"));
+  app.use("/api/*", jsonBodyLimit((method, path) => path === "/api/references/upload" || (method === "POST" && /^\/api\/workspace\/[^/]+\/files$/.test(path))));
 
   app.get("/api/health", (c) =>
     c.json({
