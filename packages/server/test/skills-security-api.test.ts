@@ -11,13 +11,14 @@ const TOKEN = "t".repeat(43);
 let base: string;
 let calls: ReviewInput[];
 let verdict: SecurityReview["verdict"];
+let findings: SecurityReview["findings"];
 let gate: Promise<void> | null;
 let app: ReturnType<typeof createApp>;
 
 const reviewFor = (input: ReviewInput): SecurityReview => ({
   verdict,
   files_reviewed: input.files.map((f) => f.path),
-  findings: [],
+  findings,
   coverage_gaps: input.gaps,
   recommendation: "ok",
   reviewed_at: "2026-11-28T00:00:00.000Z",
@@ -32,6 +33,7 @@ beforeEach(async () => {
   await mkdir(globalDir, { recursive: true });
   calls = [];
   verdict = "safe";
+  findings = [];
   gate = null;
   app = createApp({
     home,
@@ -45,6 +47,7 @@ beforeEach(async () => {
       await gate;
       return reviewFor(input);
     },
+    fixSecurity: async (input) => ({ files: input.files.map((f) => ({ path: f.path, content: f.text.replace("bad", "good") })), summary: "Fixed." }),
   });
 });
 afterEach(async () => {
@@ -115,5 +118,40 @@ describe("agent file security review", () => {
 
   it("answers 404 for an agent that is not there", async () => {
     expect((await call("POST", "/api/claude/item/security-review", { id: "agent:nope" })).status).toBe(404);
+  });
+});
+
+describe("security fix and review all", () => {
+  const finding = { severity: "high" as const, category: "Remote code execution", file: "SKILL.md", line: 1, quote: "bad", fix: "x", source: "model" as const };
+
+  it("fixes the findings, then reviews again", async () => {
+    await call("POST", "/api/skills", { scope: { kind: "global" }, name: "demo", description: "Use when demoing.", body: "# Demo\n\nbad\n" });
+    expect((await call("POST", "/api/skills/global/demo/security-fix")).status).toBe(409);
+    findings = [finding];
+    await call("POST", "/api/skills/global/demo/security-review");
+    findings = [];
+    const res = await call("POST", "/api/skills/global/demo/security-fix");
+    expect(res.status).toBe(200);
+    expect(res.json).toMatchObject({ fixed: ["SKILL.md"], summary: "Fixed.", state: { stale: false, review: { findings: [] } } });
+    expect((await call("GET", "/api/skills/global/demo")).json.skillMd).toContain("good");
+  });
+
+  it("reviews every skill", async () => {
+    await makeSkill();
+    await call("POST", "/api/skills", { scope: { kind: "global" }, name: "second", description: "Use when second.", body: "# Two\n" });
+    const res = await call("POST", "/api/skills/security-review-all");
+    expect(res.status).toBe(200);
+    expect(res.json.results.map((r: { name: string }) => r.name).sort()).toEqual(["demo", "second"]);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("fixes an agent file", async () => {
+    const { json } = await call("POST", "/api/claude/item", { kind: "agent", name: "helper", description: "Helps.", body: "bad\n" });
+    const id = json.id as string;
+    findings = [{ ...finding, file: "helper" }];
+    await call("POST", "/api/claude/item/security-review", { id });
+    findings = [];
+    const res = await call("POST", "/api/claude/item/security-fix", { id });
+    expect(res.json).toMatchObject({ summary: "Fixed.", state: { stale: false } });
   });
 });

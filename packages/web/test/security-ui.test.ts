@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type SecurityFinding, type SecurityState, chipOf, locationOf, reviewNote, sortFindings } from "../src/security-ui";
+import { type SecurityFinding, type SecurityState, chipOf, locationOf, reviewAllNote, reviewNote, sortFindings } from "../src/security-ui";
 
 const f = (severity: SecurityFinding["severity"], file: string, line: number): SecurityFinding => ({ severity, category: "c", file, line, quote: "q", fix: "x", source: "model" });
 const review = { verdict: "caution" as const, files_reviewed: ["SKILL.md"], findings: [], coverage_gaps: [], recommendation: "r", reviewed_at: "2026-11-28T00:00:00.000Z", model: "sonnet", hash: "h" };
@@ -32,5 +32,12 @@ describe("chipOf and reviewNote", () => {
     const stale: SecurityState = { review, stale: true };
     expect(reviewNote(stale)).toContain("review it again");
     expect(reviewNote({ review, stale: false })).toContain("sonnet");
+  });
+});
+
+describe("reviewAllNote", () => {
+  it("counts each outcome and the skills that could not be reviewed", () => {
+    const entry = (verdict: "safe" | "unsafe" | null) => ({ scope: { kind: "global" as const }, name: "n", state: verdict ? { review: { ...review, verdict }, stale: false } : null, error: verdict ? null : "no SKILL.md" });
+    expect(reviewAllNote([entry("safe"), entry("safe"), entry("unsafe"), entry(null)])).toBe("Reviewed 4 skills: 2 no findings, 0 caution, 1 unsafe, 1 could not be reviewed.");
   });
 });

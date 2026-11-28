@@ -241,7 +241,7 @@ async function finish(file: string, review: SecurityReview): Promise<SecuritySta
 // ---- skills ----------------------------------------------------------------
 
 /** The folder to read: the factory's copy, or the installed folder of a skill the factory does not carry yet. */
-async function skillDir(ctx: SkillsContext, scope: SkillScope, name: string): Promise<string> {
+export async function skillDir(ctx: SkillsContext, scope: SkillScope, name: string): Promise<string> {
   assertSkillName(name);
   await assertProject(ctx, scope);
   const store = path.join(storeDirFor(ctx, scope), name);
@@ -279,7 +279,7 @@ export async function reviewSkillSecurity(ctx: SkillsContext, scope: SkillScope,
 
 const hashText = (text: string) => createHash("sha256").update(text).digest("hex");
 
-async function itemText(account: AccountContext, id: string): Promise<{ path: string; text: string }> {
+export async function itemText(account: AccountContext, id: string): Promise<{ path: string; text: string }> {
   const detail = await getAccountItemDetail(account, id);
   const text = detail.content ?? detail.account_content;
   if (text === null) throw new FactoryError("account-not-found", `${detail.row.name} has no text to review`);

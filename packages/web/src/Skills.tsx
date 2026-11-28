@@ -1,6 +1,7 @@
 import type { Inventory, SkillRow, SkillScope } from "@factory/core";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { hashParam } from "./search-ui";
+import { type ReviewAllEntry, reviewAllNote } from "./security-ui";
 import { api, send } from "./api";
 import { ImportSkillDialog } from "./ImportSkillDialog";
 import { NewSkillDialog } from "./NewSkillDialog";
@@ -50,6 +51,18 @@ export function Skills() {
       .filter((r) => q === "" || r.name.toLowerCase().includes(q) || (r.description ?? "").toLowerCase().includes(q));
   }, [inv, scope, query]);
 
+  async function reviewAll() {
+    setBusy("review-all");
+    try {
+      const { results } = await send<{ results: ReviewAllEntry[] }>("POST", "/api/skills/security-review-all");
+      setToast({ kind: "success", text: reviewAllNote(results) });
+    } catch (err) {
+      setToast({ kind: "error", text: errorMessage(err) });
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function runPrimary(row: SkillRow) {
     const primary = primaryAction(row);
     if (!primary) return;
@@ -85,6 +98,15 @@ export function Skills() {
           </button>
           <button type="button" className="btn btn-sm" disabled={!inv} onClick={() => setImporting(true)}>
             Add skills
+          </button>
+          <button type="button" className="btn btn-sm" disabled={!inv || busy !== null} title="Reviews every skill for security, one after the other" onClick={() => void reviewAll()}>
+            {busy === "review-all" ? (
+              <>
+                <span className="loading loading-spinner loading-xs" /> Reviewing all...
+              </>
+            ) : (
+              "Review all"
+            )}
           </button>
           <button type="button" className="btn btn-sm btn-ghost" onClick={() => void load()}>
             Refresh

@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, send } from "./api";
-import { SEVERITY, type SecurityState, VERDICT, locationOf, reviewNote, sortFindings } from "./security-ui";
+import { type FixResult, SEVERITY, type SecurityState, VERDICT, locationOf, reviewNote, sortFindings } from "./security-ui";
 import { errorMessage } from "./skills-ui";
 
 interface Props {
   /** Where the last review is read from (GET) and where a new one is asked for (POST). */
   url: string;
+  /** Where a fix is asked for (POST). Without it the panel has no fix button. */
+  fixUrl?: string;
   /** What the POST carries, when it carries anything. */
   postBody?: unknown;
   /** Said to the page when a review has been read or made, so a header can show the verdict. */
@@ -13,10 +15,11 @@ interface Props {
 }
 
 /** The security review of one skill or agent file: the last verdict, what it found and did not look at, and a button to review again. */
-export function SecurityPanel({ url, postBody, onState }: Props) {
+export function SecurityPanel({ url, fixUrl, postBody, onState }: Props) {
   const [state, setState] = useState<SecurityState | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [fixed, setFixed] = useState<FixResult | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -46,7 +49,25 @@ export function SecurityPanel({ url, postBody, onState }: Props) {
     }
   }
 
+  async function fix() {
+    if (!fixUrl) return;
+    setBusy(true);
+    setError(null);
+    setFixed(null);
+    try {
+      const res = await send<FixResult>("POST", fixUrl, postBody);
+      setState(res.state);
+      setFixed(res);
+      onState?.(res.state);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const r = state?.review ?? null;
+  const canFix = Boolean(fixUrl) && r !== null && r.findings.length > 0 && !state?.stale;
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -54,6 +75,12 @@ export function SecurityPanel({ url, postBody, onState }: Props) {
           {r ? <span className={`badge ${state?.stale ? "badge-soft badge-warning" : VERDICT[r.verdict].cls}`}>{state?.stale ? "Out of date" : VERDICT[r.verdict].text}</span> : null}
           {state ? <span className="opacity-70">{reviewNote(state)}</span> : error ? null : <span className="opacity-60">Loading...</span>}
         </div>
+        <div className="flex items-center gap-2">
+        {canFix ? (
+          <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void fix()} title="Rewrites the files in the factory's copy, then reviews again">
+            Fix findings
+          </button>
+        ) : null}
         <button type="button" className="btn btn-sm btn-primary" disabled={busy || state === null} onClick={() => void review()}>
           {busy ? (
             <>
@@ -65,11 +92,24 @@ export function SecurityPanel({ url, postBody, onState }: Props) {
             "Review for security"
           )}
         </button>
+        </div>
       </div>
 
       {error ? (
         <div role="alert" className="alert alert-error text-sm">
           {error}
+        </div>
+      ) : null}
+
+      {fixed ? (
+        <div role="status" className="alert alert-success alert-soft text-sm">
+          <div>
+            <p>
+              Changed {fixed.fixed.join(", ")} in the factory&apos;s copy and reviewed again. Check the Changes tab, and install it again to use the fix.
+            </p>
+            {fixed.summary ? <p className="mt-1 opacity-80">{fixed.summary}</p> : null}
+            {fixed.skipped.length > 0 ? <p className="mt-1 opacity-80">{fixed.skipped.join("; ")}</p> : null}
+          </div>
         </div>
       ) : null}
 
