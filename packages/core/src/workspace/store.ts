@@ -20,7 +20,8 @@ const ENTRY_ID = /^n-[0-9a-f]{8}$/;
 
 export const WorkspaceEntrySchema = z.object({
   id: z.string().regex(ENTRY_ID),
-  kind: z.enum(WORKSPACE_KINDS),
+  // No longer asked for. An entry written before that keeps the one it has, and the API still accepts it.
+  kind: z.enum(WORKSPACE_KINDS).optional(),
   title: z.string().min(1).max(200),
   status: z.enum(WORKSPACE_STATUSES).default("open"),
   tags: z.array(z.string().min(1)).default([]),
@@ -144,7 +145,7 @@ export async function createWorkspaceEntry(home: FactoryHome, input: WorkspaceIn
   const notes = cleanNotes(input.notes);
   const entry = WorkspaceEntrySchema.parse({
     id: `n-${randomBytes(4).toString("hex")}`,
-    kind: cleanEnum(input.kind, WORKSPACE_KINDS, "research", "kind"),
+    ...(input.kind !== undefined ? { kind: cleanEnum(input.kind, WORKSPACE_KINDS, "other", "kind") } : {}),
     title: cleanTitle(input.title),
     status: cleanEnum(input.status, WORKSPACE_STATUSES, "open", "status"),
     tags: cleanTags(input.tags),
@@ -168,7 +169,7 @@ export async function updateWorkspaceEntry(home: FactoryHome, id: string, patch:
     const next = WorkspaceEntrySchema.parse({
       ...current,
       ...(patch.title !== undefined ? { title: cleanTitle(patch.title) } : {}),
-      ...(patch.kind !== undefined ? { kind: cleanEnum(patch.kind, WORKSPACE_KINDS, current.kind, "kind") } : {}),
+      ...(patch.kind !== undefined ? { kind: cleanEnum(patch.kind, WORKSPACE_KINDS, current.kind ?? "other", "kind") } : {}),
       ...(patch.status !== undefined ? { status: cleanEnum(patch.status, WORKSPACE_STATUSES, current.status, "status") } : {}),
       ...(patch.tags !== undefined ? { tags: cleanTags(patch.tags) } : {}),
       updated_at: new Date().toISOString(),

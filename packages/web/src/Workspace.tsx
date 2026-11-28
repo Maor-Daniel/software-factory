@@ -6,7 +6,7 @@ import { NewItemDialog } from "./NewItemDialog";
 import { Workers } from "./Workers";
 import { browserLocal, hashParam } from "./search-ui";
 import { errorMessage } from "./skills-ui";
-import { DEFAULT_PREFS, KIND_LABEL, KIND_OPTIONS, STATUS_LABEL, STATUS_OPTIONS, type WorkspacePrefs, filterEntries, loadPrefs, pipelinePrefill, savePrefs } from "./workspace-ui";
+import { DEFAULT_PREFS, STATUS_LABEL, STATUS_OPTIONS, type WorkspacePrefs, filterEntries, loadPrefs, pipelinePrefill, savePrefs } from "./workspace-ui";
 import type { Project } from "@factory/core";
 
 export function Workspace() {
@@ -72,14 +72,6 @@ export function Workspace() {
 
       <div className="flex flex-wrap items-center gap-3">
         <input type="search" className="input input-sm w-full sm:w-64" placeholder="Search the workspace" aria-label="Search the workspace" value={query} onChange={(e) => setQuery(e.target.value)} />
-        <select className="select select-sm w-full sm:w-40" aria-label="Kind" value={prefs.kind} onChange={(e) => change({ ...prefs, kind: e.target.value })}>
-          <option value="">All kinds</option>
-          {KIND_OPTIONS.map((k) => (
-            <option key={k.id} value={k.id}>
-              {k.label}
-            </option>
-          ))}
-        </select>
         <select className="select select-sm w-full sm:w-40" aria-label="Status" value={prefs.status} onChange={(e) => change({ ...prefs, status: e.target.value })}>
           <option value="">Any status</option>
           {STATUS_OPTIONS.map((s) => (
@@ -126,7 +118,6 @@ export function Workspace() {
               <button type="button" className="w-full rounded-box bg-base-100 p-4 text-left shadow transition hover:shadow-md" onClick={() => setOpenId(e.id)}>
                 <span className="block truncate font-semibold">{e.title}</span>
                 <span className="mt-1 flex flex-wrap gap-1">
-                  <span className="badge badge-sm badge-primary badge-outline">{KIND_LABEL[e.kind]}</span>
                   <span className="badge badge-sm badge-ghost">{STATUS_LABEL[e.status]}</span>
                   {e.tags.map((t) => (
                     <span key={t} className="badge badge-sm badge-outline">
@@ -185,7 +176,6 @@ function EntryDialog({ entry: id, onClose, onSaved, onDeleted }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const [view, setView] = useState<WorkspaceEntryView | null>(null);
   const [title, setTitle] = useState("");
-  const [kind, setKind] = useState<string>("research");
   const [status, setStatus] = useState<string>("open");
   const [tags, setTags] = useState("");
   const [notes, setNotes] = useState("");
@@ -204,7 +194,6 @@ function EntryDialog({ entry: id, onClose, onSaved, onDeleted }: DialogProps) {
   const fill = useCallback((v: WorkspaceEntryView) => {
     setView(v);
     setTitle(v.title);
-    setKind(v.kind);
     setStatus(v.status);
     setTags(v.tags.join(", "));
     setNotes(v.notes);
@@ -221,7 +210,7 @@ function EntryDialog({ entry: id, onClose, onSaved, onDeleted }: DialogProps) {
     setBusy(true);
     setError(null);
     try {
-      const body = { title, kind, status, tags, notes, ...(view ? { expected_updated_at: view.updated_at } : {}) };
+      const body = { title, status, tags, notes, ...(view ? { expected_updated_at: view.updated_at } : {}) };
       const r = view ? await send<{ entry: WorkspaceEntryView }>("PUT", `/api/workspace/${view.id}`, body) : await send<{ entry: WorkspaceEntryView }>("POST", "/api/workspace", body);
       fill(r.entry);
       onSaved(r.entry);
@@ -265,17 +254,7 @@ function EntryDialog({ entry: id, onClose, onSaved, onDeleted }: DialogProps) {
           <span className="mb-1 block text-sm font-medium">Title</span>
           <input className="input w-full" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} required />
         </label>
-        <div className="grid gap-3 sm:grid-cols-3">
-          <label className="form-control">
-            <span className="mb-1 block text-sm font-medium">Kind</span>
-            <select className="select w-full" value={kind} onChange={(e) => setKind(e.target.value)}>
-              {KIND_OPTIONS.map((k) => (
-                <option key={k.id} value={k.id}>
-                  {k.label}
-                </option>
-              ))}
-            </select>
-          </label>
+        <div className="grid gap-3 sm:grid-cols-2">
           <label className="form-control">
             <span className="mb-1 block text-sm font-medium">Status</span>
             <select className="select w-full" value={status} onChange={(e) => setStatus(e.target.value)}>

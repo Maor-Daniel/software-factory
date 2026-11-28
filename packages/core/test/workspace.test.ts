@@ -36,6 +36,14 @@ describe("workspace entries", () => {
     await expect(getWorkspaceEntry(home, e.id)).rejects.toMatchObject({ code: "workspace-not-found" });
   });
 
+  it("does not ask for a kind: an entry made without one has none, and updating it does not give it one", async () => {
+    const home = await newHome();
+    const plain = await createWorkspaceEntry(home, { title: "No kind" });
+    expect(plain.kind).toBeUndefined();
+    expect((await updateWorkspaceEntry(home, plain.id, { status: "done" })).kind).toBeUndefined();
+    expect((await getWorkspaceEntry(home, plain.id)).kind).toBeUndefined();
+  });
+
   it("refuses bad input: ids, kinds, empty titles, a secret in the notes, oversized notes", async () => {
     const home = await newHome();
     await expect(getWorkspaceEntry(home, "../x")).rejects.toMatchObject({ code: "workspace-invalid" });
