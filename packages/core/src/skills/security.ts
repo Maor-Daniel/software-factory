@@ -173,7 +173,7 @@ export async function gatherSkillFiles(dir: string, files: TreeFile[]): Promise<
 
 const worst = (a: Verdict, b: Verdict): Verdict => (["safe", "caution", "unsafe"].indexOf(a) >= ["safe", "caution", "unsafe"].indexOf(b) ? a : b);
 
-/** Runs the model over the files and merges the static scan into its answer. A static finding lifts a "safe" verdict to "caution". */
+/** Runs the model over the files and merges the static scan into its answer. A static finding, a coverage gap or nothing reviewed lifts a "safe" verdict to "caution". */
 export async function runReview(input: ReviewInput, deps: SecurityDeps = {}, signal?: AbortSignal): Promise<SecurityReview> {
   if (deps.review) return deps.review(input);
   const staticFindings = staticScan(input.files);
@@ -193,7 +193,7 @@ export async function runReview(input: ReviewInput, deps: SecurityDeps = {}, sig
   });
   const findings: SecurityFinding[] = [...staticFindings, ...answer.findings.map((f) => ({ ...f, source: "model" as const }))];
   return {
-    verdict: staticFindings.length > 0 ? worst(answer.verdict, "caution") : answer.verdict,
+    verdict: staticFindings.length > 0 || input.gaps.length > 0 || input.files.length === 0 ? worst(answer.verdict, "caution") : answer.verdict,
     files_reviewed: input.files.map((f) => f.path),
     findings,
     coverage_gaps: input.gaps,

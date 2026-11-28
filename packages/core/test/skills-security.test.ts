@@ -5,8 +5,6 @@ import {
   type ExecFn,
   FactoryHome,
   MAX_REVIEW_BYTES,
-  RISK_CATEGORIES,
-  SECURITY_SYSTEM_PROMPT,
   type SkillScope,
   type SkillsContext,
   buildReviewPrompt,
@@ -82,9 +80,6 @@ describe("buildReviewPrompt", () => {
     const p = buildReviewPrompt({ subject: "the skill demo", files: [{ path: "SKILL.md", text: "one\ntwo" }], gaps: [], hash: "h" }, "BB");
     expect(p).toContain("<<<BB FILE SKILL.md>>>\n   1| one\n   2| two\n<<<BB END>>>");
   });
-  it("has a system prompt that names every risk category", () => {
-    for (const c of RISK_CATEGORIES) expect(SECURITY_SYSTEM_PROMPT).toContain(c);
-  });
 });
 
 describe("reviewSkillSecurity", () => {
@@ -99,6 +94,27 @@ describe("reviewSkillSecurity", () => {
     expect(args[args.indexOf("--setting-sources") + 1]).toBe("");
     expect(calls[0]?.input).toContain("echo hi");
     expect(await getSkillSecurity(ctx, GLOBAL, "demo")).toEqual(res);
+  });
+
+  it("sends a system prompt naming every risk category", async () => {
+    const { ctx } = await setup();
+    const { exec, calls } = fake({ stdout: envelope(CLEAN) });
+    await reviewSkillSecurity(ctx, GLOBAL, "demo", { exec });
+    const args = calls[0]?.args ?? [];
+    const system = args[args.indexOf("--system-prompt") + 1] ?? "";
+    for (const c of ["Secrets and credentials", "Exfiltration", "Destructive actions", "Remote code execution", "Concealment", "Prompt injection and override", "Obfuscation", "Excess scope", "Unsafe handling of input", "Intent mismatch"]) expect(system).toContain(c);
+  });
+
+  it("caps a safe verdict at caution when a file was not inspected", async () => {
+    const { ctx } = await setup({ "SKILL.md": `${FRONT}# Demo\n`, "logo.png": Buffer.from([0, 1]) });
+    const res = await reviewSkillSecurity(ctx, GLOBAL, "demo", { exec: fake({ stdout: envelope(CLEAN) }).exec });
+    expect(res.review?.verdict).toBe("caution");
+  });
+
+  it("caps a safe verdict at caution when nothing could be reviewed", async () => {
+    const { ctx } = await setup({ "SKILL.md": "x".repeat(MAX_REVIEW_BYTES + 1) });
+    const res = await reviewSkillSecurity(ctx, GLOBAL, "demo", { exec: fake({ stdout: envelope(CLEAN) }).exec });
+    expect(res.review).toMatchObject({ verdict: "caution", files_reviewed: [] });
   });
 
   it("goes stale when the skill changes", async () => {
