@@ -149,9 +149,9 @@ export class ChangesService {
     const plan = owner ? await items.find((i) => i.id === owner)?.plan() : null;
     const intent = resolveIntent(repo, pull, items, () => plan ?? null);
 
-    // A merged or closed pull request does not change, so its files are read once. An open one is read again when it has moved.
+    // Files are read again whenever the pull request has moved; a merged or closed one stops moving, so it is read once.
     const cached = await readFiles(home, slug, number);
-    const usable = cached && (pull.state !== "open" || cached.pull_updated_at === pull.updated_at);
+    const usable = cached && cached.pull_updated_at === pull.updated_at;
     let files: PullFiles | null = cached?.files ?? null;
     let files_error: string | null = null;
     if (!usable) {
