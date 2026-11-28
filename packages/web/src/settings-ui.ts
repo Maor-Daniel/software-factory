@@ -7,6 +7,7 @@ export const PART_LABEL: Record<string, { title: string; hint: string }> = {
   projects: { title: "Projects and work items", hint: "Plans, briefs, stage logs and gate records written by agents" },
   skills: { title: "Skills", hint: "The factory's own copies" },
   references: { title: "References", hint: "Notes, tags, screenshots and uploaded files" },
+  workspace: { title: "Workspace", hint: "Research, presentation and learning entries with their notes" },
   claude: { title: "Claude account files", hint: "The CLAUDE.md, agents and commands you adopted" },
   ledger: { title: "Event log", hint: "What the factory did, in order" },
 };

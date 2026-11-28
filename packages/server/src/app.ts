@@ -83,6 +83,7 @@ import { bearerAuth, hostOriginGuard } from "./guard";
 import { jsonBodyLimit, securityHeaders } from "./headers";
 import { registerReferenceRoutes } from "./references";
 import { registerSystemRoutes } from "./system";
+import { registerWorkspaceRoutes } from "./workspace";
 import { serveWeb } from "./static";
 
 export interface AppOptions {
@@ -137,6 +138,8 @@ const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503>> = {
   "reference-not-found": 404,
   "reference-conflict": 409,
   "reference-unavailable": 503,
+  "workspace-not-found": 404,
+  "workspace-conflict": 409,
   "account-not-found": 404,
   "account-exists": 409,
   "account-conflict": 409,
@@ -364,6 +367,7 @@ export function createApp(opts: AppOptions): Hono {
   });
 
   registerReferenceRoutes(app, { home, capture: opts.captureScreenshot });
+  registerWorkspaceRoutes(app, { home });
 
   // ---- skills ---------------------------------------------------------------
   const scopeOf = (c: Context): SkillScope => {

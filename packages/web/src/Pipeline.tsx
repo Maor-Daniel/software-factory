@@ -5,6 +5,7 @@ import { EnableRealWorkersDialog } from "./EnableRealWorkersDialog";
 import { FirstMatePanel } from "./FirstMatePanel";
 import { ItemDialog } from "./ItemDialog";
 import { NewItemDialog } from "./NewItemDialog";
+import { hashParam } from "./search-ui";
 import { attentionCount, firstMateLabel } from "./first-mate-ui";
 import { ProjectDialog } from "./ProjectDialog";
 import { SetupMissionsDialog } from "./SetupMissionsDialog";
@@ -24,7 +25,7 @@ export function Pipeline() {
   const [project, setProject] = useState("");
   const [missions, setMissions] = useState<MissionsInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(() => hashParam("item") || null);
   const [creating, setCreating] = useState(false);
   const [enabling, setEnabling] = useState(false);
   const [addingProject, setAddingProject] = useState(false);

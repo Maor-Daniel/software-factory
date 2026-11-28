@@ -3,7 +3,7 @@ import { parse, stringify } from "yaml";
 import { FactoryError } from "./errors";
 import { atomicWrite } from "./fsx";
 import type { FactoryHome } from "./home";
-import { type MissionsSettings, type Settings, SettingsSchema } from "./schemas";
+import { type MissionsSettings, type SearchSettings, type Settings, SettingsSchema } from "./schemas";
 
 const FILE = ["config", "settings.yaml"] as const;
 
@@ -34,6 +34,7 @@ export async function updateMissionsSettings(home: FactoryHome, patch: Partial<M
 export interface SettingsPatch {
   port?: number;
   missions?: { permission_mode?: "auto"; real_workers_confirmed?: false; supervision?: "factory" };
+  search?: Partial<SearchSettings>;
 }
 
 export async function updateSettings(home: FactoryHome, patch: SettingsPatch): Promise<Settings> {
@@ -49,6 +50,7 @@ export async function updateSettings(home: FactoryHome, patch: SettingsPatch): P
     ...current,
     ...(patch.port !== undefined ? { port: patch.port } : {}),
     missions: { ...current.missions, ...(patch.missions ?? {}) },
+    search: { ...current.search, ...(patch.search ?? {}) },
   });
   await atomicWrite(home.resolve(...FILE), stringify(next));
   return next;

@@ -8,6 +8,7 @@ import {
   type DetectOptions,
   ExportBlockedError,
   type FactoryHome,
+  SEARCH_SOURCES,
   exportHome,
   pinTools,
   previewExport,
@@ -32,6 +33,15 @@ const SettingsBody = z
     port: z.number().int().min(1024).max(65535).optional(),
     // Only the safer direction is accepted here. See updateSettings.
     missions: z.object({ permission_mode: z.literal("auto").optional(), real_workers_confirmed: z.literal(false).optional(), supervision: z.literal("factory").optional() }).strict().optional(),
+    search: z
+      .object({
+        sources: z.array(z.enum(SEARCH_SOURCES)).min(1).optional(),
+        sort: z.enum(["relevance", "newest"]).optional(),
+        limit: z.number().int().min(1).max(50).optional(),
+        include_bodies: z.boolean().optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -47,7 +57,7 @@ export function registerSystemRoutes(app: Hono, opts: SystemRoutesOptions): void
 
   const settingsView = async () => {
     const s = await readSettings(home);
-    return { port: s.port, missions: s.missions, home: home.root, version: opts.version };
+    return { port: s.port, missions: s.missions, search: s.search, home: home.root, version: opts.version };
   };
 
   app.get("/api/settings", async (c) => c.json(await settingsView()));

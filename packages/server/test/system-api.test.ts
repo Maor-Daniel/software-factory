@@ -49,6 +49,7 @@ describe("settings", () => {
     expect(json).toEqual({
       port: 4400,
       missions: { harness: "claude", real_workers_confirmed: false, permission_mode: "auto", supervision: "factory" },
+      search: { sources: ["projects", "items", "references", "workspace", "skills"], sort: "relevance", limit: 20, include_bodies: true },
       home: home.root,
       version: "9.9.9",
     });

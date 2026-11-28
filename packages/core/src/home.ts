@@ -27,6 +27,7 @@ const LAYOUT_DIRS = [
   "skills/projects",
   "projects",
   "references/files",
+  "workspace",
   "ledger",
   ".cache",
   ".local",

@@ -1,12 +1,14 @@
-import type { ExportPreview, ToolRow } from "@factory/core";
+import type { ExportPreview, SearchSettings, SearchSource, ToolRow } from "@factory/core";
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, api, fetchBlob, send } from "./api";
+import { ALL_SOURCES, SOURCE_LABEL } from "./search-ui";
 import { LEFT_OUT_REASON, TOOL_LABEL, TOOL_STATE, canPin, exportFileName, parsePort, partLabel, saveBlob, sortParts } from "./settings-ui";
 import { errorMessage, formatBytes } from "./skills-ui";
 
 interface SettingsView {
   port: number;
   missions: { harness: string; real_workers_confirmed: boolean; permission_mode: "auto" | "skip-permissions" };
+  search: SearchSettings;
   home: string;
   version: string;
 }
@@ -62,6 +64,8 @@ export function Settings() {
       <ExportCard preview={preview} onError={(t) => say("error", t)} onDone={(t) => say("success", t)} />
       <ToolsCard rows={tools} onChanged={(rows) => setTools(rows)} onError={(t) => say("error", t)} onDone={(t) => say("success", t)} />
       {settings ? <SettingsCard settings={settings} onChanged={(s) => setSettings(s)} onError={(t) => say("error", t)} onDone={(t) => say("success", t)} /> : null}
+
+      {settings ? <SearchCard settings={settings} onChanged={(s) => setSettings(s)} onError={(t) => say("error", t)} onDone={(t) => say("success", t)} /> : null}
 
       {toast ? (
         <div className="toast toast-end z-50">
@@ -262,6 +266,69 @@ function ToolsCard({ rows, onChanged, onError, onDone }: { rows: ToolRow[] | nul
           </div>
         </>
       )}
+    </section>
+  );
+}
+
+/** How the site-wide search behaves: where it looks, how it orders results, and how many it shows. Saved in config/settings.yaml. */
+function SearchCard({ settings, onChanged, onError, onDone }: { settings: SettingsView; onChanged(s: SettingsView): void; onError(t: string): void; onDone(t: string): void }) {
+  const [draft, setDraft] = useState<SearchSettings>(settings.search);
+  const [busy, setBusy] = useState(false);
+  const toggle = (s: SearchSource) => setDraft({ ...draft, sources: draft.sources.includes(s) ? draft.sources.filter((x) => x !== s) : [...draft.sources, s] });
+  const same = JSON.stringify(draft) === JSON.stringify(settings.search);
+
+  async function save() {
+    setBusy(true);
+    try {
+      const next = await send<SettingsView>("PUT", "/api/settings", { search: draft });
+      onChanged(next);
+      setDraft(next.search);
+      onDone("Search preferences saved");
+    } catch (err) {
+      onError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className={CARD} aria-labelledby="search-title">
+      <div>
+        <h2 id="search-title" className="text-lg font-semibold">
+          Search
+        </h2>
+        <p className="text-sm opacity-70">What the search box (press / or Ctrl+K) looks in, and how it answers.</p>
+      </div>
+      <fieldset className="flex flex-wrap gap-x-5 gap-y-2">
+        <legend className="mb-1 text-sm font-medium">Look in</legend>
+        {ALL_SOURCES.map((s) => (
+          <label key={s} className="flex cursor-pointer items-center gap-2 text-sm">
+            <input type="checkbox" className="checkbox checkbox-sm" checked={draft.sources.includes(s)} onChange={() => toggle(s)} />
+            {SOURCE_LABEL[s]}
+          </label>
+        ))}
+      </fieldset>
+      <div className="flex flex-wrap items-center gap-4">
+        <label className="flex items-center gap-2 text-sm">
+          Order
+          <select className="select select-sm" value={draft.sort} onChange={(e) => setDraft({ ...draft, sort: e.target.value === "newest" ? "newest" : "relevance" })}>
+            <option value="relevance">Best match</option>
+            <option value="newest">Newest</option>
+          </select>
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          Results
+          <input type="number" min={1} max={50} className="input input-sm w-20" value={draft.limit} onChange={(e) => setDraft({ ...draft, limit: Math.min(50, Math.max(1, Math.trunc(Number(e.target.value)) || 1)) })} />
+        </label>
+        <label className="flex cursor-pointer items-center gap-2 text-sm">
+          <input type="checkbox" className="checkbox checkbox-sm" checked={draft.include_bodies} onChange={(e) => setDraft({ ...draft, include_bodies: e.target.checked })} />
+          Search inside plans, notes and skill text
+        </label>
+      </div>
+      <p className="text-xs opacity-60">Activity is off by default. Turn it on to find what the factory did.</p>
+      <button type="button" className="btn btn-sm" disabled={busy || same || draft.sources.length === 0} onClick={() => void save()}>
+        Save
+      </button>
     </section>
   );
 }
