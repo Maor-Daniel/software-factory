@@ -18,6 +18,8 @@ export interface BriefInput {
   plan: string | null;
   /** For a scout asked to revise a plan the person has read: their comments, and the plan they were about. */
   revision?: { feedback: string; plan: string | null };
+  /** For a build worker started for a later round, after the earlier one was merged and torn down: what is being asked now, and the PR it follows. */
+  followUp?: { request: string; pr: string | null };
 }
 
 /**
@@ -135,6 +137,17 @@ export function buildBrief(input: BriefInput): { taskText: string; specText: str
     );
     if (input.plan) {
       parts.push(`### Approved plan\n${neutralizeForBrief(clip(input.plan.trim(), MAX_PLAN_CHARS))}\n`);
+    }
+    if (input.followUp) {
+      parts.push(
+        [
+          "### Follow-up request",
+          "An earlier worker already did the plan above, and its work was merged. You have no memory of it and your branch starts from the updated default branch.",
+          ...(input.followUp.pr ? [`The merged pull request: ${oneLine(input.followUp.pr, 200)}`] : []),
+          "The captain now asks for these changes on top of it. Do exactly this, not the whole plan again:",
+          neutralizeForBrief(clip(input.followUp.request.trim(), MAX_PLAN_CHARS)),
+        ].join("\n") + "\n",
+      );
     }
   }
   const refs = referencesSection(input.references);

@@ -35,6 +35,18 @@ export function canRestartPlan(current: StageId | null, status: StageStatus | un
   return current === "plan" && (status === "running" || status === "needs-human");
 }
 
+/** More changes can be asked for once the PR is ready to merge or merged, and not while the item is rejected. */
+export function canContinue(mergeStatus: StageStatus | undefined, stopped: boolean | undefined): boolean {
+  return !stopped && (mergeStatus === "awaiting-approval" || mergeStatus === "done");
+}
+
+/** What the person is told about where their request for changes goes. */
+export function continueHint(mergeStatus: StageStatus | undefined): string {
+  return mergeStatus === "done"
+    ? "The PR is merged and its worker is gone, so a new worker starts from the updated main branch. It is given the plan, the merged PR and your request, but it does not remember the first round."
+    : "The worker is still on this branch, so it makes the changes and updates the same PR. Build, Gate and PR & CI run again before you can merge.";
+}
+
 /** What the person is told before an item is deleted, by how far it got. */
 export function deleteWarning(current: StageId | null, planStatus: StageStatus | undefined): string {
   if (current === null) return "Removes the factory's record only. The merged change stays.";

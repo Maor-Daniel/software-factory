@@ -129,6 +129,11 @@ Things to know:
   That is how a scout picks up something that was missing when it was first briefed, such as Lavish.
   It only works on the Plan stage while its scout is working or waiting for you, because a scout reads the code and changes none of it.
   It checks that a new scout can start before it stops the old one, and if the new one still cannot start, the plan shows as failed and Start plan goes on from there.
+- Once the PR is ready to merge or merged, the open item has an Ask for changes box, for when you want something changed by the same work.
+  Your request starts the next round, which runs Build, Gate, PR and CI and Merge again, and the item shows which round it is on.
+  Before the merge the same worker updates the same PR.
+  After the merge a new worker starts from the updated main branch, and is given the plan, the merged PR and your request, but does not remember the first round.
+  It is not offered on a rejected item.
 - `missions setup` is a deliberate step, because firstmate is third-party code that the factory will run.
   The button asks first, and shows where it downloads from, which commit and into which folder.
   It only downloads after you tick that you understand, and two clicks at once start one download.

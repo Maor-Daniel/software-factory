@@ -208,6 +208,7 @@ const ApproveBody = z.object({ stage: Stage }).strict();
 const RejectBody = z.object({ stage: Stage, reason: z.string().max(500).optional() }).strict();
 const ReopenBody = z.object({ stage: Stage }).strict();
 const SteerBody = z.object({ text: z.string().min(1).max(4000), answers_gate: z.boolean().optional() }).strict();
+const ContinueBody = z.object({ text: z.string().trim().min(1).max(4000) }).strict();
 const ControlBody = z.object({ action: z.enum(["interrupt", "exit", "relaunch"]) }).strict();
 const ScreenAnswerBody = z.object({ dialog: z.string().min(1).max(64), option: z.string().min(1).max(300) }).strict();
 const ActivityQuery = z.object({
@@ -563,6 +564,12 @@ export function createApp(opts: AppOptions): Hono {
     const { text, answers_gate } = await body(c, SteerBody);
     await pipeline.steer(c.req.param("id"), text, { answersGate: answers_gate });
     return c.json({ ok: true });
+  });
+
+  // Asks for more changes once the PR is ready to merge or merged: the item runs Build, Gate, PR & CI and Merge again as the next round.
+  app.post("/api/items/:id/continue", async (c) => {
+    const { text } = await body(c, ContinueBody);
+    return c.json(await pipeline.continueItem(c.req.param("id"), text));
   });
 
   // A tail of the worker's terminal. It is verbatim worker output, so it is sent as plain text for the UI to show as text only.

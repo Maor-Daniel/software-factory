@@ -17,7 +17,7 @@ import { type BriefReference, buildBrief } from "./brief";
 import { type BoardPrompt, type LavishOptions, feedbackText, findPlanPage, isApproval, openInLavish, parsePollOutput, planTaskDir, pollPlanPage, replyOnPlanPage } from "./planpage";
 import path from "node:path";
 import { type DeliveryMode, type Effect, deriveFromLedger } from "./derive";
-import { foldEvents } from "./engine";
+import { checkEvent, foldEvents } from "./engine";
 import {
   type NewItem,
   appendStageEvents,
@@ -68,6 +68,8 @@ export interface ItemSummary {
   stages: ItemState["stages"];
   pr: string | null;
   stopped: boolean;
+  /** 1 for the first pass, higher once changes were asked for after CI/CD. */
+  round: number;
 }
 
 export interface ItemView {
@@ -121,7 +123,18 @@ function summarize(item: WorkItem, state: ItemState): ItemSummary {
     stages: state.stages,
     pr: state.pr,
     stopped: state.stopped,
+    round: state.round,
   };
+}
+
+/** What a worker that is still running is told when the person asks for more changes on the same branch and PR. */
+export function followUpText(round: number, request: string): string {
+  return [
+    `The captain read your PR and asks for more changes (round ${round}). Make them on this same branch, so the same PR is updated:`,
+    request,
+    "",
+    "Run /no-mistakes on your branch again when you are done, escalate every ask-user finding as needs-decision, and never pass --yes. Report done with the PR URL once checks are green.",
+  ].join("\n");
 }
 
 /**
@@ -262,7 +275,8 @@ export class PipelineService {
     const item = await this.load(id);
     await serial(itemQueueKey(this.home, id), async () => {
       const state = foldEvents(await readStagesConfig(this.home), await readStageEvents(this.home, item));
-      const named = new Set<string>([taskIdFor(id, "plan"), taskIdFor(id, "build")]);
+      const named = new Set<string>([taskIdFor(id, "plan")]);
+      for (let round = 1; round <= state.round; round++) named.add(taskIdFor(id, "build", round));
       for (const s of Object.values(state.stages)) if (s.task) named.add(s.task);
       const running = new Set((await this.deps.runner.snapshot()).tasks.map((row) => row.id));
       for (const task of named) if (running.has(task)) await this.deps.runner.retire(task);
@@ -335,6 +349,45 @@ export class PipelineService {
       await appendStageEvents(this.home, item, [{ type: "note", text: (opts.note ?? (opts.answersGate ? GATE_ANSWER_NOTE : MESSAGE_NOTE)).slice(0, 500) }]);
     });
     this.publish(item);
+  }
+
+  /**
+   * Ask for more changes once the PR is ready to merge or merged, and run Build, Gate, PR & CI and Merge again as the next round.
+   * Before the merge the worker is still there, so it is told on its own branch and the same PR is updated. After the merge it is gone, so a new
+   * worker starts from the updated default branch with the plan, the merged PR and this request. Nothing is recorded when the worker cannot be reached.
+   */
+  async continueItem(id: string, text: string): Promise<ItemView> {
+    const request = text.trim();
+    if (request === "") throw new FactoryError("pipeline-invalid", "Say what should change");
+    const item = await this.load(id);
+    return serial(itemQueueKey(this.home, id), async () => {
+      await assertItemExists(this.home, item);
+      const config = await readStagesConfig(this.home);
+      const state = foldEvents(config, await readStageEvents(this.home, item));
+      const round = state.round + 1;
+      const merged = state.stages.merge.status === "done";
+      const task = merged ? taskIdFor(item.id, "build", round) : (state.stages.build.task ?? taskIdFor(item.id, "build", state.round));
+      const problem = checkEvent(config, state, { type: "round.started", round, task });
+      if (problem) throw new FactoryError("pipeline-invalid", problem);
+      if (merged) {
+        const blocking = (await this.deps.runner.preflight()).filter((c) => c.required && !c.ok);
+        if (blocking.length > 0) throw new FactoryError("missions-unavailable", `A new worker cannot start: ${blocking.map((c) => c.detail).join("; ")}`);
+      }
+      await writeItemFile(this.home, item, `requests/${round}.md`, `${request}\n`);
+      if (merged) await this.dispatch(item, "build", task, undefined, { request, pr: state.pr });
+      else await this.deps.runner.steer(task, followUpText(round, request));
+      await appendStageEvents(
+        this.home,
+        item,
+        [
+          { type: "round.started", round, task },
+          { type: "note", text: merged ? `Asked for changes (round ${round}): a new worker started from the updated default branch` : `Asked for changes (round ${round}): sent to the worker, same branch and PR` },
+        ],
+        { strict: true },
+      );
+      this.publish(item);
+      return this.view(item);
+    });
   }
 
   async peek(id: string, lines?: number): Promise<string> {
@@ -544,9 +597,10 @@ export class PipelineService {
     const item = await this.load(id);
     const state = foldEvents(await readStagesConfig(this.home), await readStageEvents(this.home, item));
     const stage = state.current;
+    if (!stage) throw new FactoryError("pipeline-invalid", "The pipeline is finished and no worker is running. Ask for changes to start another round");
     const role = stage === "plan" ? "plan" : "build";
     const task = (stage && state.stages[stage].task) || taskIdFor(item.id, role);
-    if (!stage || state.stages[stage].status === "pending" || state.stages[stage].status === "awaiting-approval") {
+    if (state.stages[stage].status === "pending" || state.stages[stage].status === "awaiting-approval") {
       throw new FactoryError("pipeline-invalid", "No worker is running for this item yet");
     }
     return { task, state };
@@ -554,12 +608,18 @@ export class PipelineService {
 
   // ---- dispatch and effects -------------------------------------------------------------------------------------
 
-  private async dispatch(item: WorkItem, role: "plan" | "build", task: string, revision?: { feedback: string; plan: string | null }): Promise<void> {
+  private async dispatch(
+    item: WorkItem,
+    role: "plan" | "build",
+    task: string,
+    revision?: { feedback: string; plan: string | null },
+    followUp?: { request: string; pr: string | null },
+  ): Promise<void> {
     const project = await this.project(item.project);
     const references = await this.referencesFor(item);
     const skills = await this.skillsFor(item, project);
     const plan = role === "build" ? await readItemFile(this.home, item, "plan.md") : null;
-    const { taskText, specText } = buildBrief({ item, role, references, skills, plan, revision });
+    const { taskText, specText } = buildBrief({ item, role, references, skills, plan, revision, followUp });
     await writeItemFile(this.home, item, "brief.md", `${taskText}\n\n---\n\n${specText}\n`);
     try {
       await this.deps.runner.dispatch({ task, role, project, taskText, specText });
@@ -694,6 +754,9 @@ export class PipelineService {
           const config = await readStagesConfig(this.home);
           const events = await readStageEvents(this.home, item);
           const state = foldEvents(config, events);
+          // A later round has its own worker, or the same one told to go on. Records of an earlier worker say nothing about it, and the snapshot's reading of
+          // a worker that was reused still says "done" from the round before, which must not finish the new round.
+          if (ref.role === "build" && state.round > 1 && (rec.task !== state.stages.build.task || (rec.replay === true && ref.round < state.round))) return [];
           const derived = deriveFromLedger({ config, mode: mode as DeliveryMode }, state, ref.role, rec);
           const toWrite: StageEventInput[] = [...derived.events];
           // The first mate is told not to answer a worker, and the factory sends every answer itself. A question that was closed with no answer of
