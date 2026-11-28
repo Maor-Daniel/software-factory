@@ -61,10 +61,24 @@ export const MissionsSettingsSchema = z.object({
 });
 export type MissionsSettings = z.infer<typeof MissionsSettingsSchema>;
 
+export const SEARCH_SOURCES = ["projects", "items", "references", "workspace", "skills", "activity"] as const;
+export type SearchSource = (typeof SEARCH_SOURCES)[number];
+
+/** What the site-wide search looks in, how it orders results and how many it returns. Old settings files without it get these defaults. */
+export const SearchSettingsSchema = z.object({
+  sources: z.array(z.enum(SEARCH_SOURCES)).default(["projects", "items", "references", "workspace", "skills"]),
+  sort: z.enum(["relevance", "newest"]).default("relevance"),
+  limit: z.number().int().min(1).max(50).default(20),
+  /** Look inside plan and brief text, notes and SKILL.md, not only titles and tags. */
+  include_bodies: z.boolean().default(true),
+});
+export type SearchSettings = z.infer<typeof SearchSettingsSchema>;
+
 export const SettingsSchema = z.object({
   port: z.number().int().min(1024).max(65535).default(4400),
   agents: z.array(z.enum(AGENTS)).min(1).default(["claude"]),
   missions: MissionsSettingsSchema.default({ harness: "claude", real_workers_confirmed: false, permission_mode: "auto", supervision: "factory" }),
+  search: SearchSettingsSchema.default({ sources: ["projects", "items", "references", "workspace", "skills"], sort: "relevance", limit: 20, include_bodies: true }),
 });
 export type Settings = z.infer<typeof SettingsSchema>;
 

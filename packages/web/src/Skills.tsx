@@ -1,5 +1,6 @@
 import type { Inventory, SkillRow, SkillScope } from "@factory/core";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { hashParam } from "./search-ui";
 import { api, send } from "./api";
 import { ImportSkillDialog } from "./ImportSkillDialog";
 import { NewSkillDialog } from "./NewSkillDialog";
@@ -15,7 +16,7 @@ export function Skills() {
   const [inv, setInv] = useState<Inventory | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [scope, setScope] = useState<SkillScope>({ kind: "global" });
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(() => hashParam("q"));
   const [open, setOpen] = useState<{ scope: SkillScope; name: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);

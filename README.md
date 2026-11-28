@@ -409,6 +409,20 @@ How often GitHub is asked:
   The timeline keeps showing what was read before.
 - Each repository shows whether it is up to date, rate limited, not readable because `gh` is signed out or missing, not found, or not on GitHub.
 
+## Workspace and search
+
+The Workspace page is a notebook for work that is not code: research, presentations, things you are learning.
+An entry has a title, a kind, a status, tags and Markdown notes, kept in `workspace/<id>/` in the factory home, so it travels with an export.
+Notes are scanned for secrets when you save, and a save over a newer one from another tab is refused.
+An entry can link to references and to work items, and **Send to pipeline** opens the new item form already filled from it and links the item it makes.
+The kind, status, sort and "search inside notes" choices on that page are kept in your browser only.
+
+The search box (`/` or Ctrl/Cmd+K) looks across projects, work items (and their brief and plan text), references, workspace entries and skills.
+Every word has to match. A title counts most, then a tag, then the text.
+It never reads `.secret`, `.local`, `.cache` or the first mate's files, and results are shown as plain text.
+Where it looks, the order, the number of results and whether it reads inside text are set under Export & settings, and kept in `config/settings.yaml` under `search:`.
+Activity is off by default.
+
 ## References
 
 The References page is a library of pages, designs, decks and files you like.
@@ -499,6 +513,7 @@ Pinned tool versions:
 Settings:
 
 - The page can change the port, which is used the next time the factory starts.
+- It also sets what the search looks in (see Workspace and search).
 - It can also make the factory safer: turn real workers off again, and go back to Claude Code's own permission prompts.
 - It cannot turn real workers on, skip permission prompts or change the worker program.
   The first two go through the warning on the Pipeline page, and the last is only set by editing `config/settings.yaml`, because it decides what runs unattended.

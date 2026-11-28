@@ -1,6 +1,7 @@
 import type { Reference } from "@factory/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { send } from "./api";
+import { hashParam } from "./search-ui";
 import { ReferenceDialog, loadReferences } from "./ReferenceDialog";
 import { KIND_LABEL, KIND_OPTIONS, allTags, filterRefs, hostOf, newestFirst, openReferenceFile, pictureOf, safeHttpUrl } from "./references-ui";
 import { errorMessage, formatBytes } from "./skills-ui";
@@ -18,7 +19,7 @@ interface Toast {
 export function References() {
   const [data, setData] = useState<Data | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(() => hashParam("q"));
   const [tag, setTag] = useState("");
   const [kind, setKind] = useState("");
   const [dialog, setDialog] = useState<{ kind: "add" } | { kind: "edit"; ref: Reference } | null>(null);
