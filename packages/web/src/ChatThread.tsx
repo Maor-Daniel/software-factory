@@ -155,7 +155,7 @@ export function ChatThread({ entry, id, directory, tick, onError }: { entry: str
   }
 
   function discard() {
-    if (pending) setText((cur) => (cur === "" ? pending.text : cur));
+    if (pending) setText((cur) => (cur === "" ? pending.text : `${pending.text}\n${cur}`));
     setPending(null);
     box.current?.focus();
   }
