@@ -1,5 +1,5 @@
 import type { FirstMateView, ItemSummary, MissionsSettings, PreflightCheck, Project } from "@factory/core";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, send } from "./api";
 import { EnableRealWorkersDialog } from "./EnableRealWorkersDialog";
 import { FirstMatePanel } from "./FirstMatePanel";
@@ -9,7 +9,7 @@ import { hashParam } from "./search-ui";
 import { attentionCount, firstMateLabel } from "./first-mate-ui";
 import { ProjectDialog } from "./ProjectDialog";
 import { SetupMissionsDialog } from "./SetupMissionsDialog";
-import { BOARD_STAGES, STAGE_TITLE, STATUS, onItemEvents, safePrUrl } from "./pipeline-ui";
+import { BOARD_STAGES, STAGE_TITLE, STATUS, filterItemsByTitle, onItemEvents, safePrUrl } from "./pipeline-ui";
 import { errorMessage } from "./skills-ui";
 
 interface MissionsInfo {
@@ -23,6 +23,7 @@ export function Pipeline() {
   const [items, setItems] = useState<ItemSummary[] | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [project, setProject] = useState("");
+  const [query, setQuery] = useState("");
   const [missions, setMissions] = useState<MissionsInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(() => hashParam("item") || null);
@@ -77,8 +78,10 @@ export function Pipeline() {
 
   const blocking = missions?.checks.filter((c) => c.required && !c.ok && c.id !== "real-workers") ?? [];
   const needsConsent = missions?.checks.find((c) => c.id === "real-workers" && !c.ok);
-  const active = (items ?? []).filter((i) => i.current !== null);
-  const finished = (items ?? []).filter((i) => i.current === null);
+  const shown = useMemo(() => filterItemsByTitle(items ?? [], query), [items, query]);
+  const active = shown.filter((i) => i.current !== null);
+  const finished = shown.filter((i) => i.current === null);
+  const noMatch = items !== null && query.trim() !== "" && shown.length === 0;
 
   return (
     <div className="space-y-5">
@@ -88,6 +91,14 @@ export function Pipeline() {
           <p className="text-sm opacity-70">Work items move left to right. You approve the plan and the merge.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="search"
+            className="input input-sm w-full sm:w-56"
+            placeholder="Search items"
+            aria-label="Search items by title"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
           <select className="select select-sm" aria-label="Filter by project" value={project} onChange={(e) => setProject(e.target.value)}>
             <option value="">All projects</option>
             {projects.map((p) => (
@@ -159,6 +170,8 @@ export function Pipeline() {
           </button>
         </div>
       ) : null}
+
+      {noMatch ? <div className="py-2 text-center text-sm opacity-60">No items match "{query.trim()}".</div> : null}
 
       {items !== null ? (
         <div>
