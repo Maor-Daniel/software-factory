@@ -255,8 +255,9 @@ function EntryPage({ entry: id, onClose, onSaved, onDeleted }: PageProps) {
           Save
         </button>
       </header>
-      <form id="entry-form" className={`grid gap-4 ${view ? "lg:grid-cols-2 lg:items-start" : "max-w-3xl"}`} onSubmit={(e) => void save(e)}>
-        <div className="flex flex-col gap-4">
+      <div className={`grid gap-4 ${view ? "lg:grid-cols-2 lg:items-start" : "max-w-3xl"}`}>
+        {/* Only the entry fields live in the form: chats, interview etc. have their own forms, and forms cannot nest. */}
+        <form id="entry-form" className="flex flex-col gap-4" onSubmit={(e) => void save(e)}>
           <label className="form-control w-full">
             <span className="mb-1 block text-sm font-medium">Title</span>
             <input className="input w-full" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} required />
@@ -281,7 +282,7 @@ function EntryPage({ entry: id, onClose, onSaved, onDeleted }: PageProps) {
             <span className="mb-1 block text-sm font-medium">Notes (Markdown)</span>
             <MarkdownEditor value={notes} onChange={setNotes} label="Notes" startEditing={!view} />
           </div>
-        </div>
+        </form>
         {view ? (
           <div className="flex flex-col gap-4 [&>section]:rounded-box [&>section]:bg-base-100 [&>section]:p-4 [&>section]:shadow">
           {view ? (
@@ -379,7 +380,7 @@ function EntryPage({ entry: id, onClose, onSaved, onDeleted }: PageProps) {
             {error}
           </div>
         ) : null}
-      </form>
+      </div>
       {sending && view ? (
         <NewItemDialog
           projects={projects}
