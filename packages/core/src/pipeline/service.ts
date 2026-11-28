@@ -6,6 +6,7 @@ import type { FactoryHome } from "../home";
 import type { LedgerRecord } from "../missions/firstmate/records";
 import { recordsFromSnapshotRow } from "../missions/firstmate/snapshot";
 import type { Board } from "../missions/firstmate/board";
+import type { CleanupResult } from "../missions/cleanup";
 import type { TidyOutcome, TidyReason } from "../missions/housekeeping";
 import type { MissionRunner, PreflightCheck } from "../missions/types";
 import { listProjects } from "../projects";
@@ -95,6 +96,8 @@ export interface PipelineDeps {
   sleep?: (ms: number) => Promise<void>;
   /** Asks the first mate to tear down what has finished. Left out, or answering "off", when the factory supervises the workers itself. */
   housekeeping?: { tidy(task: string, reason: TidyReason): Promise<TidyOutcome> };
+  /** Tears a finished worker down itself, to free its worktree. Used in place of asking the first mate, which may never get to it. */
+  cleanup?: { tidy(task: string, reason: TidyReason): Promise<CleanupResult | null> };
   /** How the lavish-axi tool is run, to open a finished plan page. Defaults to the one on the PATH. Tests give a stand-in script. */
   lavish?: LavishOptions;
 }
@@ -718,8 +721,9 @@ export class PipelineService {
 
   /** Asks the first mate to tear down a finished worker, when one supervises, and says so in the item's log. */
   private async tidy(item: WorkItem, task: string, reason: TidyReason): Promise<void> {
-    if (!this.deps.housekeeping) return;
     const what = reason === "plan-saved" ? "finished scout" : "merged worker";
+    if (this.deps.cleanup) return this.cleanUp(item, task, what, reason);
+    if (!this.deps.housekeeping) return;
     try {
       if ((await this.deps.housekeeping.tidy(task, reason)) === "asked") {
         await appendStageEvents(this.home, item, [{ type: "note", text: `Asked the first mate to tear down the ${what}` }]);
@@ -727,6 +731,38 @@ export class PipelineService {
     } catch {
       await appendStageEvents(this.home, item, [{ type: "note", text: `Could not ask the first mate to tear down the ${what}. It stays until it is torn down` }]);
     }
+  }
+
+  /** Workers being torn down right now, so a look at the item while one is under way does not start it twice. */
+  private readonly cleaning = new Set<string>();
+
+  /**
+   * Tears the worker down in the background and says how it went in the item's log. A teardown takes seconds and must not hold up the ledger,
+   * and one that firstmate refuses, such as a worktree with work that has not landed, is said once and left for a person to decide.
+   */
+  private cleanUp(item: WorkItem, task: string, what: string, reason: TidyReason): void {
+    if (this.cleaning.has(task)) return;
+    this.cleaning.add(task);
+    void (async () => {
+      try {
+        const result = await this.deps.cleanup?.tidy(task, reason);
+        if (!result) return;
+        const text =
+          result.outcome === "done"
+            ? `Tore down the ${what}, which frees its worktree`
+            : result.repeated
+              ? null
+              : `Could not tear down the ${what} yet, so it keeps its worktree: ${result.why}`.slice(0, 500);
+        if (text) {
+          await appendStageEvents(this.home, item, [{ type: "note", text }]);
+          this.publish(item);
+        }
+      } catch {
+        // The item was deleted meanwhile, or its log cannot be written. The next look at it tries again.
+      } finally {
+        this.cleaning.delete(task);
+      }
+    })();
   }
 
   // ---- following firstmate ---------------------------------------------------------------------------------------
@@ -793,7 +829,7 @@ export class PipelineService {
    * off at the time, and work that finished before a first mate was turned on, are caught here. A note that was sent is not sent twice.
    */
   private async tidyFinished(tasks: string[]): Promise<void> {
-    if (!this.deps.housekeeping) return;
+    if (!this.deps.housekeeping && !this.deps.cleanup) return;
     for (const task of tasks) {
       const ref = parseTaskId(task);
       if (!ref) continue;

@@ -9,6 +9,7 @@ import {
   OUTSIDE_ANSWER_NOTE,
   type DispatchRequest,
   type FleetSnapshot,
+  type CleanupResult,
   type LavishOptions,
   type LedgerRecord,
   type MissionRunner,
@@ -122,7 +123,19 @@ class FakeHousekeeping {
   }
 }
 
-async function setup(opts: { housekeeping?: boolean; lavish?: LavishOptions } = {}) {
+/** Tears finished workers down, as the real one does, and says what it was asked. A test can make it slow, or make firstmate refuse. */
+class FakeCleanup {
+  calls: [string, TidyReason][] = [];
+  next: CleanupResult | null = { outcome: "done" };
+  hold: Promise<void> | null = null;
+  async tidy(task: string, reason: TidyReason): Promise<CleanupResult | null> {
+    this.calls.push([task, reason]);
+    await this.hold;
+    return this.next;
+  }
+}
+
+async function setup(opts: { housekeeping?: boolean; cleanup?: boolean; lavish?: LavishOptions } = {}) {
   const base = await tempDir();
   const home = await FactoryHome.init(path.join(base, "home"));
   await saveProject(home, { name: "acme-web", remote: "git@github.com:acme/web.git" });
@@ -130,6 +143,7 @@ async function setup(opts: { housekeeping?: boolean; lavish?: LavishOptions } = 
   const runner = new FakeRunner();
   const published: PipelineEvent[] = [];
   const housekeeping = new FakeHousekeeping();
+  const cleanup = new FakeCleanup();
   const service = new PipelineService({
     home,
     runner,
@@ -137,9 +151,10 @@ async function setup(opts: { housekeeping?: boolean; lavish?: LavishOptions } = 
     publish: (e) => published.push(e),
     sleep: async () => {},
     ...(opts.housekeeping ? { housekeeping } : {}),
+    ...(opts.cleanup ? { cleanup } : {}),
     ...(opts.lavish ? { lavish: opts.lavish } : {}),
   });
-  return { base, home, runner, service, published, housekeeping };
+  return { base, home, runner, service, published, housekeeping, cleanup };
 }
 
 let ts = 1_795_600_000;
@@ -1515,5 +1530,95 @@ describe("Asking for changes after CI/CD", () => {
     const r = await ready();
     await r.service.reject(r.item.id, "merge");
     await expect(r.service.continueItem(r.item.id, "x")).rejects.toMatchObject({ code: "pipeline-invalid" });
+  });
+});
+
+describe("tearing down finished workers itself", () => {
+  const notes = async (ctx: Awaited<ReturnType<typeof setup>>, id: string) =>
+    (await readStageEvents(ctx.home, (await ctx.service.get(id)).item)).flatMap((e) => (e.type === "note" ? [e.text] : []));
+  const until = async (ok: () => Promise<boolean>) => {
+    for (let i = 0; i < 100 && !(await ok()); i++) await new Promise((r) => setTimeout(r, 25));
+  };
+  const hasNote = (ctx: Awaited<ReturnType<typeof setup>>, id: string, start: string) => async () => (await notes(ctx, id)).some((n) => n.startsWith(start));
+
+  async function toMerged(ctx: Awaited<ReturnType<typeof setup>>) {
+    const item = await toBuild(ctx);
+    await ctx.service.approve(item.id, "build");
+    const task = `${item.id}-build`;
+    await ctx.service.handleRecords([dispatched(task), status(task, "done", ` PR ${PR} checks green`), rec({ event: "task.pr_ready", task, pr: PR })]);
+    await ctx.service.approve(item.id, "merge");
+    return { item, task };
+  }
+
+  it("tears a scout down once its plan is saved, without holding up the ledger, and says so in the item's log", async () => {
+    const ctx = await setup({ cleanup: true });
+    let release = () => {};
+    ctx.cleanup.hold = new Promise<void>((r) => (release = r));
+    const { item } = await ctx.service.create(NEW);
+    await ctx.service.start(item.id);
+    await ctx.service.handleRecords([status(`${item.id}-plan`, "done", " plan written")]); // returns while the teardown is still under way
+    expect(statuses(await ctx.service.get(item.id))).toMatchObject({ plan: "done", build: "awaiting-approval" });
+    expect((await notes(ctx, item.id)).some((n) => n.startsWith("Tore down"))).toBe(false);
+
+    release();
+    await until(hasNote(ctx, item.id, "Tore down the finished scout, which frees its worktree"));
+    expect(ctx.cleanup.calls).toEqual([[`${item.id}-plan`, "plan-saved"]]);
+  });
+
+  it("tears the build worker down once its PR is merged, and says so", async () => {
+    const ctx = await setup({ cleanup: true });
+    const { item, task } = await toMerged(ctx);
+    expect(ctx.cleanup.calls.filter(([, r]) => r === "merged"), "not before the merge").toEqual([]);
+    await ctx.service.handleRecords([rec({ event: "task.merged", task, via: "pr", pr: PR })]);
+    await until(hasNote(ctx, item.id, "Tore down the merged worker, which frees its worktree"));
+    expect(ctx.cleanup.calls.filter(([, r]) => r === "merged")).toEqual([[task, "merged"]]);
+  });
+
+  it("says why firstmate held a worker, once, and says nothing when it was left alone for a while or held for the same reason", async () => {
+    const ctx = await setup({ cleanup: true });
+    ctx.cleanup.next = { outcome: "held", why: "fm-teardown.sh failed: unpushed commits: abc123", repeated: false };
+    const { item } = await ctx.service.create(NEW);
+    await ctx.service.start(item.id);
+    const task = `${item.id}-plan`;
+    await ctx.service.handleRecords([status(task, "done", " plan written")]);
+    await until(hasNote(ctx, item.id, "Could not tear down the finished scout yet"));
+    await new Promise((r) => setTimeout(r, 100)); // the note is written a moment before the teardown is marked finished
+    const said = (await notes(ctx, item.id)).filter((n) => n.startsWith("Could not tear down"));
+    expect(said).toEqual(["Could not tear down the finished scout yet, so it keeps its worktree: fm-teardown.sh failed: unpushed commits: abc123"]);
+
+    ctx.runner.snapshotRows = [{ id: task, kind: "scout" }];
+    ctx.cleanup.next = { outcome: "held", why: "fm-teardown.sh failed: unpushed commits: abc123", repeated: true };
+    await ctx.service.reconcile();
+    ctx.cleanup.next = null; // held a moment ago, so not tried
+    await ctx.service.reconcile();
+    await new Promise((r) => setTimeout(r, 100));
+    expect((await notes(ctx, item.id)).filter((n) => n.startsWith("Could not tear down"))).toHaveLength(1);
+    expect(ctx.cleanup.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("does not start a second teardown for a worker that is still being torn down", async () => {
+    const ctx = await setup({ cleanup: true });
+    let release = () => {};
+    ctx.cleanup.hold = new Promise<void>((r) => (release = r));
+    const { item } = await ctx.service.create(NEW);
+    await ctx.service.start(item.id);
+    const task = `${item.id}-plan`;
+    await ctx.service.handleRecords([status(task, "done", " plan written")]);
+    ctx.runner.snapshotRows = [{ id: task, kind: "scout" }];
+    await ctx.service.reconcile();
+    await ctx.service.reconcile();
+    expect(ctx.cleanup.calls).toEqual([[task, "plan-saved"]]);
+    release();
+    await until(hasNote(ctx, item.id, "Tore down the finished scout"));
+  });
+
+  it("does the tearing down itself, and does not also ask the first mate to", async () => {
+    const ctx = await setup({ cleanup: true, housekeeping: true });
+    const { item } = await ctx.service.create(NEW);
+    await ctx.service.start(item.id);
+    await ctx.service.handleRecords([status(`${item.id}-plan`, "done", " plan written")]);
+    await until(hasNote(ctx, item.id, "Tore down"));
+    expect(ctx.cleanup.calls).toHaveLength(1);
+    expect(ctx.housekeeping.calls).toEqual([]);
   });
 });

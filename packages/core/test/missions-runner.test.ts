@@ -364,6 +364,46 @@ describe("dispatch", () => {
     await expect(runner.dispatch(req(project))).resolves.toMatchObject({ window: expect.any(String) });
   });
 
+  /** A tmux that records what it is asked, and shows the text it is given as a window's screen. Returns a reader of the calls. */
+  async function recordingTmux(bin: string, screen = "") {
+    const log = path.join(bin, "tmux.log");
+    await writeFile(path.join(bin, "tmux"), `#!/bin/sh\necho "$@" >> '${log}'\ncase "$1" in capture-pane) printf '%s\\n' '${screen}' ;; esac\nexit 0\n`);
+    await chmod(path.join(bin, "tmux"), 0o755);
+    return async () => (await readFile(log, "utf8").catch(() => "")).split("\n").filter(Boolean);
+  }
+
+  it("closes the window a failed spawn leaves behind, and never the window of a task that has a record", async () => {
+    const { runner, project, fake } = await setup();
+    const calls = await recordingTmux(fake.bin);
+    await mkdir(path.join(runner.fmHome, "state"), { recursive: true });
+    await writeFile(path.join(runner.fmHome, "spawn-fail"), "");
+
+    await expect(runner.dispatch(req(project))).rejects.toMatchObject({ code: "mission-failed" });
+    const killed = (await calls()).filter((c) => c.startsWith("kill-window"));
+    expect(killed.length).toBeGreaterThan(0);
+    expect(new Set(killed)).toEqual(new Set(["kill-window -t =firstmate:=fm-w-0a1b2c3d-build"])); // an exact name, never a guess at a prefix
+
+    // A running worker has a record, so its window is not touched whatever happens to a try for the same task.
+    await writeFile(path.join(runner.fmHome, "state", "w-0a1b2c3d-plan.meta"), "window=firstmate:fm-w-0a1b2c3d-plan\n");
+    await expect(runner.dispatch(req(project, { task: "w-0a1b2c3d-plan", role: "plan" }))).rejects.toMatchObject({ code: "mission-failed" });
+    expect((await calls()).filter((c) => c.startsWith("kill-window") && c.includes("fm-w-0a1b2c3d-plan"))).toEqual([]);
+  });
+
+  it("says the worktree pool is full when the window of the spawn that failed says so, and keeps the plain failure otherwise", async () => {
+    const { runner, project, fake } = await setup();
+    await mkdir(runner.fmHome, { recursive: true });
+    await writeFile(path.join(runner.fmHome, "spawn-fail"), "");
+
+    await recordingTmux(fake.bin, "all 16 worktrees are in use or dirty (max_trees = 16). Run treehouse status to see details");
+    const full = await runner.dispatch(req(project)).catch((e: Error) => e);
+    expect(full).toMatchObject({ code: "missions-unavailable" });
+    expect((full as Error).message).toContain("All 16 worktrees are in use or dirty");
+    expect((full as Error).message).toContain("max_trees = 16");
+
+    await recordingTmux(fake.bin, "");
+    await expect(runner.dispatch(req(project))).rejects.toMatchObject({ code: "mission-failed" });
+  });
+
   it("treats exit 75 as deferred, which is not a failure to report as one", async () => {
     const { runner, project } = await setup();
     await mkdir(runner.fmHome, { recursive: true });

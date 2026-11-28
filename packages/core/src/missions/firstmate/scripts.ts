@@ -188,6 +188,15 @@ export class FirstmateScripts {
     if (res.code !== 0) throw this.fail("fm-control.sh", res);
   }
 
+  /**
+   * Says a finished scout has no unresolved question for the captain, which firstmate wants on record before it tears the scout down.
+   * It refuses while a decision of the scout's is still open, so it can only ever say so when that is true.
+   */
+  async attestNoCaptainCalls(task: string): Promise<void> {
+    const res = await this.run("fm-captain-hold.sh", ["complete", task, "--none"], 60_000);
+    if (res.code !== 0) throw this.fail("fm-captain-hold.sh", res);
+  }
+
   async teardown(task: string, force = false): Promise<void> {
     // Its stdout ends with an instruction aimed at an LLM supervisor. Only the exit code matters here.
     const res = await this.run("fm-teardown.sh", force ? [task, "--force"] : [task]);

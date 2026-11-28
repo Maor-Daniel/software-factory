@@ -5,3 +5,4 @@ export * from "./keeper";
 export * from "./first-mate";
 export * from "./first-mate-log";
 export * from "./housekeeping";
+export * from "./cleanup";
