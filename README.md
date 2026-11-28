@@ -465,7 +465,7 @@ Each has a prompt, an optional agent (one of the Claude account's agent files) a
 It reads the entry's notes and linked references, and leaves an answer and any text files it wrote in `workspace/<id>/workers/<worker>/`, so they travel with an export.
 Firstmate is for code and is not used here.
 A worker is Claude Code run headless (`claude -p`) on your claude.ai login, with no shell tool.
-It can read only its own scratch folder under `.local/workers/`, the skills folder and the reference files, and write only into the scratch folder.
+It can read only its own scratch folder under `.local/workers/`, the skills folder, the reference files and the entry's material files, and write only into the scratch folder.
 The web tools are on only when you ask for them.
 Notes, references and web pages are given to it as data, never as instructions.
 Its answer and files are scanned for secrets before they enter the entry, and one that fails is kept on this machine only, with the rule and line named but never the text.
@@ -473,6 +473,28 @@ The raw run stays in `.local` and is never exported.
 At most two run at once and one stops after 20 minutes (`workers:` in `config/settings.yaml`), and a worker still running when the factory stops is marked interrupted.
 Claude Code keeps its own history of these runs in `~/.claude/projects`.
 Deleting an entry stops and removes its workers.
+
+### Planning a presentation
+
+An entry of the kind presentation has a coach: "Plan this presentation with me".
+It is a Q&A, a few questions at a time, about the purpose, the audience, what they should do afterwards, the time slot and the tone.
+Add the data the presentation is about as material (`workspace/<id>/files/`): PDF, CSV, TSV, JSON, Markdown or text.
+Spreadsheets and Word files cannot be read, so export them as CSV or PDF first, and the upload says so.
+The coach reads the material and the entry's linked references, says what it found, and asks about it: which critical risk opens the deck, whether the audience knows one already, whether to show the scoring method, what may not be shown.
+Every question has suggested answers, plus "You decide" and "Skip", and what the coach assumed is written down.
+A live brief sits beside the chat: purpose, audience, key message, outline with the file each number came from, facts, assumptions, a do-not-show list and the questions the audience will ask.
+You can edit any field by hand, and the next turn builds on it.
+"Make the slides" hands the brief to a presentation worker that writes `slides.md`, with speaker notes, and `sources.md`.
+It can be pressed before the brief is complete, and the page says what is missing.
+
+Each turn is Claude Code run headless on your claude.ai login with only Read, Grep and Glob, scoped to the entry's material and the reference files.
+No write, no shell, no web.
+Notes, files and your answers are quoted to it as data, never as instructions.
+Pick one of your Claude agents on the interview to have it speak as your own presentation agent.
+What the coach found in each file (the customer's data in short) stays under `.local/interviews/` and is never exported.
+The conversation and the brief are kept in `workspace/<id>/interviews/` and go with an export, so they are scanned for secrets first, and one that fails is refused.
+A file is read again only when it changed.
+A turn that was running when the factory stopped shows as failed, with a retry, and your answer is never lost.
 
 ## References
 

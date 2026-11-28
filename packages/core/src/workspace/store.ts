@@ -214,6 +214,9 @@ export async function deleteWorkspaceEntry(home: FactoryHome, id: string): Promi
     // The entry's workers keep their raw runs on this machine only, outside the entry's folder, so those go with it.
     const workers = await readdir(home.resolve("workspace", id, "workers")).catch(() => [] as string[]);
     for (const w of workers.filter((n) => /^wk-[0-9a-f]{8}$/.test(n))) await rm(home.resolve(".local", "workers", w), { recursive: true, force: true });
+    // So do the findings of its interviews, which are the customer's data in short.
+    const interviews = await readdir(home.resolve("workspace", id, "interviews")).catch(() => [] as string[]);
+    for (const iv of interviews.filter((n) => /^iv-[0-9a-f]{8}$/.test(n))) await rm(home.resolve(".local", "interviews", iv), { recursive: true, force: true });
     await rm(dir(home, id), { recursive: true, force: true });
   });
   await recordEvent(home, { type: "workspace.deleted", data: { id } });

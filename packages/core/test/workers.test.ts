@@ -63,10 +63,10 @@ describe("workers", () => {
     expect(arg("--tools")).toBe("Read,Grep,Glob,Write,Edit");
     expect(call?.args).toContain("--strict-mcp-config");
     const rules = (arg("--allowedTools") ?? "").split(" ");
-    const dirs = [`${w.id}/work`, "skills", "references/files"];
+    const dirs = [`${w.id}/work`, "skills", "references/files", `${entry.id}/files`];
     for (const tool of ["Read", "Grep", "Glob"]) {
       const scoped = rules.filter((r) => r.startsWith(`${tool}(`));
-      expect(scoped).toHaveLength(3);
+      expect(scoped).toHaveLength(4);
       dirs.forEach((d, i) => expect(scoped[i]).toMatch(new RegExp(`^${tool}\\(//.*${d}/\\*\\*\\)$`)));
     }
     expect(rules).not.toContain("Read");

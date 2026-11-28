@@ -29,6 +29,8 @@ export const WorkerSchema = z.object({
   /** `agent:<name>` of a Claude account item, or null for no agent. */
   agent: z.string().nullable().default(null),
   skills: z.array(z.string()).default([]),
+  /** The interview this worker was made from, when it was. */
+  interview: z.string().regex(/^iv-[0-9a-f]{8}$/).nullable().default(null),
   options: z.object({ notes: z.boolean().default(true), references: z.boolean().default(true), web: z.boolean().default(false) }).default({ notes: true, references: true, web: false }),
   status: z.enum(WORKER_STATUSES),
   session_id: z.string().nullable().default(null),
@@ -55,5 +57,6 @@ export interface WorkerInput {
   prompt?: string;
   agent?: string | null;
   skills?: string[];
+  interview?: string | null;
   options?: { notes?: boolean; references?: boolean; web?: boolean };
 }
