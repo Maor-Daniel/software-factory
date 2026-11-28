@@ -50,7 +50,7 @@ export const MissionsSettingsSchema = z.object({
    * one until the user has acknowledged that. Raw-command harnesses do not need it.
    */
   real_workers_confirmed: z.boolean().default(false),
-  /** "auto" keeps Claude Code's permission prompts on. "skip-permissions" launches workers with --dangerously-skip-permissions. */
+  /** "auto" keeps Claude Code's permission prompts on for build workers (scouts never get them). "skip-permissions" launches workers with --dangerously-skip-permissions. */
   permission_mode: z.enum(["auto", "skip-permissions"]).default("auto"),
   /**
    * Who supervises the workers. "factory" is the factory itself, calling firstmate's scripts with no agent. "first-mate" runs a real first mate,
