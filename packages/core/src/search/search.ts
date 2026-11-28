@@ -75,7 +75,7 @@ async function collect(home: FactoryHome, source: SearchSource, bodies: boolean)
         const notes = bodies ? await getWorkspaceEntry(home, e.id).then((x) => x.notes.slice(0, MAX_BODY), () => "") : "";
         // What a worker answered is found through the entry it ran in.
         const answers = bodies ? (await Promise.all((await listEntryWorkers(home, e.id)).map((w) => readFile(home.resolve("workspace", e.id, "workers", w.id, "result.md"), "utf8").catch(() => "")))).join("\n") : "";
-        out.push({ source, id: e.id, title: e.title, tags: [...e.tags, e.kind], body: `${notes}\n${answers}`.slice(0, MAX_BODY), ts: e.updated_at, hash: `#/workspace?open=${enc(e.id)}` });
+        out.push({ source, id: e.id, title: e.title, tags: [...e.tags, e.kind], body: `${notes}\n${answers.slice(0, MAX_BODY)}`, ts: e.updated_at, hash: `#/workspace?open=${enc(e.id)}` });
       }
       return out;
     }

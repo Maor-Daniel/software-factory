@@ -12,7 +12,7 @@ import { recordEvent } from "../ledger";
 import { serial } from "../queue";
 import { listReferences, referenceFilePath } from "../references";
 import { readSettings } from "../settings";
-import { type SkillsContext, readSkillMeta, storeDirFor } from "../skills";
+import { type SkillsContext, assertSkillName, readSkillMeta, storeDirFor } from "../skills";
 import { getWorkspaceEntry } from "../workspace";
 import { runClaude } from "./process";
 import { buildWorkerPrompt } from "./prompt";
@@ -154,6 +154,7 @@ export class WorkerService {
     const ctx: SkillsContext = { home: this.deps.home, globalDir: this.deps.globalSkillsDir };
     const out: { name: string; description: string | null; path: string }[] = [];
     for (const name of names) {
+      assertSkillName(name);
       const dir = path.join(storeDirFor(ctx, { kind: "global" }), name);
       const meta = await readSkillMeta(dir, name);
       if (!meta) throw invalid(`No skill ${name} in the factory`);
