@@ -213,8 +213,11 @@ export class WorkerService {
 
     const tools = ["Read", "Grep", "Glob", "Write", "Edit", ...(w.options.web ? ["WebSearch", "WebFetch"] : [])];
     // A rule path that starts with two slashes is absolute. A write anywhere else is denied, never asked about.
-    const scope = `/${work}/**`;
-    const allowed = tools.map((t) => (t === "Write" || t === "Edit" ? `${t}(${scope})` : t)).join(" ");
+    const scope = (dir: string) => `/${dir}/**`;
+    const readable = [work, home.resolve("skills"), home.resolve("references", "files")].map(scope);
+    const allowed = tools
+      .flatMap((t) => (t === "Write" || t === "Edit" ? [`${t}(${scope(work)})`] : ["Read", "Grep", "Glob"].includes(t) ? readable.map((r) => `${t}(${r})`) : [t]))
+      .join(" ");
     const args = [
       "-p",
       task.startsWith("-") ? `Task: ${task}` : task,

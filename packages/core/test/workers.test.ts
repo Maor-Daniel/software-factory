@@ -62,7 +62,15 @@ describe("workers", () => {
     expect(arg("--setting-sources")).toBe("project");
     expect(arg("--tools")).toBe("Read,Grep,Glob,Write,Edit");
     expect(call?.args).toContain("--strict-mcp-config");
-    expect(arg("--allowedTools")).toMatch(/^Read Grep Glob Write\(\/\/.*\/work\/\*\*\) Edit\(\/\/.*\/work\/\*\*\)$/);
+    const rules = (arg("--allowedTools") ?? "").split(" ");
+    const dirs = [`${w.id}/work`, "skills", "references/files"];
+    for (const tool of ["Read", "Grep", "Glob"]) {
+      const scoped = rules.filter((r) => r.startsWith(`${tool}(`));
+      expect(scoped).toHaveLength(3);
+      dirs.forEach((d, i) => expect(scoped[i]).toMatch(new RegExp(`^${tool}\\(//.*${d}/\\*\\*\\)$`)));
+    }
+    expect(rules).not.toContain("Read");
+    expect(rules.filter((r) => r.startsWith("Write(") || r.startsWith("Edit("))).toHaveLength(2);
     expect(call?.env).not.toContain("ANTHROPIC_API_KEY");
     expect(call?.cwd.endsWith(path.join(".local", "workers", w.id, "work"))).toBe(true);
     // The raw run is on this machine only.
