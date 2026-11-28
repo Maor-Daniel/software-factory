@@ -5,6 +5,8 @@ export * from "./inventory";
 export * from "./lock";
 export * from "./ops";
 export * from "./scope";
+export * from "./security";
+export * from "./security-prompt";
 export * from "./skill-md";
 export * from "./tree";
 export { assertProject as assertSkillProject } from "./internal";

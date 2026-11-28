@@ -2,10 +2,11 @@ import type { SkillDetail, SkillScope } from "@factory/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, send } from "./api";
 import { MarkdownEditor } from "./MarkdownView";
+import { SecurityPanel } from "./SecurityPanel";
 import { SkillFiles } from "./SkillFiles";
 import { SOURCE, STATE, errorMessage, scopeLabel, skillUrl } from "./skills-ui";
 
-type Tab = "md" | "files" | "changes";
+type Tab = "md" | "files" | "changes" | "security";
 type Confirm = "overwrite" | "uninstall" | "uninstall-force" | "delete";
 
 interface Props {
@@ -161,6 +162,9 @@ export function SkillDialog({ target, onClose, onChanged, notify }: Props) {
                   Changes <span className="badge badge-sm badge-warning ml-2">{changeCount}</span>
                 </TabButton>
               ) : null}
+              <TabButton id="security" tab={activeTab} setTab={setTab}>
+                Security
+              </TabButton>
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto">
@@ -186,6 +190,8 @@ export function SkillDialog({ target, onClose, onChanged, notify }: Props) {
                   }}
                 />
               ) : null}
+
+              {activeTab === "security" ? <SecurityPanel url={`${url}/security-review`} /> : null}
 
               {activeTab === "changes" ? (
                 <div className="space-y-4">

@@ -36,6 +36,8 @@ import {
   STAGE_IDS,
   SkillScopeSchema,
   type SkillScope,
+  type ReviewInput,
+  type SecurityReview,
   type SkillGenerator,
   type SkillsContext,
   type SupervisorStatus,
@@ -53,6 +55,10 @@ import {
   deleteSkillFile,
   discoverGithubSkills,
   generateSkillTurn,
+  getAccountItemSecurity,
+  getSkillSecurity,
+  reviewAccountItemSecurity,
+  reviewSkillSecurity,
   firstmateRoot,
   deleteSkill,
   getAccountItemDetail,
@@ -144,6 +150,8 @@ export interface AppOptions {
   cloneSkills?: CloneFn;
   /** Drafts a skill from a conversation. Defaults to the Claude Code on this machine. Tests replace it, so none of them calls a model. */
   generateSkill?: SkillGenerator;
+  /** Reviews a skill or an agent file for security. Defaults to the local Claude Code CLI. Tests replace it, so none of them calls a model. */
+  reviewSecurity?: (input: ReviewInput) => Promise<SecurityReview>;
   /** Fetches firstmate into the factory. Defaults to cloning it from GitHub. Tests replace it, so none of them touches the network. */
   installFirstmate?: () => Promise<FirstmateInstallResult>;
 }
@@ -435,6 +443,19 @@ export function createApp(opts: AppOptions): Hono {
 
   app.get("/api/skills", async (c) => c.json(await inventory(ctx)));
 
+  // One security review at a time, so a repeated click cannot start a pile of model runs. A browser that goes away ends the run.
+  let reviewing = false;
+  async function reviewOnce<T>(work: () => Promise<T>): Promise<T> {
+    if (reviewing) throw new FactoryError("skill-conflict", "A security review is already running. Wait for it to finish");
+    reviewing = true;
+    try {
+      return await work();
+    } finally {
+      reviewing = false;
+    }
+  }
+  const securityDeps = async (c: Context) => ({ review: opts.reviewSecurity, model: (await readSettings(home)).skills.security_model, signal: c.req.raw.signal });
+
   for (const base of ["/api/skills/global/:name", "/api/projects/:project/skills/:name"]) {
     app.get(base, async (c) => c.json(await getSkillDetail(ctx, scopeOf(c), nameOf(c))));
 
@@ -461,6 +482,12 @@ export function createApp(opts: AppOptions): Hono {
       const { force } = await body(c, UninstallBody);
       return c.json(await uninstallSkill(ctx, scopeOf(c), nameOf(c), { force }));
     });
+
+    // The last security review, and whether the skill changed since. A review calls the model, one at a time.
+    app.get(`${base}/security-review`, async (c) => c.json(await getSkillSecurity(ctx, scopeOf(c), nameOf(c))));
+    app.post(`${base}/security-review`, async (c) =>
+      c.json(await reviewOnce(async () => reviewSkillSecurity(ctx, scopeOf(c), nameOf(c), await securityDeps(c)))),
+    );
 
     app.post(`${base}/adopt`, async (c) => c.json(await adoptSkill(ctx, scopeOf(c), nameOf(c))));
 
@@ -644,6 +671,11 @@ export function createApp(opts: AppOptions): Hono {
   app.get("/api/claude/item", async (c) => c.json(await getAccountItemDetail(account, c.req.query("id") ?? "")));
   // A new instructions file, agent or command, written from scratch. It goes into the factory, and installing it is its own step.
   app.post("/api/claude/item", async (c) => c.json(await createAccountItem(account, await body(c, NewAccountItemBody)), 201));
+  app.get("/api/claude/item/security-review", async (c) => c.json(await getAccountItemSecurity(account, c.req.query("id") ?? "")));
+  app.post("/api/claude/item/security-review", async (c) => {
+    const { id } = await body(c, AccountIdBody);
+    return c.json(await reviewOnce(async () => reviewAccountItemSecurity(account, id, await securityDeps(c))));
+  });
   app.put("/api/claude/item", async (c) => {
     const { id, content } = await body(c, AccountSaveBody);
     await saveAccountItem(account, id, content);
