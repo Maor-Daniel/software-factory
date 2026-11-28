@@ -97,6 +97,7 @@ npm run factory -- items list
 Everything above can also be done from the UI.
 The Projects page has an Add project button, which registers a git checkout the same way as `factory project add`.
 The Pipeline page always shows its stages, even with no projects, and says what is missing.
+A search box on the Pipeline page filters the visible items by title as you type.
 When firstmate is not installed it has a Set up firstmate button.
 
 Things to know:
