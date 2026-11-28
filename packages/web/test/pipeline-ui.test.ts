@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../src/api";
-import { canRestartPlan, deleteWarning, isConsentError, reflowScreenText, safeBoardUrl, waitsForDecision } from "../src/pipeline-ui";
+import { canRestartPlan, deleteWarning, filterItemsByTitle, isConsentError, reflowScreenText, safeBoardUrl, waitsForDecision } from "../src/pipeline-ui";
 
 describe("isConsentError", () => {
   it("is true for the answer the server gives when real workers are off", () => {
@@ -156,5 +156,27 @@ describe("deleteWarning", () => {
 
   it("says only the record goes for a merged item", () => {
     expect(deleteWarning(null, "done")).toContain("record only");
+  });
+});
+
+describe("filterItemsByTitle", () => {
+  const items = [
+    { title: "Add Search box", project: "alpha", detail: "needle" },
+    { title: "Fix login", project: "needle-project", detail: "" },
+  ];
+
+  it("keeps every item for empty or whitespace-only text", () => {
+    expect(filterItemsByTitle(items, "")).toEqual(items);
+    expect(filterItemsByTitle(items, "   ")).toEqual(items);
+  });
+
+  it("matches a substring of the title, ignoring case and surrounding spaces", () => {
+    expect(filterItemsByTitle(items, " SEARCH ")).toEqual([items[0]]);
+    expect(filterItemsByTitle(items, "log")).toEqual([items[1]]);
+  });
+
+  it("returns nothing when no title matches, and does not look at other fields", () => {
+    expect(filterItemsByTitle(items, "zzz")).toEqual([]);
+    expect(filterItemsByTitle(items, "needle")).toEqual([]);
   });
 });

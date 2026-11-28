@@ -1,4 +1,4 @@
-import type { StageId, StageStatus } from "@factory/core";
+import type { ItemSummary, StageId, StageStatus } from "@factory/core";
 import { ApiError, subscribe } from "./api";
 
 export const STAGE_TITLE: Record<StageId, string> = {
@@ -23,6 +23,12 @@ export const STATUS: Record<StageStatus, { text: string; cls: string }> = {
   done: { text: "Done", cls: "badge-soft badge-success" },
   failed: { text: "Failed", cls: "badge-soft badge-error" },
 };
+
+/** The items whose title contains the text, ignoring case and surrounding spaces. No text keeps every item. */
+export function filterItemsByTitle<T extends Pick<ItemSummary, "title">>(items: T[], text: string): T[] {
+  const q = text.trim().toLowerCase();
+  return q ? items.filter((i) => i.title.toLowerCase().includes(q)) : items;
+}
 
 /** The plan scout can be thrown away and started again while it is working or waiting for a person. It only reads the code, so nothing of yours is lost. */
 export function canRestartPlan(current: StageId | null, status: StageStatus | undefined): boolean {
