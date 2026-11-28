@@ -60,7 +60,13 @@ Reading and editing:
 
 Adding skills:
 
-- New skill writes one from scratch: a name, when the agent should use it, and the instructions.
+- New skill, Describe it, is a chat: say what the skill should do, and the local Claude Code drafts it.
+  The draft is shown beside the chat as it will look (or as `SKILL.md`), with its name, when to use it and the instructions, and you can ask for changes, rename it, or Edit by hand.
+  Nothing is made until you press Create skill, and then it goes through the same checks as a skill written by hand.
+  Claude Code runs as `claude -p` without tools, settings or a saved session, in an empty folder, on your claude.ai sign-in (API key variables are removed), one draft at a time.
+  The conversation goes to Anthropic through that sign-in and is not kept by the factory.
+  The model is `skills.generator_model` in `config/settings.yaml` (default `sonnet`).
+- New skill, Write it yourself, writes one from scratch: a name, when the agent should use it, and the instructions.
   It is made in the factory, for the tab you are on (global, or a project), and it is not installed until you install it.
 - Add skills, from a folder, copies a skill folder on this machine into the factory.
   Its name comes from its `SKILL.md`, and the folder itself is never changed.
@@ -84,6 +90,8 @@ Which stages need approval is set in `config/stages.yaml`.
 
 The factory runs coding missions by acting as the first mate of [firstmate](https://github.com/kunchenguid/firstmate).
 It calls firstmate's helper scripts itself, with no primary agent, as the M0 spike verified.
+You can also turn on a real first mate, a Claude Code session that supervises the workers, which is described in [The first mate](#the-first-mate).
+It is off until you turn it on.
 
 ```bash
 npm run factory -- missions status                 # what is missing: firstmate, tmux, treehouse, jq, the agent
@@ -95,10 +103,37 @@ npm run factory -- items list
 Everything above can also be done from the UI.
 The Projects page has an Add project button, which registers a git checkout the same way as `factory project add`.
 The Pipeline page always shows its stages, even with no projects, and says what is missing.
+A search box on the Pipeline page filters the visible items by title as you type.
 When firstmate is not installed it has a Set up firstmate button.
 
 Things to know:
 
+- A worker that stops because it needs a decision shows as Needs you.
+  Open the job: it says the worker is waiting, shows the report the worker wrote, as formatted text that is never run, and has the box for your answer right under it.
+  Your answer goes to the worker, which goes on with it.
+  The report is the worker's own words, so the factory reads it when you open the job and never keeps it in the job's facts.
+- A worker can also stop at a question in its own terminal, such as Claude Code asking whether to trust a folder.
+  The board still says Running, but the open job looks at the worker's screen every few seconds and, when it is stopped at one of these questions, shows what the screen says with one button per option.
+  A click moves the highlight to that option one key at a time, looks at the screen after each key, and only presses Enter once the highlight is on the option you chose.
+  That matters because these questions open with the cursor on "No, exit", so a bare Enter would be the wrong answer.
+  If the screen is no longer the one you were shown, or the highlight does not move as expected, nothing is chosen and the job says so.
+  The only keys the factory ever presses are Down, Up and Enter, and never typed text.
+  What the screen says is the worker's own, so it is shown as text, never kept in the job's facts, and never run.
+- A plan scout that was asked to follow the lavish skill is told to only open its Lavish page and give the address in its done status, not to arm it or wait on it, because Approve plan is the one review of the plan.
+  While the page is open, the job window shows an Open the Lavish page link, and the notes you send from that page go back to the worker through firstmate.
+  The link is found from firstmate's note of which page the task armed and from Lavish's own list of open pages (in `~/.lavish-axi`, or the folder `LAVISH_AXI_STATE_DIR` names), not from anything the worker says.
+  Only a local address of the form `http://127.0.0.1:<port>/session/<id>` ever becomes a link.
+  Lavish has to be installed for firstmate to brief a scout about it, version 0.1.77 or newer.
+- A plan scout that was started wrong can be thrown away from the open job with Start the plan over, which asks for a second click.
+  The old scout is stopped, the files it wrote are set aside in `.local/replaced-tasks` and not used, and a new scout starts from the idea with a freshly written brief.
+  That is how a scout picks up something that was missing when it was first briefed, such as Lavish.
+  It only works on the Plan stage while its scout is working or waiting for you, because a scout reads the code and changes none of it.
+  It checks that a new scout can start before it stops the old one, and if the new one still cannot start, the plan shows as failed and Start plan goes on from there.
+- Once the PR is ready to merge or merged, the open item has an Ask for changes box, for when you want something changed by the same work.
+  Your request starts the next round, which runs Build, Gate, PR and CI and Merge again, and the item shows which round it is on.
+  Before the merge the same worker updates the same PR.
+  After the merge a new worker starts from the updated main branch, and is given the plan, the merged PR and your request, but does not remember the first round.
+  It is not offered on a rejected item.
 - `missions setup` is a deliberate step, because firstmate is third-party code that the factory will run.
   The button asks first, and shows where it downloads from, which commit and into which folder.
   It only downloads after you tick that you understand, and two clicks at once start one download.
@@ -142,14 +177,26 @@ Things to know:
   They need the token, and every one that changes something needs a plain `{"acknowledge": true}`.
 - Install `tmux`, `treehouse` and `jq` yourself (`missions status` prints the exact commands).
 - Real workers are coding agents such as Claude Code that run unattended.
+- Claude Code has to have been opened by hand once, because its first screens (the text style and the welcome) wait for a person, and a worker would stop there for good.
+  The factory reads one flag from Claude Code's settings file, `hasCompletedOnboarding`, and nothing else in it.
+  When it is missing, `missions status` and the Pipeline page say so and no worker is started.
+  Run `claude` once in a terminal, answer its prompts and exit it.
+  `FACTORY_SKIP_CLAUDE_FIRST_RUN=1` skips the check, for a setup the factory cannot see.
 - Starting one edits trust entries in `~/.claude.json`, so the factory refuses to start any until you say yes.
-- By default Claude Code keeps its permission prompts on.
+  You say yes on the Pipeline page with Review and enable, which shows the warning and needs a ticked box, or with `factory missions enable-real-workers --yes`.
+  The Settings screen can only turn them off again.
+  When a job is refused because they are off, the job dialog says so and has a Review and enable real workers button, and once you have said yes it goes ahead with what you had asked for.
+- By default Claude Code keeps its permission prompts on for build workers.
+- A plan scout only reads, so it never gets those prompts.
 - Set `permission_mode: skip-permissions` under `missions` in `config/settings.yaml` only if you want `--dangerously-skip-permissions`.
 - Workers branch from a clone kept in `.local/fm-home/projects`, never from your own checkout.
 - firstmate gets its own tmux server and its own home (`.local/fm-home`), which holds verbatim worker output and is never exported.
 - Rejecting a stage stops the item until you reopen it.
   Reopen is in the item dialog and at `POST /api/items/:id/reopen`.
   Only the stage that was rejected can be reopened, and it then waits for a fresh approval.
+- An item you no longer want can be deleted from the item dialog, after a confirmation, or at `DELETE /api/items/:id`.
+  Its workers are stopped and its folder is moved to `.local/deleted-items/<id>-<time>`, which nothing reads, so it can be fetched back by hand.
+  A pull request already on GitHub is left alone.
 - `missions setup` and the project clone step only remove folders they created themselves.
   A folder that was already there is left alone, and a non-empty folder that is not a git checkout is refused.
 - An existing firstmate clone is used as it is.
@@ -158,6 +205,78 @@ Things to know:
 - The stage log only holds facts the factory wrote, never a worker's own words.
 - The `harness` setting can be a raw launch command (it contains a space), which is how stand-in workers are used for testing.
   The worker finds its task id in `$FM_TASK_ID`.
+
+## The first mate
+
+By default the factory supervises the workers itself, and nothing here is on.
+Firstmate is designed to be run by an AI first mate, and without one finished workers are never torn down: a finished scout waits for someone to attest that its decision inventory is empty, and a merged worker keeps its checkout.
+Turning on the first mate puts a Claude Code session in charge of that tidying, while every decision stays with you.
+
+```bash
+npm run factory -- missions first-mate on --yes   # read the warning it prints first
+npm run factory -- missions first-mate off        # back to the factory supervising
+npm run factory -- missions status                # says "supervised by: a first mate" or "the factory"
+```
+
+It can also be done from the Pipeline page, with the First mate button.
+That button shows how many questions are open and opens the screen that turns it on.
+
+What it is allowed to do:
+
+- Housekeeping only.
+  It keeps supervision alive, re-rings a worker that has not read its inbox, tears down a finished scout or a merged worker when the factory asks, and replies to every note in one sentence.
+- It never answers a worker's question, merges, pushes, edits project files, answers a worker's trust or permission dialog, starts a worker, creates a backlog, starts a review gate or registers a pull request.
+  The factory does the last two itself, as it always has, so a worker is never nudged twice.
+- It reports what needs you, and you answer on the job's own screen, like any other question.
+  The first mate is never a way to answer a worker.
+
+How it runs:
+
+- One Claude Code session in firstmate's own folder, on your claude.ai subscription, with shell access under your account and Claude Code's `auto` permission mode.
+  It runs on Sonnet at medium effort, and it is not given your own settings or skills.
+- It starts when a worker is in flight or when you leave it a message, and it stops after ten idle minutes.
+  If it dies it is started again, waiting longer each time it dies at once.
+- The factory writes its rules into a block of firstmate's `data/captain.md` that it owns, and keeps whatever else is in that file.
+  It also sets `config/supervision-host-off`, so firstmate's own headless host does not act as well, and `config/backlog-backend` to `manual`, so a backlog that a first mate creates never makes firstmate refuse the factory's workers.
+- The rules are a request and not a guard, because it is an AI.
+  When a worker's question was closed and the factory did not close it, the job's log says someone, or the first mate, answered it outside the factory.
+- Its first run asks Claude Code whether to trust firstmate's folder, because that folder configures hooks that run commands.
+  The first mate screen shows the question with a button for each option, and the answer adds one entry to `~/.claude.json`.
+  It needs a person once, and the factory never removes that entry.
+
+Working with it:
+
+- The first mate screen shows what the workers are waiting on, with an Open the job button for each one, and the messages and replies below.
+  A worker's words there are shown as text and never run.
+- Leave it a message to ask it something, such as why a worker is quiet.
+  It reads the message when it next looks, and it is started if it is not running.
+  Its reply appears under the message, read from firstmate when you look, and is never kept by the factory.
+- When a plan is saved or a pull request is merged, the factory leaves the first mate a note that asks it to tear the finished worker down.
+  It asks again on later looks for finished work that is still there, which includes work that finished before the first mate was on, and a note that was already left is not left twice.
+  These notes are listed on the screen under Tidying the web app asked for, and the item's log says when one was left.
+- Before a merge the factory lifts a hold the first mate has placed on the task, because your approval of the merge is the answer.
+  Before it starts a plan over, it closes one.
+  When it cannot tell whether there is a hold, it does nothing, and firstmate's own script refuses and says why.
+- The same things are `GET /api/first-mate`, `POST /api/first-mate/messages` with `{"text": "..."}`, `POST /api/first-mate/enable` with `{"acknowledge": true}`, `POST /api/first-mate/disable` and `POST /api/first-mate/screen/answer`.
+  They need the token like every other route.
+
+Turning it off:
+
+- `missions first-mate off`, or Turn off on the screen, sets `missions.supervision` back to `factory` in `config/settings.yaml`.
+  The server stops the first mate within seconds and arms the factory's own watcher again.
+  The workers are tmux windows of their own, so none of them stops, and nothing else has to be undone.
+- What it leaves behind is harmless: the rules block, the two config files above, the messages in `.local/first-mate/messages.jsonl` (your words and the factory's, never the first mate's), and the trust entry in `~/.claude.json`.
+- The settings API can only set it back to the factory.
+  Nothing there turns it on, because it runs an AI with shell access.
+
+What is measured and what is not:
+
+- The first spike measured one busy five minutes: a first instruction, an open question, a second scout finishing, a housekeeping note and a restart took 31 model calls.
+  With one question waiting and nothing else happening it made none in 170 seconds.
+  Treat that as one sample, because the cost per hour of real work is not known.
+- Not yet verified: a real scout or build worker under a live first mate, Lavish boards under it, a real merge through `fm-pr-merge.sh`, a first mate left running for hours, and switching back to the factory while a real first mate runs.
+  The switch back is covered by tests with stand-in programs and by the spike's stop and restart.
+  The evidence so far, and what each step was tested against, is in sections 9 and 10 of [docs/adapter-contracts.md](docs/adapter-contracts.md).
 
 ## The review gate
 
@@ -202,6 +321,10 @@ Deciding at a gate:
 - The factory sends the choice to the worker as an exact command to run, together with the decision key.
   It checks every finding id against the run first, and only plain slug ids can be put in a command.
   Anything else has to be answered in the terminal.
+- The decision key names the step the gate is parked at, or `fix_review` once the pipeline has applied fixes and parked again to have them checked.
+  A worker that was not told exactly what to run asks again under the same key with `-clarify` on the end, and the tab says so.
+  That happens when an answer is typed in your own words, such as "approved", which is why the choices in the Gate tab are the better way to answer.
+- When the gate is waiting for a decision that the worker does not hold, the tab cannot send one, but it still lists everything the gate found, with severity, file and full text.
 - It never answers a run itself, because that would race the worker that owns it.
 - Skip is not offered, because on a review gate with findings it fails the whole run.
 - When the review did not look at every file, "Review the remaining files" is the main action.
@@ -302,6 +425,82 @@ How often GitHub is asked:
   The timeline keeps showing what was read before.
 - Each repository shows whether it is up to date, rate limited, not readable because `gh` is signed out or missing, not found, or not on GitHub.
 
+## Changes
+
+The Changes page shows what each pull request changed in your code, and what it was for.
+It lists the pull requests of every project whose remote is on github.com, newest first.
+A row shows the title, the lines added and removed, and the reason behind it.
+Opening a row shows the reason in full and the diff of each file.
+
+Where the reason comes from, strongest first (the row says which one it used):
+
+- **Factory item.** The work item that opened the pull request, with the ask in your own words and its approved plan.
+  A pull request is tied to an item by the pull request address the item recorded, and only for the project's own repository.
+- **PR description.** What the author wrote on GitHub. The factory did not check it.
+- **No stated intent.** The pull request has no description and no factory item.
+
+Pull requests are read with `gh pr list` and `gh api`, so the factory uses your existing GitHub sign-in.
+The list is cached in `.cache/changes.sqlite`, which is never exported, and is refreshed the same way as Activity.
+The files of a pull request are read only when you open it, and a merged one is read once.
+A very large pull request is cut: at most 300 files, and long diffs are shortened with a link to GitHub.
+What GitHub wrote, such as a title, a description or a diff, is shown as text and never as markup.
+
+## Workspace and search
+
+The Workspace page is a notebook for work that is not code: research, presentations, things you are learning.
+An entry has a title, a kind, a status, tags and Markdown notes, kept in `workspace/<id>/` in the factory home, so it travels with an export.
+Notes are scanned for secrets when you save, and a save over a newer one from another tab is refused.
+An entry can link to references, to work items and to projects.
+A project must be registered here to be linked, and an entry imported onto a machine without it keeps the name and lets you unlink it.
+The page can be filtered by linked project.
+**Send to pipeline** opens the new item form already filled from the entry, starts it on the entry's project when exactly one is linked, and links the item it makes.
+The kind, status, sort and "search inside notes" choices on that page are kept in your browser only.
+
+The search box (`/` or Ctrl/Cmd+K) looks across projects, work items (and their brief and plan text), references, workspace entries and skills.
+Every word has to match. A title counts most, then a tag, then the text.
+It never reads `.secret`, `.local`, `.cache` or the first mate's files, and results are shown as plain text.
+Where it looks, the order, the number of results and whether it reads inside text are set under Export & settings, and kept in `config/settings.yaml` under `search:`.
+Activity is off by default.
+
+### Workers
+
+An entry can have workers.
+A worker is one job done inside the entry: ask a question, research a topic, write an email, outline a presentation, or anything custom.
+Each has a prompt, an optional agent (one of the Claude account's agent files) and the factory skills it should follow.
+It reads the entry's notes and linked references, and leaves an answer and any text files it wrote in `workspace/<id>/workers/<worker>/`, so they travel with an export.
+Firstmate is for code and is not used here.
+A worker is Claude Code run headless (`claude -p`) on your claude.ai login, with no shell tool.
+It can read only its own scratch folder under `.local/workers/`, the skills folder, the reference files and the entry's material files, and write only into the scratch folder.
+The web tools are on only when you ask for them.
+Notes, references and web pages are given to it as data, never as instructions.
+Its answer and files are scanned for secrets before they enter the entry, and one that fails is kept on this machine only, with the rule and line named but never the text.
+The raw run stays in `.local` and is never exported.
+At most two run at once and one stops after 20 minutes (`workers:` in `config/settings.yaml`), and a worker still running when the factory stops is marked interrupted.
+Claude Code keeps its own history of these runs in `~/.claude/projects`.
+Deleting an entry stops and removes its workers.
+
+### Planning a presentation
+
+An entry of the kind presentation has a coach: "Plan this presentation with me".
+It is a Q&A, a few questions at a time, about the purpose, the audience, what they should do afterwards, the time slot and the tone.
+Add the data the presentation is about as material (`workspace/<id>/files/`): PDF, CSV, TSV, JSON, Markdown or text.
+Spreadsheets and Word files cannot be read, so export them as CSV or PDF first, and the upload says so.
+The coach reads the material and the entry's linked references, says what it found, and asks about it: which critical risk opens the deck, whether the audience knows one already, whether to show the scoring method, what may not be shown.
+Every question has suggested answers, plus "You decide" and "Skip", and what the coach assumed is written down.
+A live brief sits beside the chat: purpose, audience, key message, outline with the file each number came from, facts, assumptions, a do-not-show list and the questions the audience will ask.
+You can edit any field by hand, and the next turn builds on it.
+"Make the slides" hands the brief to a presentation worker that writes `slides.md`, with speaker notes, and `sources.md`.
+It can be pressed before the brief is complete, and the page says what is missing.
+
+Each turn is Claude Code run headless on your claude.ai login with only Read, Grep and Glob, scoped to the entry's material and the reference files.
+No write, no shell, no web.
+Notes, files and your answers are quoted to it as data, never as instructions.
+Pick one of your Claude agents on the interview to have it speak as your own presentation agent.
+What the coach found in each file (the customer's data in short) stays under `.local/interviews/` and is never exported.
+The conversation and the brief are kept in `workspace/<id>/interviews/` and go with an export, so they are scanned for secrets first, and one that fails is refused.
+A file is read again only when it changed.
+A turn that was running when the factory stopped shows as failed, with a retry, and your answer is never lost.
+
 ## References
 
 The References page is a library of pages, designs, decks and files you like.
@@ -392,6 +591,7 @@ Pinned tool versions:
 Settings:
 
 - The page can change the port, which is used the next time the factory starts.
+- It also sets what the search looks in (see Workspace and search).
 - It can also make the factory safer: turn real workers off again, and go back to Claude Code's own permission prompts.
 - It cannot turn real workers on, skip permission prompts or change the worker program.
   The first two go through the warning on the Pipeline page, and the last is only set by editing `config/settings.yaml`, because it decides what runs unattended.
@@ -427,6 +627,8 @@ The server can start missions and edit files, so it is built to refuse everythin
 - Reference files keep a stricter policy of their own (`sandbox; default-src 'none'`), and the policy above never replaces it.
 - A JSON request over 2 MiB is refused before it is read, and the upload route has its own limit.
 - Settings can only move in the safer direction from the browser.
+- The first mate is an AI with shell access under your account, so it is turned on only by a typed acknowledgement, never from settings.
+  Its rules are a request and not a guard, and the factory records any worker question that was closed without it.
 - Export scans for secrets before it writes, and reports where it found one and never what it found.
 
 ## Package

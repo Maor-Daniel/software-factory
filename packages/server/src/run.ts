@@ -1,17 +1,26 @@
 import path from "node:path";
 import {
   ActivityService,
+  ClaudeLoginReader,
+  ChatService,
+  WorkerService,
+  InterviewService,
+  claudeConfigDir,
   type FactoryHome,
   FirstmateRunner,
+  FirstMateService,
   FleetLedgerTail,
   GateService,
   GithubClient,
+  Housekeeper,
   MissionSupervisor,
   PipelineService,
+  PrimaryKeeper,
   ProjectGateSetup,
   createGate,
   defaultGlobalSkillsDir,
   firstmateHome,
+  readSettings,
 } from "@factory/core";
 import { serve } from "@hono/node-server";
 import { loadOrCreateToken } from "./auth";
@@ -49,11 +58,20 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
   // The gate: one no-mistakes home and daemon of the factory's own, started before the first gated build (see nomistakes/daemon.ts).
   const { client: noMistakes, setup: gateSetup } = createGate(opts.home, { skillsDir: globalSkillsDir });
   const runner = new FirstmateRunner({ home: opts.home, gate: gateSetup });
+  const supervisedByFirstMate = async () => (await readSettings(opts.home)).missions.supervision === "first-mate";
+
+  // Whether firstmate has any task in flight, so the watcher is only armed when there is something to watch.
+  let active = false;
+  // A real first mate, when the settings say it supervises. It is started while there is work and stopped when there is none for a while.
+  const keeper = new PrimaryKeeper({ primary: runner.primary, enabled: supervisedByFirstMate, wanted: () => active });
+  // A first mate tears down finished workers when it is asked to, so the pipeline asks it, while one supervises.
+  const housekeeping = new Housekeeper({ home: opts.home, scripts: runner.scripts, keeper, enabled: supervisedByFirstMate });
   const pipeline = new PipelineService({
     home: opts.home,
     runner,
     globalSkillsDir,
     publish: (e) => hub.publish({ type: e.type, data: e.data }),
+    housekeeping,
   });
 
   const gate = new GateService({ home: opts.home, client: noMistakes, pipeline, runner });
@@ -61,8 +79,28 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
   const projectGate = new ProjectGateSetup({ home: opts.home, clones: runner, setup: gateSetup, client: noMistakes });
   const activity = new ActivityService({ home: opts.home, github: new GithubClient(), publish: (e) => hub.publish({ type: e.type, data: e.data }) });
 
-  // Whether firstmate has any task in flight, so the watcher is only armed when there is something to watch.
-  let active = false;
+  const workers = new WorkerService({
+    home: opts.home,
+    account: { home: opts.home, configDir: claudeConfigDir() },
+    globalSkillsDir,
+    login: new ClaudeLoginReader(),
+    publish: (e) => hub.publish({ type: e.type, data: e.data }),
+  });
+  // A worker the last run left running has no process any more.
+  await workers.reconcile();
+  const chats = new ChatService({ home: opts.home, publish: (e) => hub.publish({ type: e.type, data: e.data }) });
+  await chats.reconcile();
+  // So is a turn the last run left thinking.
+  const interviews = new InterviewService({
+    home: opts.home,
+    account: { home: opts.home, configDir: claudeConfigDir() },
+    globalSkillsDir,
+    workers,
+    publish: (e) => hub.publish({ type: e.type, data: e.data }),
+  });
+  await interviews.reconcile();
+
+  const firstMate = new FirstMateService({ home: opts.home, primary: runner.primary, scripts: runner.scripts, keeper, runner });
   const supervisor = new MissionSupervisor({
     tail: new FleetLedgerTail(
       path.join(firstmateHome(opts.home), "state", "fleet-ledger.jsonl"),
@@ -78,9 +116,14 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
       await gate.discoverAll();
     },
     watcher: { script: runner.scripts.script("fm-watch-arm.sh"), env: runner.scripts.env },
-    shouldWatch: () => active,
+    // The first mate's own hook arms firstmate's watcher, and a second consumer of the same wake queue would take wakes from it.
+    shouldWatch: () => active && !keeper.enabledNow(),
   });
-  if (opts.supervise !== false) supervisor.start();
+  if (opts.supervise !== false) {
+    await keeper.tick();
+    supervisor.start();
+    keeper.start();
+  }
 
   const app = createApp({
     home: opts.home,
@@ -95,7 +138,11 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
     gate,
     gateSetup: projectGate,
     activity,
+    workers,
+    chats,
+    interviews,
     supervisorStatus: () => supervisor.status(),
+    firstMate,
   });
 
   const server = await new Promise<ReturnType<typeof serve>>((resolve, reject) => {
@@ -113,12 +160,18 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
     port,
     token,
     hub,
-    close: () =>
-      new Promise<void>((resolve) => {
+    close: async () => {
+      // Workers are Claude Code processes of their own, so they are ended with the server.
+      await interviews.shutdown();
+      await workers.shutdown();
+      await chats.shutdown();
+      await new Promise<void>((resolve) => {
+        keeper.stop();
         supervisor.stop();
         server.close(() => resolve());
         // Open SSE streams would keep close() waiting forever.
         (server as { closeAllConnections?: () => void }).closeAllConnections?.();
-      }),
+      });
+    },
   };
 }

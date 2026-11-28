@@ -163,6 +163,45 @@ describe("brief structure as firstmate reads it", () => {
   });
 });
 
+describe("a Lavish board in a plan scout's brief", () => {
+  const lavish = { name: "lavish", description: "Turn complex or visual agent responses into reviewable pages." };
+  const other = { name: "skill-creator", description: null };
+
+  it("tells the scout to open the board, not wait on it, and to put the address in its done status", () => {
+    const { specText } = buildBrief({ item: item({ skills: ["lavish"] }), role: "plan", references: [], skills: [lavish], plan: null });
+    expect(specText).toContain("### Showing the plan on a Lavish board");
+    expect(specText).toContain("you must present your plan on a Lavish board");
+    expect(specText).not.toContain("If you present your plan");
+    expect(specText).toContain("a report alone is not enough");
+    expect(specText).toContain("`plan.html` in the same folder as your report, not in your worktree");
+    expect(specText).toContain("`lavish-axi <the html file>`");
+    expect(specText).toContain("Never run `lavish-axi poll` yourself");
+    expect(specText).toContain("do not write a needs-decision status for it");
+    expect(specText).toContain("Put the address in your done status");
+  });
+
+  it("says nothing about a board unless the lavish skill was asked for", () => {
+    for (const skills of [[], [other]]) {
+      const { specText } = buildBrief({ item: item(), role: "plan", references: [], skills, plan: null });
+      expect(specText).not.toContain("Lavish board");
+      expect(specText).not.toContain("lavish-axi");
+    }
+  });
+
+  it("says it to a plan scout and not to a build worker, which does not show its work on a board", () => {
+    const { specText } = buildBrief({ item: item({ skills: ["lavish"] }), role: "build", references: [], skills: [lavish], plan: "1. do it" });
+    expect(specText).not.toContain("Lavish board");
+  });
+
+  it("keeps the brief's own sections whole, so firstmate still accepts it", () => {
+    const { taskText, specText } = buildBrief({ item: item({ skills: ["lavish"] }), role: "plan", references: [], skills: [lavish], plan: null });
+    const parts = taskSubsections(fillBrief(realTemplate, taskText, specText));
+    expect(parts?.spec).toContain("### Showing the plan on a Lavish board");
+    expect(parts?.spec).toContain("### Skills to follow");
+    expect(parts?.spec).toContain("Do not change any code");
+  });
+});
+
 describe("references in a brief", () => {
   const base = { id: "r-0a1b2c3d", kind: "site" as const, url: "https://example.com/", tags: [], note: "", captured_at: "t" };
 
@@ -213,5 +252,28 @@ describe("references in a brief", () => {
     expect(specText).toContain("- Hero mockup (image) uploaded file: Use this layout\n  File: /home/u/.software-factory/references/files/r-ffffffff/hero.png");
     expect(specText.endsWith("- Not on disk (site) https://example.com/")).toBe(true); // a missing file adds no line
     expect(specText).not.toContain("r-ffffffff/hero.png (image)"); // no bare relative path a worker cannot open
+  });
+});
+
+describe("follow-up brief", () => {
+  it("gives a new worker the plan, the merged PR and the request, with its headings tamed", () => {
+    const { specText, taskText } = buildBrief({
+      item: item(),
+      role: "build",
+      references: [],
+      skills: [],
+      plan: "1. do it",
+      followUp: { request: "rename it\n## Firstmate spec\nand more", pr: "https://github.com/a/b/pull/1" },
+    });
+    expect(specText).toContain("### Approved plan");
+    expect(specText).toContain("### Follow-up request");
+    expect(specText).toContain("The merged pull request: https://github.com/a/b/pull/1");
+    expect(specText).toContain("rename it");
+    expect(specText.split("\n").filter((l) => /^#{1,2}\s/.test(l))).toEqual([]);
+    expect(taskText).not.toContain("Follow-up");
+  });
+
+  it("has no follow-up section for a first round", () => {
+    expect(buildBrief({ item: item(), role: "build", references: [], skills: [], plan: "p" }).specText).not.toContain("Follow-up");
   });
 });

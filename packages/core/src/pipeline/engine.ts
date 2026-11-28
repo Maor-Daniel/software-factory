@@ -10,8 +10,11 @@ function blank(): StageState {
 export function emptyState(config: StagesConfig): ItemState {
   const stages = {} as Record<StageId, StageState>;
   for (const s of config.stages) stages[s.id] = blank();
-  return { stages, current: config.stages[0]?.id ?? null, pr: null, stopped: false, rejected: null };
+  return { round: 1, stages, current: config.stages[0]?.id ?? null, pr: null, stopped: false, rejected: null };
 }
+
+/** The stages a build worker drives, which a new round runs again. */
+const ROUND_STAGES: StageId[] = ["build", "gate", "pr_ci", "merge"];
 
 function currentStage(config: StagesConfig, stages: Record<StageId, StageState>): StageId | null {
   for (const s of config.stages) if (stages[s.id]?.status !== "done") return s.id;
@@ -24,9 +27,16 @@ export function applyEvent(config: StagesConfig, state: ItemState, event: StageE
   let pr = state.pr;
   let stopped = state.stopped;
   let rejected = state.rejected;
+  let round = state.round;
   const ts = "ts" in event && event.ts ? event.ts : null;
 
-  if (event.type === "stage.status") {
+  if (event.type === "round.started") {
+    round = event.round;
+    for (const id of ROUND_STAGES) if (stages[id]) stages[id] = blank();
+    if (stages.build) stages.build = { ...blank(), status: "running", detail: "Worker is making the changes you asked for", task: event.task, approved: true, since: ts };
+    stopped = false;
+    rejected = null;
+  } else if (event.type === "stage.status") {
     const prev = stages[event.stage] ?? blank();
     stages[event.stage] = {
       status: event.status,
@@ -62,7 +72,7 @@ export function applyEvent(config: StagesConfig, state: ItemState, event: StageE
       rejected = null;
     }
   }
-  return { stages, current: currentStage(config, stages), pr, stopped, rejected };
+  return { round, stages, current: currentStage(config, stages), pr, stopped, rejected };
 }
 
 export function foldEvents(config: StagesConfig, events: StageEvent[]): ItemState {
@@ -99,6 +109,14 @@ const FROM: Record<StageStatus, StageStatus[]> = {
 /** Why an event is not allowed, or null when it is. The log only ever contains events that pass this check. */
 export function checkEvent(config: StagesConfig, state: ItemState, event: StageEventInput): string | null {
   if (event.type === "note") return null;
+
+  if (event.type === "round.started") {
+    if (state.stopped) return "This item was rejected. Reopen it before asking for changes";
+    const merge = state.stages.merge?.status;
+    if (merge !== "awaiting-approval" && merge !== "done") return "Changes can be asked for once the PR is ready to merge or merged";
+    if (event.round !== state.round + 1) return `The next round is ${state.round + 1}`;
+    return null;
+  }
 
   const idx = stageIndex(config, event.stage);
   if (idx === -1) return `Unknown stage: ${event.stage}`;

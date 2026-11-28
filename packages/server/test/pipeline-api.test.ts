@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -13,6 +13,7 @@ import {
   type LedgerRecord,
   type MissionRunner,
   PipelineService,
+  firstmateHome,
   parseLedgerRecord,
   projectCloneDir,
   saveProject,
@@ -28,8 +29,10 @@ const PR = "https://github.com/acme/web/pull/7";
 
 class FakeRunner implements MissionRunner {
   calls: { op: string; args: unknown[] }[] = [];
+  /** Whether a new worker can be started. By default it cannot, and the preflight says tmux is missing. */
+  ready = false;
   async preflight() {
-    return [{ id: "tmux", ok: false, required: true, detail: "tmux not found. Install it, for example `brew install tmux`" }];
+    return this.ready ? [] : [{ id: "tmux", ok: false, required: true, detail: "tmux not found. Install it, for example `brew install tmux`" }];
   }
   async dispatch(req: DispatchRequest) {
     this.calls.push({ op: "dispatch", args: [req] });
@@ -38,23 +41,46 @@ class FakeRunner implements MissionRunner {
   async steer(task: string, text: string, opts?: { resolveKey?: string }) {
     this.calls.push({ op: "steer", args: [task, text, opts?.resolveKey] });
   }
+  /** What the worker's terminal shows. */
+  pane = "line one\nline two";
+  /** Runs for each key pressed, so a test can make the screen react like a dialog does. */
+  onKey: ((key: string) => void) | null = null;
   async peek(task: string, lines?: number) {
     this.calls.push({ op: "peek", args: [task, lines] });
-    return "line one\nline two";
+    return this.pane;
+  }
+  async pressKey(task: string, key: string) {
+    this.calls.push({ op: "pressKey", args: [task, key] });
+    this.onKey?.(key);
   }
   async control(task: string, action: string) {
     this.calls.push({ op: "control", args: [task, action] });
   }
   async teardown() {}
+  /** What the fleet lists, and an error for stopping a worker, so a delete can be made to fail. */
+  snapshotRows: FleetSnapshot["tasks"] = [];
+  retireError: Error | null = null;
+  async retire(task: string) {
+    this.calls.push({ op: "retire", args: [task] });
+    if (this.retireError) throw this.retireError;
+  }
   async prCheck() {}
   async prMerge(task: string, pr: string) {
     this.calls.push({ op: "prMerge", args: [task, pr] });
   }
-  async readReport() {
+  /** The Lavish page the worker has open. */
+  boardOpen: { url: string; page: string } | null = null;
+  async board(task: string) {
+    this.calls.push({ op: "board", args: [task] });
+    return this.boardOpen;
+  }
+  readonly reported: string[] = [];
+  async readReport(task?: string) {
+    if (task) this.reported.push(task);
     return "# Plan\n\nDo the thing.";
   }
   async snapshot(): Promise<FleetSnapshot> {
-    return { schema: "fm-fleet-snapshot.v1", generated: "t", tasks: [] };
+    return { schema: "fm-fleet-snapshot.v1", generated: "t", tasks: this.snapshotRows };
   }
   of(op: string) {
     return this.calls.filter((c) => c.op === op);
@@ -109,10 +135,19 @@ describe("items API", () => {
       ["GET", "/api/items"],
       ["POST", "/api/items"],
       ["GET", "/api/items/w-00000000"],
+      ["DELETE", "/api/items/w-00000000"],
       ["POST", "/api/items/w-00000000/start"],
+      ["POST", "/api/items/w-00000000/plan/restart"],
       ["POST", "/api/items/w-00000000/approve"],
       ["POST", "/api/items/w-00000000/steer"],
+      ["POST", "/api/items/w-00000000/continue"],
       ["GET", "/api/items/w-00000000/peek"],
+      ["GET", "/api/items/w-00000000/report"],
+      ["GET", "/api/items/w-00000000/board"],
+      ["GET", "/api/items/w-00000000/plan/page"],
+      ["POST", "/api/items/w-00000000/plan/page/open"],
+      ["GET", "/api/items/w-00000000/screen"],
+      ["POST", "/api/items/w-00000000/screen/answer"],
       ["GET", "/api/items/w-00000000/gate"],
       ["POST", "/api/items/w-00000000/gate/decision"],
       ["GET", "/api/missions"],
@@ -147,6 +182,26 @@ describe("items API", () => {
     expect((await call("POST", "/api/items", { ...NEW, title: "   " })).status).toBe(400);
     expect((await call("POST", "/api/items", { ...NEW, project: "nope" })).json.code).toBe("project-invalid");
     expect((await call("POST", "/api/items", { ...NEW, references: ["ref-nope"] })).status).toBe(409);
+  });
+
+  it("deletes an item, and then it is gone", async () => {
+    const id = (await call("POST", "/api/items", NEW)).json.item.id as string;
+    const res = await call("DELETE", `/api/items/${id}`);
+    expect(res.status).toBe(200);
+    expect(res.json).toEqual({ ok: true });
+    expect((await call("GET", `/api/items/${id}`)).status).toBe(404);
+    expect((await call("DELETE", `/api/items/${id}`)).status).toBe(404);
+    expect((await call("DELETE", "/api/items/w-00000000")).status).toBe(404);
+  });
+
+  it("keeps the item when its worker cannot be stopped", async () => {
+    const id = (await call("POST", "/api/items", NEW)).json.item.id as string;
+    await call("POST", `/api/items/${id}/start`);
+    runner.snapshotRows = [{ id: `${id}-plan`, kind: "scout" }];
+    runner.retireError = new FactoryError("mission-failed", "teardown refused");
+    const res = await call("DELETE", `/api/items/${id}`);
+    expect(res.status).toBe(502);
+    expect((await call("GET", `/api/items/${id}`)).status).toBe(200);
   });
 
   it("starts the plan, then refuses to start it again", async () => {
@@ -200,9 +255,31 @@ describe("items API", () => {
     expect((await call("POST", `/api/items/${id}/reopen`, undefined, false)).status).toBe(401);
   });
 
+  it("asks for changes after the PR is ready, and refuses before", async () => {
+    const id = (await call("POST", "/api/items", NEW)).json.item.id as string;
+    await call("POST", `/api/items/${id}/start`);
+    await pipeline.handleRecords([rec({ event: "task.status", task: `${id}-plan`, state: "done", key: null, text: " " })]);
+    await call("POST", `/api/items/${id}/approve`, { stage: "build" });
+    expect((await call("POST", `/api/items/${id}/continue`, { text: "also add tests" })).status).toBe(409); // still building
+
+    await pipeline.handleRecords([rec({ event: "task.pr_ready", task: `${id}-build`, pr: PR })]);
+    expect((await call("POST", `/api/items/${id}/continue`, {})).status).toBe(400);
+    expect((await call("POST", `/api/items/${id}/continue`, { text: "   " })).status).toBe(400);
+    expect((await call("POST", `/api/items/${id}/continue`, { text: "x".repeat(5000) })).status).toBe(400);
+    expect((await call("POST", `/api/items/${id}/continue`, { text: "hi" }, false)).status).toBe(401);
+
+    const res = await call("POST", `/api/items/${id}/continue`, { text: "rename the button" });
+    expect(res.status).toBe(200);
+    expect(res.json.state).toMatchObject({ round: 2, current: "build" });
+    expect(res.json.state.stages.build.status).toBe("running");
+    expect(runner.of("steer").at(-1)?.args[0]).toBe(`${id}-build`);
+  });
+
   it("steers, peeks and controls the worker that is running", async () => {
     const id = (await call("POST", "/api/items", NEW)).json.item.id as string;
     expect((await call("POST", `/api/items/${id}/steer`, { text: "hi" })).status).toBe(409); // nothing running yet
+    expect((await call("GET", `/api/items/${id}/report`)).status).toBe(409);
+    expect(runner.reported).toEqual([]);
     await call("POST", `/api/items/${id}/start`);
 
     expect((await call("POST", `/api/items/${id}/steer`, { text: "focus on the API" })).json).toEqual({ ok: true });
@@ -210,6 +287,10 @@ describe("items API", () => {
     expect((await call("POST", `/api/items/${id}/steer`, { text: "x", answers_gate: true })).status).toBe(409);
     expect((await call("POST", `/api/items/${id}/steer`, { text: "" })).status).toBe(400);
     expect((await call("POST", `/api/items/${id}/steer`, { text: "x".repeat(5000) })).status).toBe(400);
+
+    // What the worker wrote, for a person to read: from the worker that is running, and not before there is one.
+    expect((await call("GET", `/api/items/${id}/report`)).json).toEqual({ text: "# Plan\n\nDo the thing." });
+    expect(runner.reported.at(-1)).toBe(`${id}-plan`);
 
     expect((await call("GET", `/api/items/${id}/peek?lines=5000`)).json).toEqual({ text: "line one\nline two" });
     expect(runner.of("peek").at(-1)?.args).toEqual([`${id}-plan`, 200]); // clamped
@@ -221,6 +302,88 @@ describe("items API", () => {
     expect((await call("POST", `/api/items/${id}/control`, { action: "rm -rf" })).status).toBe(400);
   });
 
+  it("shows the dialog a worker is stopped at, and chooses an option of it only when the screen is still the one that was shown", async () => {
+    const id = (await call("POST", "/api/items", NEW)).json.item.id as string;
+    expect((await call("GET", `/api/items/${id}/screen`)).status).toBe(409); // nothing running yet
+    await call("POST", `/api/items/${id}/start`);
+
+    // At its normal prompt there is nothing to answer.
+    expect((await call("GET", `/api/items/${id}/screen`)).json).toEqual({ dialog: null });
+
+    const options = ["No, exit", "Yes, add it"];
+    let selected = 0;
+    const draw = () =>
+      ["─".repeat(40), " Adding a new directory:", " /home/example/inbox", "", ...options.map((o, i) => (i === selected ? ` ❯ ${o}` : `   ${o}`)), "", " Enter to confirm · Esc to cancel"].join("\n");
+    runner.pane = draw();
+    runner.onKey = (key) => {
+      if (key === "Down") selected = Math.min(1, selected + 1);
+      runner.pane = key === "Enter" ? "⏺ Working…" : draw();
+    };
+
+    const shown = await call("GET", `/api/items/${id}/screen`);
+    expect(shown.status).toBe(200);
+    expect(shown.json.dialog.options).toEqual([
+      { label: "No, exit", selected: true },
+      { label: "Yes, add it", selected: false },
+    ]);
+    expect(shown.json.dialog.text).toContain("Adding a new directory:");
+    expect(shown.json.dialog.id).toMatch(/^[0-9a-f]{12}$/);
+    expect(runner.of("peek").at(-1)?.args).toEqual([`${id}-plan`, 60]);
+
+    // A request that does not name the dialog and the option as shown is refused outright, and nothing is pressed.
+    for (const bad of [{}, { dialog: shown.json.dialog.id }, { option: "Yes, add it" }, { dialog: "", option: "x" }, { dialog: shown.json.dialog.id, option: "Yes", extra: 1 }]) {
+      expect((await call("POST", `/api/items/${id}/screen/answer`, bad)).status, JSON.stringify(bad)).toBe(400);
+    }
+    expect((await call("POST", `/api/items/${id}/screen/answer`, { dialog: "0".repeat(65), option: "Yes" })).status).toBe(400);
+    expect((await call("POST", `/api/items/${id}/screen/answer`, { dialog: shown.json.dialog.id, option: "x".repeat(301) })).status).toBe(400);
+    expect((await call("POST", `/api/items/${id}/screen/answer`, { dialog: "0".repeat(12), option: "Yes, add it" })).status).toBe(409);
+    expect((await call("POST", `/api/items/${id}/screen/answer`, { dialog: shown.json.dialog.id, option: "Yes, add everything" })).status).toBe(409);
+    expect(runner.of("pressKey")).toEqual([]);
+
+    const chosen = await call("POST", `/api/items/${id}/screen/answer`, { dialog: shown.json.dialog.id, option: "Yes, add it" });
+    expect(chosen.json).toEqual({ ok: true });
+    expect(runner.of("pressKey").map((c) => c.args)).toEqual([
+      [`${id}-plan`, "Down"],
+      [`${id}-plan`, "Enter"],
+    ]);
+    expect((await call("GET", `/api/items/${id}/screen`)).json).toEqual({ dialog: null });
+  });
+
+  it("gives the Lavish page the worker has open, only for a worker that is running", async () => {
+    const id = (await call("POST", "/api/items", NEW)).json.item.id as string;
+    expect((await call("GET", `/api/items/${id}/board`)).status).toBe(409); // nothing running yet
+    await call("POST", `/api/items/${id}/start`);
+    expect((await call("GET", `/api/items/${id}/board`)).json).toEqual({ board: null });
+
+    runner.boardOpen = { url: "http://127.0.0.1:4387/session/0bd6e5b739cdc365", page: "plan.html" };
+    expect((await call("GET", `/api/items/${id}/board`)).json).toEqual({ board: { url: "http://127.0.0.1:4387/session/0bd6e5b739cdc365", page: "plan.html" } });
+    expect(runner.of("board").at(-1)?.args).toEqual([`${id}-plan`]);
+  });
+
+  it("starts the plan over with a new scout, and only while the plan is being worked on", async () => {
+    const id = (await call("POST", "/api/items", NEW)).json.item.id as string;
+    expect((await call("POST", `/api/items/${id}/plan/restart`)).status).toBe(409); // not started yet
+    await call("POST", `/api/items/${id}/start`);
+    expect(runner.of("dispatch")).toHaveLength(1);
+
+    // A new scout has to be startable first: with the preflight failing, the old one is left alone.
+    const refused = await call("POST", `/api/items/${id}/plan/restart`);
+    expect(refused.json.code).toBe("missions-unavailable");
+    expect(refused.json.error).toContain("tmux not found");
+    expect(runner.of("retire")).toEqual([]);
+
+    runner.ready = true;
+    const restarted = await call("POST", `/api/items/${id}/plan/restart`);
+    expect(restarted.status).toBe(200);
+    expect(restarted.json.state.stages.plan).toMatchObject({ status: "running", task: `${id}-plan` });
+    expect(runner.of("retire").map((c) => c.args)).toEqual([[`${id}-plan`]]);
+    expect(runner.of("dispatch")).toHaveLength(2);
+
+    await pipeline.handleRecords([rec({ event: "task.status", task: `${id}-plan`, state: "done", key: null, text: " " })]);
+    expect((await call("POST", `/api/items/${id}/plan/restart`)).status).toBe(409); // the plan is done
+    expect(runner.of("retire")).toHaveLength(1);
+  });
+
   it("refuses to start a real worker until the user has said yes, through the real runner", async () => {
     // No fake runner: the default firstmate runner, with the default harness (claude) and no consent given.
     const real = createApp({ home, token: TOKEN, allowedHosts: [HOST], globalSkillsDir: path.join(base, "skills") });
@@ -228,6 +391,7 @@ describe("items API", () => {
     const refused = await call("POST", `/api/items/${id}/start`, undefined, true, real);
     expect(refused.status).toBe(409);
     expect(refused.json.code).toBe("missions-not-confirmed");
+    expect(refused.json.error).toContain("Review and enable on the Pipeline page");
     expect((await call("GET", `/api/items/${id}`, undefined, true, real)).json.state.stages.plan.status).toBe("pending");
   });
 });
@@ -237,7 +401,7 @@ describe("missions API", () => {
     const res = await call("GET", "/api/missions");
     expect(res.status).toBe(200);
     expect(res.json.checks[0]).toMatchObject({ id: "tmux", ok: false });
-    expect(res.json.settings).toEqual({ harness: "claude", real_workers_confirmed: false, permission_mode: "auto" });
+    expect(res.json.settings).toEqual({ harness: "claude", real_workers_confirmed: false, permission_mode: "auto", supervision: "factory" });
     expect(res.json.supervisor).toBeNull();
   });
 
@@ -247,7 +411,7 @@ describe("missions API", () => {
     expect((await call("POST", "/api/missions/confirm", { acknowledge: true, extra: 1 })).status).toBe(400);
 
     const ok = await call("POST", "/api/missions/confirm", { acknowledge: true });
-    expect(ok.json.settings).toEqual({ harness: "claude", real_workers_confirmed: true, permission_mode: "auto" });
+    expect(ok.json.settings).toEqual({ harness: "claude", real_workers_confirmed: true, permission_mode: "auto", supervision: "factory" });
     expect(await readFile(home.resolve("config", "settings.yaml"), "utf8")).toContain("real_workers_confirmed: true");
 
     const risky = await call("POST", "/api/missions/confirm", { acknowledge: true, permission_mode: "skip-permissions" });
@@ -470,5 +634,77 @@ describe("gate API", () => {
       expect(res.status, err.code).toBe(status);
       expect(res.json).toMatchObject({ code: err.code, error: err.message });
     }
+  });
+});
+
+describe("the plan page of an item", () => {
+  const LOCAL = "http://127.0.0.1:4387/session/0bd6e5b739cdc365";
+
+  /** A real executable standing in for lavish-axi: it prints what the real one prints. */
+  async function lavish(output: string, exit = 0) {
+    const bin = path.join(base, "lavish-axi");
+    await writeFile(bin, `#!/bin/sh\ncat <<'EOF'\n${output}\nEOF\nexit ${exit}\n`);
+    await chmod(bin, 0o755);
+    return bin;
+  }
+  async function appWith(bin: string) {
+    const p = new PipelineService({ home, runner, globalSkillsDir: path.join(base, "skills"), lavish: { bin } });
+    return createApp({ home, token: TOKEN, allowedHosts: [HOST], runner, pipeline: p, supervisorStatus: () => null });
+  }
+  async function newItem() {
+    return (await call("POST", "/api/items", NEW)).json.item.id as string;
+  }
+  async function writePage(id: string, name = "plan.html") {
+    const dir = path.join(firstmateHome(home), "data", `${id}-plan`);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, name), "<p>plan</p>");
+  }
+
+  it("says there is no page until the scout wrote one, and a report alone is not a page", async () => {
+    const id = await newItem();
+    expect((await call("GET", `/api/items/${id}/plan/page`)).json).toEqual({ exists: false, file: null });
+    await writePage(id, "report.md");
+    expect((await call("GET", `/api/items/${id}/plan/page`)).json).toEqual({ exists: false, file: null });
+    await writePage(id);
+    expect((await call("GET", `/api/items/${id}/plan/page`)).json).toEqual({ exists: true, file: "plan.html" });
+  });
+
+  it("answers 404 for an item that does not exist and refuses to open when there is no page", async () => {
+    expect((await call("GET", "/api/items/w-00000000/plan/page")).status).toBe(404);
+    const id = await newItem();
+    const a = await appWith(await lavish(`session:\n  url: "${LOCAL}"\n  status: opened`));
+    const res = await call("POST", `/api/items/${id}/plan/page/open`, undefined, true, a);
+    expect(res.status).toBe(409);
+    expect(res.json.error).toMatch(/no page/);
+  });
+
+  it("starts the session and returns Lavish's own local address", async () => {
+    const id = await newItem();
+    await writePage(id);
+    const a = await appWith(await lavish(`session:\n  url: "${LOCAL}"\n  status: opened`));
+    const res = await call("POST", `/api/items/${id}/plan/page/open`, undefined, true, a);
+    expect(res.status).toBe(200);
+    expect(res.json).toEqual({ url: LOCAL });
+  });
+
+  it("passes on the refusal when the person ended the session, and returns no address", async () => {
+    const id = await newItem();
+    await writePage(id);
+    const a = await appWith(await lavish(`session:\n  url: "${LOCAL}"\n  status: user-ended\nnext_step: "The user explicitly ended this session, so it did not reopen it."`));
+    const res = await call("POST", `/api/items/${id}/plan/page/open`, undefined, true, a);
+    expect(res.status).toBe(409);
+    expect(res.json.error).toContain("did not reopen it");
+    expect(res.json.url).toBeUndefined();
+  });
+
+  it("refuses an address that is not a local session, and reports a tool that fails", async () => {
+    const id = await newItem();
+    await writePage(id);
+    const evil = await appWith(await lavish(`session:\n  url: "http://evil.example/session/0bd6e5b739cdc365"\n  status: opened`));
+    const bad = await call("POST", `/api/items/${id}/plan/page/open`, undefined, true, evil);
+    expect(bad.status).toBe(409);
+    expect(JSON.stringify(bad.json)).not.toContain("evil.example");
+    const broken = await appWith(path.join(base, "no-such-lavish"));
+    expect((await call("POST", `/api/items/${id}/plan/page/open`, undefined, true, broken)).status).toBe(502);
   });
 });

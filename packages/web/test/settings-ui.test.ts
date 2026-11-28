@@ -1,7 +1,8 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { EXPORT_EXCLUDED_DIRS, FactoryHome, TOOL_NAMES, compareTools, createUrlReference, previewExport, recordEvent, saveProject } from "@factory/core";
+import { EXPORT_EXCLUDED_DIRS, FactoryHome, TOOL_NAMES, compareTools, createUrlReference,
+  createWorkspaceEntry, previewExport, recordEvent, saveProject } from "@factory/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { LEFT_OUT_REASON, PART_LABEL, TOOL_LABEL, TOOL_STATE, canPin, exportFileName, parsePort, partLabel, sortParts } from "../src/settings-ui";
 
@@ -17,6 +18,7 @@ async function fullHome(): Promise<FactoryHome> {
   const home = await FactoryHome.init(path.join(base, "home"));
   await saveProject(home, { name: "acme-web", remote: "git@github.com:acme/web.git" });
   await createUrlReference(home, { url: "https://example.com/", title: "Example" });
+  await createWorkspaceEntry(home, { title: "Research", notes: "n" });
   await recordEvent(home, { type: "mission.dispatched", project: "acme-web", item: "i-1", data: {} });
   await mkdir(home.resolve("skills", "global", "frontend-design"), { recursive: true });
   await writeFile(home.resolve("skills", "global", "frontend-design", "SKILL.md"), "---\nname: frontend-design\n---\n");
@@ -34,7 +36,7 @@ describe("partLabel", () => {
   it("has words for every part a real export has, so a folder added to the home shows up here as a failing test", async () => {
     const preview = await previewExport(await fullHome());
     const names = preview.parts.map((p) => p.name);
-    expect(names).toEqual(expect.arrayContaining(["factory.json", "config", "projects", "skills", "references", "claude", "ledger"]));
+    expect(names).toEqual(expect.arrayContaining(["factory.json", "config", "projects", "skills", "references", "workspace", "claude", "ledger"]));
     for (const name of names) {
       const label = partLabel(name);
       expect(label.title, name).not.toBe(name);

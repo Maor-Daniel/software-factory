@@ -50,15 +50,50 @@ export const MissionsSettingsSchema = z.object({
    * one until the user has acknowledged that. Raw-command harnesses do not need it.
    */
   real_workers_confirmed: z.boolean().default(false),
-  /** "auto" keeps Claude Code's permission prompts on. "skip-permissions" launches workers with --dangerously-skip-permissions. */
+  /** "auto" keeps Claude Code's permission prompts on for build workers (scouts never get them). "skip-permissions" launches workers with --dangerously-skip-permissions. */
   permission_mode: z.enum(["auto", "skip-permissions"]).default("auto"),
+  /**
+   * Who supervises the workers. "factory" is the factory itself, calling firstmate's scripts with no agent. "first-mate" runs a real first mate,
+   * a Claude Code session in the firstmate clone that supervises the crew with housekeeping-only authority, while the factory stays the person's
+   * only interface. It runs an AI with shell access, so it is only turned on by acknowledging that, never over the settings API.
+   */
+  supervision: z.enum(["factory", "first-mate"]).default("factory"),
 });
 export type MissionsSettings = z.infer<typeof MissionsSettingsSchema>;
+
+/** Workspace workers: headless Claude Code runs inside a workspace entry. */
+export const WorkersSettingsSchema = z.object({
+  max_concurrent: z.number().int().min(1).max(8).default(2),
+  timeout_minutes: z.number().int().min(1).max(240).default(20),
+});
+export type WorkersSettings = z.infer<typeof WorkersSettingsSchema>;
+
+export const SEARCH_SOURCES = ["projects", "items", "references", "workspace", "skills", "activity"] as const;
+export type SearchSource = (typeof SEARCH_SOURCES)[number];
+
+/** What the site-wide search looks in, how it orders results and how many it returns. Old settings files without it get these defaults. */
+export const SearchSettingsSchema = z.object({
+  sources: z.array(z.enum(SEARCH_SOURCES)).default(["projects", "items", "references", "workspace", "skills"]),
+  sort: z.enum(["relevance", "newest"]).default("relevance"),
+  limit: z.number().int().min(1).max(50).default(20),
+  /** Look inside plan and brief text, notes and SKILL.md, not only titles and tags. */
+  include_bodies: z.boolean().default(true),
+});
+export type SearchSettings = z.infer<typeof SearchSettingsSchema>;
+
+/** The skill generator on the Skills screen. The model is what `claude --model` takes: an alias such as sonnet or opus, or a full model name. */
+export const SkillsSettingsSchema = z.object({
+  generator_model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,99}$/).default("sonnet"),
+});
+export type SkillsSettings = z.infer<typeof SkillsSettingsSchema>;
 
 export const SettingsSchema = z.object({
   port: z.number().int().min(1024).max(65535).default(4400),
   agents: z.array(z.enum(AGENTS)).min(1).default(["claude"]),
-  missions: MissionsSettingsSchema.default({ harness: "claude", real_workers_confirmed: false, permission_mode: "auto" }),
+  missions: MissionsSettingsSchema.default({ harness: "claude", real_workers_confirmed: false, permission_mode: "auto", supervision: "factory" }),
+  workers: WorkersSettingsSchema.default({ max_concurrent: 2, timeout_minutes: 20 }),
+  search: SearchSettingsSchema.default({ sources: ["projects", "items", "references", "workspace", "skills"], sort: "relevance", limit: 20, include_bodies: true }),
+  skills: SkillsSettingsSchema.default({ generator_model: "sonnet" }),
 });
 export type Settings = z.infer<typeof SettingsSchema>;
 

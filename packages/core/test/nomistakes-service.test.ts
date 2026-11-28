@@ -10,6 +10,7 @@ import {
   type LedgerRecord,
   type MissionRunner,
   NoMistakesClient,
+  OUTSIDE_ANSWER_NOTE,
   PipelineService,
   type PreflightCheck,
   parseGateKey,
@@ -46,11 +47,16 @@ class FakeRunner implements MissionRunner {
     return "";
   }
   async control() {}
+  async pressKey() {}
   async teardown() {}
+  async retire() {}
   async prCheck() {}
   async prMerge() {}
   async readReport() {
     return "# plan";
+  }
+  async board() {
+    return null;
   }
   async snapshot(): Promise<FleetSnapshot> {
     this.snapshots++;
@@ -151,6 +157,7 @@ describe("GateService.view", () => {
     expect(view.decision).toEqual({
       key: `nm-${RUN}-review`,
       step: "review",
+      clarify: false,
       can: { approve: true, fix: true, complete_coverage: false },
       coverage_incomplete: false,
       unverified_files: null,
@@ -272,6 +279,71 @@ describe("GateService.view", () => {
     );
     const item = await toParkedGate(ctx);
     expect((await ctx.gate.view(item.id)).decision).toMatchObject({ coverage_incomplete: true, unverified_files: 76, can: { complete_coverage: true } });
+  });
+});
+
+describe("GateService and a gate that is parked again to have fixes checked", () => {
+  const FIX_REVIEW = "nm-axi-respond.fix.gate-fix-review.toon";
+
+  it("holds the decision under the key the worker really uses for it, nm-<run>-fix_review, and sends it for the review step", async () => {
+    const ctx = await setup();
+    await ctx.fake.put(`status.${RUN}.toon`, readFixture(FIX_REVIEW));
+    const item = await toParkedGate(ctx, `nm-${RUN}-fix_review`);
+    const view = await ctx.gate.view(item.id);
+    expect(view.run?.gate).toMatchObject({ step: "review", status: "fix_review" });
+    expect(view.decision).toMatchObject({ key: `nm-${RUN}-fix_review`, step: "review", clarify: false, can: { approve: true, fix: true } });
+
+    await ctx.gate.decide(item.id, { action: "approve" });
+    expect(ctx.runner.steers.at(-1)?.key).toBe(`nm-${RUN}-fix_review`);
+    expect(ctx.runner.steers.at(-1)?.text).toContain("axi respond --run " + RUN + " --step review --action approve");
+  });
+
+  it("holds the decision when the worker asked again, and says so, for the step and for the fixes check", async () => {
+    const ctx = await setup();
+    await ctx.fake.put(`status.${RUN}.toon`, readFixture(FIX_REVIEW));
+    const item = await toParkedGate(ctx, `nm-${RUN}-fix_review-clarify`);
+    const view = await ctx.gate.view(item.id);
+    expect(view.decision).toMatchObject({ key: `nm-${RUN}-fix_review-clarify`, step: "review", clarify: true });
+    await ctx.gate.decide(item.id, { action: "fix", findings: ["divide-by-zero-untested"], ignore: [] });
+    expect(ctx.runner.steers.at(-1)?.key).toBe(`nm-${RUN}-fix_review-clarify`);
+
+    const first = await setup();
+    const parked = await toParkedGate(first, `nm-${RUN}-review-clarify`);
+    expect((await first.gate.view(parked.id)).decision).toMatchObject({ step: "review", clarify: true });
+  });
+
+  it("does not hold a decision whose key names something the gate is not parked at, or another run", async () => {
+    const ctx = await setup();
+    // Parked at a plain review gate: the fix_review key is not what it is waiting for.
+    const early = await toParkedGate(ctx, `nm-${RUN}-fix_review`);
+    expect((await ctx.gate.view(early.id)).decision).toBeNull();
+
+    await ctx.fake.put(`status.${RUN}.toon`, readFixture(FIX_REVIEW));
+    for (const key of [`nm-${RUN}-test`, `nm-${RUN}-test-clarify`, `nm-${RUN}-clarify`, `nm-${RUN}-fix_review-clarify-clarify`, "nm-01M89999999999999999999999-fix_review"]) {
+      const item = await toParkedGate(ctx, key);
+      expect((await ctx.gate.view(item.id)).decision, key).toBeNull();
+    }
+  });
+});
+
+describe("GateService.decide and the closing of the decision", () => {
+  const notesOf = async (ctx: Ctx, id: string) => (await ctx.pipeline.get(id)).events.filter((e) => e.type === "note").map((e) => (e as { text: string }).text);
+
+  it("is not taken for an answer from outside the factory, because the factory sent it", async () => {
+    const ctx = await setup();
+    const item = await toParkedGate(ctx);
+    await ctx.gate.decide(item.id, { action: "approve" });
+    await ctx.pipeline.handleRecords([status(`${item.id}-build`, "resolved", " decided", `nm-${RUN}-review`)]);
+    const notes = await notesOf(ctx, item.id);
+    expect(notes.some((n) => n.startsWith("Gate decision sent: approve"))).toBe(true);
+    expect(notes).not.toContain(OUTSIDE_ANSWER_NOTE);
+  });
+
+  it("is noted when the gate's decision was closed and the factory sent nothing", async () => {
+    const ctx = await setup();
+    const item = await toParkedGate(ctx);
+    await ctx.pipeline.handleRecords([status(`${item.id}-build`, "resolved", " decided", `nm-${RUN}-review`)]);
+    expect(await notesOf(ctx, item.id)).toContain(OUTSIDE_ANSWER_NOTE);
   });
 });
 
@@ -402,6 +474,18 @@ describe("GateService and newer runs", () => {
     expect(view.run).toMatchObject({ id: RUN, status: "running", outcome: null });
     expect(view.run?.gate?.step).toBe("review");
     expect(await storedRunOf(ctx, item)).toBe(RUN);
+  });
+
+  it("does not hold a decision for a run that is not the one shown, as when a key of an older run is still held after a new push", async () => {
+    const ctx = await setup();
+    const item = await toParkedGate(ctx, `nm-${OLD_RUN}-review`);
+    await storeEndedRun(ctx, item);
+    await putWorktree(ctx, item.id, RUN); // the newest run is RUN, which is parked at its own review gate
+    const view = await ctx.gate.view(item.id);
+    expect(view.run?.id).toBe(RUN);
+    expect(view.decision).toBeNull();
+    await expect(ctx.gate.decide(item.id, { action: "approve" })).rejects.toMatchObject({ code: "pipeline-invalid" });
+    expect(ctx.runner.steers).toEqual([]);
   });
 
   it("keeps the stored run when it is still going, and does not ask the worker's checkout", async () => {

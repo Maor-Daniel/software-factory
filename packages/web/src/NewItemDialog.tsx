@@ -9,16 +9,18 @@ interface Props {
   defaultProject: string;
   onClose(): void;
   onCreated(id: string): void;
+  /** A start for the form, when the item comes from somewhere else, such as a workspace entry. */
+  prefill?: { title: string; idea: string; references: string[] };
 }
 
-export function NewItemDialog({ projects, defaultProject, onClose, onCreated }: Props) {
+export function NewItemDialog({ projects, defaultProject, onClose, onCreated, prefill }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const [project, setProject] = useState(defaultProject || projects[0]?.name || "");
-  const [title, setTitle] = useState("");
-  const [idea, setIdea] = useState("");
+  const [title, setTitle] = useState(prefill?.title ?? "");
+  const [idea, setIdea] = useState(prefill?.idea ?? "");
   const [references, setReferences] = useState<Reference[]>([]);
   const [skills, setSkills] = useState<string[]>([]);
-  const [pickedRefs, setPickedRefs] = useState<string[]>([]);
+  const [pickedRefs, setPickedRefs] = useState<string[]>(prefill?.references ?? []);
   const [pickedSkills, setPickedSkills] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

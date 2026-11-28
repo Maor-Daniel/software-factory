@@ -12,6 +12,9 @@ import { FINDING_ID, type GateLog, type GateRound, type GateRun, RUN_ID } from "
 /** The decision key firstmate carries for a gate that waits for a human: `nm-<run>-<step>`. */
 const GATE_KEY = /^nm-([0-9A-Z]{26})-([a-z][a-z0-9_-]{0,40})$/;
 
+/** The ending a worker adds to a decision key when it asks again. */
+const CLARIFY_SUFFIX = "-clarify";
+
 export function parseGateKey(key: string | null | undefined): { run: string; step: string } | null {
   const m = key ? GATE_KEY.exec(key) : null;
   return m ? { run: m[1] as string, step: m[2] as string } : null;
@@ -35,6 +38,8 @@ export interface GateView {
 export interface GateDecisionState {
   key: string;
   step: string;
+  /** The worker asked again because the last answer did not tell it exactly what to run. Choosing here sends the exact command. */
+  clarify: boolean;
   can: { approve: boolean; fix: boolean; complete_coverage: boolean };
   /** Approving now would accept a review that did not look at every file. */
   coverage_incomplete: boolean;
@@ -208,11 +213,17 @@ export class GateService {
     const key = state.stages.gate.gate_key;
     const parsed = parseGateKey(key);
     const wait = run.gate;
-    if (!key || !parsed || !wait || parsed.run !== run.id || parsed.step !== wait.step) return null;
+    if (!key || !parsed || !wait || parsed.run !== run.id) return null;
+    // The key names the step the gate is parked at, or, once the pipeline has applied fixes and parked again for them to be checked,
+    // the state of that gate (fix_review). A worker that was not told exactly what to run asks again under the same key with -clarify.
+    const clarify = parsed.step.endsWith(CLARIFY_SUFFIX);
+    const named = clarify ? parsed.step.slice(0, -CLARIFY_SUFFIX.length) : parsed.step;
+    if (named !== wait.step && named !== wait.status) return null;
     const unsendable = wait.findings.filter((f) => !FINDING_ID.test(f.id)).map((f) => f.id);
     return {
       key,
       step: wait.step,
+      clarify,
       coverage_incomplete: wait.coverage_incomplete,
       unverified_files: log?.unverified_files ?? null,
       unsendable,
@@ -275,8 +286,7 @@ export class GateService {
       `Decision from the captain for the no-mistakes gate (run ${view.run.id}, step ${state.step}). ` +
       `Run exactly this command now, with nothing added: \`${parts.join(" ")}\`. ` +
       "Never pass --yes. Then carry on as before and report the next gate or the outcome.";
-    await this.deps.pipeline.steer(id, text, { answersGate: true });
-    await this.deps.pipeline.note(id, note);
+    await this.deps.pipeline.steer(id, text, { answersGate: true, note });
     this.cache.delete(id);
     return this.view(id, { fresh: true });
   }

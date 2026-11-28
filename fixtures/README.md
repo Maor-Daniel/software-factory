@@ -40,6 +40,8 @@ invoked by hand (not by a live worker). `derived` = trimmed or reformatted from 
 | `nm-axi-handoff.toon` | real (GitHub) | `axi handoff`: `handed_off: true`, `status: handed_off`, `outcome: handed-off`, PR still open |
 | `gh-pr-view.json`, `gh-pr-body.md`, `gh-run-list.json` | real (GitHub) | `gh pr view` / the pipeline-written PR body / the M5 `gh run list` command's JSON |
 | `gh-run-list.with-titles.json` | real (GitHub) | `gh run list --json` with the run title added (`displayTitle`), from the same throwaway repo. This is the field list the Activity screen asks for |
+| `gh-pr-list.json` | real (GitHub) | `gh pr list --state ... --json` with the fields the Changes screen asks for, one open, one merged and one closed pull request from a public repository. Names are redacted |
+| `gh-pr-files.json` | real (GitHub) | `gh api repos/OWNER/NAME/pulls/N/files` for the merged pull request above, with the `patch` text |
 | `toon-decode.result.txt` | real | output of decoding every `nm-axi-*.toon` with `@toon-format/toon` 4.4.0 (14/14 ok; rounds TOON deep-equals JSON) |
 | `nm-axi-run.outcome-passed-clean.toon` | real | clean run, no findings, straight to `outcome: passed-with-skips` |
 | `nm-axi-status.outcome-passed-with-skips.toon` | real | `axi status --run <id>` after completion |
@@ -62,7 +64,9 @@ invoked by hand (not by a live worker). `derived` = trimmed or reformatted from 
 | `fm-inbox-record.msg` | real | `state/<id>.inbox/001.msg` from `fm-send.sh` (`schema=fm-task-inbox.v1`) |
 | `fm-peek.txt`, `fm-crew-state.txt` | real | `fm-peek.sh` pane tail (includes the WATCHER DOWN banner) and `fm-crew-state.sh` line |
 | `fm-teardown.ok.txt` | real | stdout/stderr of `fm-teardown.sh` (note the trailing LLM-directed backlog instruction) |
+| `claude-stream.read-only.jsonl` | real (trimmed) | `claude -p --output-format stream-json --verbose` for a read-only task: init, a `Read` tool call, its result, the answer and the final `result` line. Hook, MCP and rate-limit lines and the usage blocks are removed, and the folder is `/work` |
 | `fm-watch-arm.log` | real | `fm-watch-arm.sh` headless: `watcher: started`, then `signal: <status file>`, exit 0 |
+| `claude-p-skill-draft.json` | real | `claude -p --output-format json --json-schema ...` for the skill generator (claude 2.1.x, sonnet): the answer is a JSON string in `result` (session id redacted) |
 
 ## Not captured yet
 

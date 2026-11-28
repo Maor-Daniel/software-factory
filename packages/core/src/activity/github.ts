@@ -81,7 +81,8 @@ export class GithubClient {
     this.now = opts.now ?? Date.now;
   }
 
-  private run(args: string[]) {
+  /** Runs `gh`. Public so other reads (the Changes screen) share the one place that pins `cwd` and the environment. */
+  run(args: string[]) {
     // `--repo` always names the repository, so the folder the server runs in must not decide anything.
     return this.exec(this.bin, args, { env: this.opts.env ?? process.env, cwd: tmpdir(), timeoutMs: 30_000 });
   }
@@ -134,7 +135,8 @@ export class GithubClient {
     return res.code === 0 && Number.isFinite(epoch) && epoch > 0 ? new Date(epoch * 1000) : new Date(this.now() + FALLBACK_BACKOFF_MS);
   }
 
-  private async classify(code: number, text: string): Promise<GithubError> {
+  /** Turns a failed `gh` call into an error that says why. `what` finishes the sentence "gh could not ...". */
+  async classify(code: number, text: string, what = "list the workflow runs"): Promise<GithubError> {
     if (code === 127) return new GithubError("github-unavailable", "gh is not installed, or is not on the PATH of the factory server", "gh-missing");
     if (/rate limit/i.test(text)) {
       const until = await this.rateLimitEnds();
@@ -146,6 +148,6 @@ export class GithubClient {
     if (/HTTP 404|could not resolve to a repository|not found/i.test(text)) {
       return new GithubError("github-failed", "GitHub says the repository was not found, or this account cannot see it", "not-found");
     }
-    return new GithubError("github-failed", `gh could not list the workflow runs (exit ${code})`, "error");
+    return new GithubError("github-failed", `gh could not ${what} (exit ${code})`, "error");
   }
 }

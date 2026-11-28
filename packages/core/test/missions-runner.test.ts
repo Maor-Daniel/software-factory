@@ -9,6 +9,7 @@ import {
   FactoryHome,
   FirstmateRunner,
   FirstmateScripts,
+  type ExecFn,
   type GatePrep,
   type PreflightCheck,
   type Project,
@@ -17,6 +18,7 @@ import {
   firstmateHome,
   missionEnv,
   nmHome,
+  nodeExec,
   projectCloneDir,
   saveProject,
   setLocalPath,
@@ -198,6 +200,12 @@ describe("dispatch", () => {
     await expect(runner.dispatch(req(project))).rejects.toMatchObject({ code: "missions-not-confirmed" });
     expect(await fake.calls(runner.fmHome)).toEqual([]);
 
+    // It says where to turn them on, and the place it names is one that can: the Settings screen can only turn them off.
+    const err = await runner.dispatch(req(project)).catch((e) => e);
+    expect(err.message).toContain("Review and enable on the Pipeline page");
+    expect(err.message).toContain("`factory missions enable-real-workers --yes`");
+    expect(err.message).not.toContain("Missions settings");
+
     await updateMissionsSettings(home, { real_workers_confirmed: true });
     await expect(runner.dispatch(req(project))).rejects.toMatchObject({ code: "missions-unavailable", message: expect.stringContaining("claude") });
     expect(await fake.calls(runner.fmHome)).toEqual([]);
@@ -327,15 +335,18 @@ describe("dispatch", () => {
     expect((await stat(path.join(base, "tmux"))).mode & 0o777).toBe(0o700);
   });
 
-  it("turns Claude's permission prompts on by default, and off only when the user chose that", async () => {
+  it("turns Claude's permission prompts on for a build by default, off for a scout, and off for a build only when the user chose that", async () => {
     const { home, runner, project } = await setup();
     await runner.dispatch(req(project));
     const modeFile = path.join(runner.fmHome, "config", "claude-permission-mode");
     expect(await readFile(modeFile, "utf8")).toBe("auto\n");
     expect((await stat(path.join(runner.fmHome, "config", "fleet-ledger"))).isFile()).toBe(true); // ledger switch
 
-    await updateMissionsSettings(home, { permission_mode: "skip-permissions" });
     await runner.dispatch(req(project, { task: "w-0a1b2c3d-plan", role: "plan" }));
+    await expect(stat(modeFile)).rejects.toThrow(); // a scout only reads
+
+    await updateMissionsSettings(home, { permission_mode: "skip-permissions" });
+    await runner.dispatch(req(project, { task: "w-0a1b2c3d-build2", role: "build" }));
     await expect(stat(modeFile)).rejects.toThrow();
   });
 
@@ -397,6 +408,186 @@ describe("dispatch", () => {
   });
 });
 
+describe("retiring a task", () => {
+  const PLAN = "w-0a1b2c3d-plan";
+
+  it("tears the task down by force, sets its folder aside with every file in it, and lets the same task be dispatched again", async () => {
+    const { runner, project, fake, home } = await setup();
+    await runner.dispatch(req(project, { task: PLAN, role: "plan" }));
+    const dir = path.join(runner.fmHome, "data", PLAN);
+    await writeFile(path.join(dir, "report.md"), "# What the old scout wrote\n");
+
+    // The brief is written once: a second dispatch over the same folder is refused, and the folder is left as it was.
+    await expect(runner.dispatch(req(project, { task: PLAN, role: "plan" }))).rejects.toMatchObject({ code: "mission-failed" });
+    expect(await readFile(path.join(dir, "report.md"), "utf8")).toBe("# What the old scout wrote\n");
+
+    await runner.retire(PLAN);
+    expect((await fake.calls(runner.fmHome)).filter((c) => c[0] === "fm-teardown.sh")).toEqual([["fm-teardown.sh", PLAN, "--force"]]);
+    await expect(stat(dir)).rejects.toThrow();
+
+    const aside = await readdir(home.resolve(".local", "replaced-tasks"));
+    expect(aside).toHaveLength(1);
+    expect(aside[0]).toMatch(new RegExp(`^${PLAN}-\\d{4}-\\d{2}-\\d{2}T`));
+    const kept = home.resolve(".local", "replaced-tasks", aside[0] as string);
+    expect(await readFile(path.join(kept, "report.md"), "utf8")).toBe("# What the old scout wrote\n");
+    expect(await readdir(kept)).toEqual(expect.arrayContaining(["brief.md", "report.md"]));
+
+    await expect(runner.dispatch(req(project, { task: PLAN, role: "plan" }))).resolves.toMatchObject({ window: expect.any(String) });
+    expect((await readdir(dir)).includes("report.md")).toBe(false); // the new scout starts from a clean folder
+  });
+
+  it("sets nothing aside when firstmate refuses to tear the task down", async () => {
+    const { runner, project, fake, home } = await setup();
+    await runner.dispatch(req(project, { task: PLAN, role: "plan" }));
+    await writeFile(path.join(fake.root, "bin", "fm-teardown.sh"), '#!/bin/bash\necho "REFUSED: the task still has work that has not landed" >&2\nexit 1\n');
+    await expect(runner.retire(PLAN)).rejects.toMatchObject({ code: "mission-failed", message: expect.stringContaining("REFUSED") });
+    expect((await stat(path.join(runner.fmHome, "data", PLAN))).isDirectory()).toBe(true);
+    await expect(stat(home.resolve(".local", "replaced-tasks"))).rejects.toThrow();
+  });
+
+  it("copes with a task that has no folder, and rejects a task id that could reach outside the task folders", async () => {
+    const { runner, fake, home } = await setup();
+    await mkdir(runner.fmHome, { recursive: true });
+    await expect(runner.retire(PLAN)).resolves.toBeUndefined();
+    await expect(stat(home.resolve(".local", "replaced-tasks"))).rejects.toThrow();
+
+    for (const bad of ["../x", "w-0a1b2c3d-plan/../../x", "", "UPPER", "-x"]) {
+      await expect(runner.retire(bad), bad).rejects.toMatchObject({ code: "mission-failed" });
+    }
+    expect((await fake.calls(runner.fmHome)).filter((c) => c[0] === "fm-teardown.sh")).toHaveLength(1);
+  });
+});
+
+describe("questions a first mate holds for a task", () => {
+  const PLAN = "w-0a1b2c3d-plan";
+  const BUILD = "w-0a1b2c3d-build";
+  const PR = "https://github.com/a/b/pull/1";
+  const names = async (fake: FakeFirstmate, fmHome: string) => (await fake.calls(fmHome)).map((c) => c[0] === "fm-captain-hold.sh" ? `${c[0]} ${c[1]}` : c[0]);
+  const hold = (fmHome: string, exit: number) => writeFile(path.join(fmHome, "hold-open"), `${exit}\n`);
+
+  it("lifts a hold, in the person's name, before it merges, and says the person approved the merge", async () => {
+    const { runner, fake } = await setup();
+    await mkdir(runner.fmHome, { recursive: true });
+    await hold(runner.fmHome, 0);
+    await runner.prMerge(BUILD, PR);
+    expect(await names(fake, runner.fmHome)).toEqual(["fm-captain-hold.sh open", "fm-captain-hold.sh answers", "fm-pr-merge.sh"]);
+    expect(await fake.answers(runner.fmHome)).toEqual([[BUILD, "The person approved the merge in the web app", "software-factory", "release"]]);
+  });
+
+  it("asks nothing of firstmate when no question is held, when there is no backlog, or when it cannot be told", async () => {
+    for (const exit of [1, 3, 2, 99]) {
+      const { runner, fake } = await setup();
+      await mkdir(runner.fmHome, { recursive: true });
+      await hold(runner.fmHome, exit);
+      await runner.prMerge(BUILD, PR);
+      expect(await names(fake, runner.fmHome), `exit ${exit}`).toEqual(["fm-captain-hold.sh open", "fm-pr-merge.sh"]);
+      expect(await fake.answers(runner.fmHome)).toEqual([]);
+    }
+  });
+
+  it("does not merge when the hold could not be lifted, and says why", async () => {
+    const { runner, fake } = await setup();
+    await mkdir(runner.fmHome, { recursive: true });
+    await hold(runner.fmHome, 0);
+    await writeFile(path.join(runner.fmHome, "answers-skip"), "");
+    await expect(runner.prMerge(BUILD, PR)).rejects.toMatchObject({ code: "mission-failed", message: expect.stringContaining("fm-captain-hold.sh failed") });
+    expect(await names(fake, runner.fmHome)).not.toContain("fm-pr-merge.sh");
+  });
+
+  it("closes a held question before it throws a task away, with a plain answer and no release", async () => {
+    const { runner, project, fake } = await setup();
+    await runner.dispatch(req(project, { task: PLAN, role: "plan" }));
+    await hold(runner.fmHome, 0);
+    await runner.retire(PLAN);
+    expect((await names(fake, runner.fmHome)).slice(-3)).toEqual(["fm-captain-hold.sh open", "fm-captain-hold.sh answers", "fm-teardown.sh"]);
+    expect(await fake.answers(runner.fmHome)).toEqual([[PLAN, "The person started this task over in the web app, so the question no longer applies", "software-factory"]]);
+  });
+
+  it("throws nothing away when the held question could not be closed", async () => {
+    const { runner, project, fake } = await setup();
+    await runner.dispatch(req(project, { task: PLAN, role: "plan" }));
+    await hold(runner.fmHome, 0);
+    await writeFile(path.join(runner.fmHome, "answers-skip"), "");
+    await expect(runner.retire(PLAN)).rejects.toMatchObject({ code: "mission-failed" });
+    expect((await fake.calls(runner.fmHome)).filter((c) => c[0] === "fm-teardown.sh")).toEqual([]);
+    expect((await stat(path.join(runner.fmHome, "data", PLAN))).isDirectory()).toBe(true);
+  });
+
+  it("asks nothing when no question is held for a task that is thrown away", async () => {
+    const { runner, project, fake } = await setup();
+    await runner.dispatch(req(project, { task: PLAN, role: "plan" }));
+    await runner.retire(PLAN);
+    expect(await fake.answers(runner.fmHome)).toEqual([]);
+    expect((await fake.calls(runner.fmHome)).filter((c) => c[0] === "fm-teardown.sh")).toEqual([["fm-teardown.sh", PLAN, "--force"]]);
+  });
+});
+
+describe("the backlog", () => {
+  it("is edited by hand in the home, so a backlog a first mate creates never makes firstmate refuse the web app's workers", async () => {
+    const { runner, project } = await setup();
+    await runner.dispatch(req(project));
+    expect(await readFile(path.join(runner.fmHome, "config", "backlog-backend"), "utf8")).toBe("manual\n");
+  });
+});
+
+describe("firstmate's keyed answers", () => {
+  const scriptsWith = (results: Record<string, { code: number; stdout?: string; stderr?: string }>) => {
+    const seen: { args: string[]; input?: string }[] = [];
+    const exec: ExecFn = async (_file, args, opts) => {
+      seen.push({ args, input: opts.input });
+      const r = results[args[0] ?? ""] ?? { code: 0 };
+      return { code: r.code, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+    };
+    return { scripts: new FirstmateScripts("/fm", {}, exec), seen };
+  };
+
+  it("reads the exit code of the open question check: held is yes, not held and no backlog are no, anything else cannot be told", async () => {
+    const answer = async (code: number) => scriptsWith({ open: { code } }).scripts.captainHeld("t1");
+    expect(await answer(0)).toBe(true);
+    expect(await answer(1)).toBe(false);
+    expect(await answer(3)).toBe(false);
+    expect(await answer(2)).toBeNull();
+    expect(await answer(127)).toBeNull();
+    expect(await answer(124)).toBeNull();
+  });
+
+  it("sends one answer line on standard input, with the task id first, tabs and line breaks in the words made into spaces, and a mode only for a release", async () => {
+    const { scripts, seen } = scriptsWith({ answers: { code: 0, stdout: "closed: t1\nanswers: closed=1 skipped=0\n" } });
+    await scripts.captainAnswer("t1", "line one\nline\ttwo\r\n", "done");
+    await scripts.captainAnswer("t1", "approved", "release");
+    expect(seen.map((s) => s.args)).toEqual([
+      ["answers", "--any-origin", "--source", "software-factory"],
+      ["answers", "--any-origin", "--source", "software-factory"],
+    ]);
+    expect(seen.map((s) => s.input)).toEqual(["t1\tline one line two\tsoftware-factory\n", "t1\tapproved\tsoftware-factory\trelease\n"]);
+  });
+
+  it("throws unless the question was closed, whatever the exit code says", async () => {
+    const skipped = scriptsWith({ answers: { code: 1, stdout: "skipped: t1 (no captain-held task with that id)\nanswers: closed=0 skipped=1\n" } });
+    await expect(skipped.scripts.captainAnswer("t1", "x", "done")).rejects.toMatchObject({ code: "mission-failed", message: expect.stringContaining("skipped: t1") });
+    const quiet = scriptsWith({ answers: { code: 0, stdout: "answers: closed=0 skipped=0\n" } });
+    await expect(quiet.scripts.captainAnswer("t1", "x", "done")).rejects.toMatchObject({ code: "mission-failed" });
+    const contradiction = scriptsWith({ answers: { code: 1, stdout: "closed: t1\nanswers: closed=1 skipped=0\n" } });
+    await expect(contradiction.scripts.captainAnswer("t1", "x", "done")).rejects.toMatchObject({ code: "mission-failed" });
+    const refused = scriptsWith({ answers: { code: 1, stdout: "refused: t1 (release is attended only)\n" } });
+    await expect(refused.scripts.captainAnswer("t1", "x", "release")).rejects.toMatchObject({ code: "mission-failed", message: expect.stringContaining("refused: t1") });
+  });
+});
+
+describe("running a program with input", () => {
+  const opts = { env: { PATH: "/usr/bin:/bin" }, timeoutMs: 10_000 };
+
+  it("writes the input to its standard input and closes it", async () => {
+    expect(await nodeExec("/bin/cat", [], { ...opts, input: "keyed answer\n" })).toEqual({ code: 0, stdout: "keyed answer\n", stderr: "" });
+  });
+
+  it("is not troubled by a program that never reads its input", async () => {
+    const res = await nodeExec("/bin/echo", ["done"], { ...opts, input: "x".repeat(2_000_000) });
+    expect(res.code).toBe(0);
+    expect(res.stdout).toBe("done\n");
+  });
+});
+
 describe("steering and reading", () => {
   it("passes steering, control and teardown through with the right arguments and ignores teardown's instructions", async () => {
     const { runner, fake } = await setup();
@@ -415,8 +606,53 @@ describe("steering and reading", () => {
       ["fm-teardown.sh", "t1"],
       ["fm-teardown.sh", "t1", "--force"],
       ["fm-pr-check.sh", "t1", "https://github.com/a/b/pull/1"],
+      ["fm-captain-hold.sh", "open", "t1", "--distinguish-absent"], // the merge asks whether a first mate holds a question for the task, and finds none
       ["fm-pr-merge.sh", "t1", "https://github.com/a/b/pull/1"],
     ]);
+  });
+
+  it("presses only Down, Up and Enter in a worker's terminal, through firstmate's key path", async () => {
+    const { runner, fake } = await setup();
+    await mkdir(runner.fmHome, { recursive: true });
+    await runner.pressKey("t1", "Down");
+    await runner.pressKey("t1", "Up");
+    await runner.pressKey("t1", "Enter");
+    expect(await fake.calls(runner.fmHome)).toEqual([
+      ["fm-send.sh", "t1", "--key", "Down"],
+      ["fm-send.sh", "t1", "--key", "Up"],
+      ["fm-send.sh", "t1", "--key", "Enter"],
+    ]);
+
+    // Anything else, such as a key that closes the worker or text that would be typed into it, never reaches the script.
+    for (const key of ["C-c", "Escape", "y", "Enter Enter", "-l"]) {
+      await expect(runner.pressKey("t1", key as never)).rejects.toMatchObject({ code: "mission-failed" });
+    }
+    expect((await fake.calls(runner.fmHome)).length).toBe(3);
+  });
+
+  it("says so when firstmate cannot press the key", async () => {
+    const { runner, fake } = await setup();
+    await mkdir(runner.fmHome, { recursive: true });
+    await writeFile(path.join(fake.root, "bin", "fm-send.sh"), '#!/bin/bash\necho "error: key not sent to firstmate:fm-t1" >&2\nexit 1\n');
+    await expect(runner.pressKey("t1", "Down")).rejects.toMatchObject({ code: "mission-failed", message: expect.stringContaining("key not sent") });
+  });
+
+  it("finds the Lavish page a task has open from firstmate's home and the home folder's Lavish records", async () => {
+    const { runner, base } = await setup();
+    const page = "/work/scratch/lav/plan.html";
+    await mkdir(path.join(runner.fmHome, "state", "procevent"), { recursive: true });
+    await writeFile(
+      path.join(runner.fmHome, "state", "procevent", "lavish-0bd6e5b739cdc365.source"),
+      ["adapter=lavish", "kind=task-owned", "owner_task=w-0a1b2c3d-plan", "argc=3", "argv:", "/fm/bin/fm-procevent-lavish.sh", "poll", page, ""].join("\n"),
+    );
+    expect(await runner.board("w-0a1b2c3d-plan")).toBeNull(); // Lavish has not opened it
+    await mkdir(path.join(base, ".lavish-axi"), { recursive: true });
+    await writeFile(
+      path.join(base, ".lavish-axi", "state.json"),
+      JSON.stringify({ sessions: { a: { file: page, url: "http://127.0.0.1:4387/session/0bd6e5b739cdc365", status: "open", updated_at: "2026-11-26T14:00:00.000Z" } } }),
+    );
+    expect(await runner.board("w-0a1b2c3d-plan")).toEqual({ url: "http://127.0.0.1:4387/session/0bd6e5b739cdc365", page: "plan.html" });
+    expect(await runner.board("w-0a1b2c3d-build")).toBeNull();
   });
 
   it("peeks with colour codes removed and reads the snapshot", async () => {
@@ -515,8 +751,10 @@ describe("gate preparation", () => {
 describe("the Claude account in the preflight", () => {
   const SUBSCRIPTION = JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty", subscriptionType: "max" });
 
-  async function withClaude(status: string, env: NodeJS.ProcessEnv = {}, harness = "claude") {
+  /** `firstRun` is what Claude Code's settings file says: false leaves the flag out, and a string is written as the file's own text. */
+  async function withClaude(status: string, env: NodeJS.ProcessEnv = {}, harness = "claude", firstRun: boolean | string = true) {
     const ctx = await setup();
+    await writeFile(path.join(ctx.base, ".claude.json"), typeof firstRun === "string" ? firstRun : JSON.stringify(firstRun ? { hasCompletedOnboarding: true } : { projects: {} }));
     await writeFile(path.join(ctx.fake.bin, "claude"), "#!/bin/sh\n");
     await chmod(path.join(ctx.fake.bin, "claude"), 0o755);
     await updateMissionsSettings(ctx.home, { harness, real_workers_confirmed: true });
@@ -550,6 +788,120 @@ describe("the Claude account in the preflight", () => {
     expect(byId(await runner.preflight(), "claude-login")).toMatchObject({ ok: false, required: true, detail: expect.stringContaining("claude auth login") });
     await expect(runner.dispatch(req(project))).rejects.toMatchObject({ code: "missions-unavailable", message: expect.stringContaining("not signed in") });
     expect(await fake.calls(runner.fmHome)).toEqual([]); // nothing was started
+  });
+
+  describe("the first-run setup of Claude Code", () => {
+    it("is happy when Claude Code records that it has been through its first screens", async () => {
+      const { runner } = await withClaude(SUBSCRIPTION);
+      expect(byId(await runner.preflight(), "claude-first-run")).toEqual({ id: "claude-first-run", ok: true, required: true, detail: "Claude Code has finished its first-run setup" });
+    });
+
+    it("blocks starting a worker that would stop at the welcome screen, and starts nothing", async () => {
+      const { runner, project, fake } = await withClaude(SUBSCRIPTION, {}, "claude", false);
+      const check = byId(await runner.preflight(), "claude-first-run");
+      expect(check).toMatchObject({ ok: false, required: true });
+      expect(check?.detail).toContain("welcome screen");
+      expect(check?.detail).toContain("Run `claude` once in a terminal");
+      await expect(runner.dispatch(req(project))).rejects.toMatchObject({ code: "missions-unavailable", message: expect.stringContaining("first-run setup") });
+      expect(await fake.calls(runner.fmHome)).toEqual([]);
+    });
+
+    it("counts anything but the flag being true as not set up: no file, no JSON, false, and the word true", async () => {
+      for (const text of ["not json at all", "[]", "null", JSON.stringify({ hasCompletedOnboarding: false }), JSON.stringify({ hasCompletedOnboarding: "true" }), JSON.stringify({ hasCompletedOnboarding: 1 }), "{}"]) {
+        const { runner } = await withClaude(SUBSCRIPTION, {}, "claude", text);
+        expect(byId(await runner.preflight(), "claude-first-run"), text).toMatchObject({ ok: false, required: true });
+      }
+      const none = await withClaude(SUBSCRIPTION);
+      await rm(path.join(none.base, ".claude.json"));
+      expect(byId(await none.runner.preflight(), "claude-first-run")).toMatchObject({ ok: false, required: true });
+    });
+
+    it("looks in the folder CLAUDE_CONFIG_DIR names when it is set, and only there", async () => {
+      const elsewhere = await withClaude(SUBSCRIPTION, {}, "claude", true);
+      const dir = path.join(elsewhere.base, "claude-config");
+      await mkdir(dir);
+      // The home folder says yes, and the folder that is named says nothing, so it is not set up.
+      const named = new FirstmateRunner({
+        home: elsewhere.home,
+        root: elsewhere.fake.root,
+        env: { PATH: testPath(elsewhere.fake.bin), HOME: elsewhere.base, CLAUDE_CONFIG_DIR: dir },
+        tmuxDir: path.join(elsewhere.base, "tmux"),
+        sleep: noSleep,
+        login: new ClaudeLoginReader({ env: {}, exec: async () => ({ code: 0, stdout: SUBSCRIPTION, stderr: "" }) }),
+      });
+      expect(byId(await named.preflight(), "claude-first-run")).toMatchObject({ ok: false });
+      await writeFile(path.join(dir, ".claude.json"), JSON.stringify({ hasCompletedOnboarding: true }));
+      expect(byId(await named.preflight(), "claude-first-run")).toMatchObject({ ok: true });
+    });
+
+    it("can be switched off with FACTORY_SKIP_CLAUDE_FIRST_RUN=1 and by nothing else, and says so", async () => {
+      const off = await withClaude(SUBSCRIPTION, { FACTORY_SKIP_CLAUDE_FIRST_RUN: "1" }, "claude", false);
+      expect(byId(await off.runner.preflight(), "claude-first-run")).toMatchObject({ ok: true, required: true, detail: expect.stringContaining("switched off by FACTORY_SKIP_CLAUDE_FIRST_RUN=1") });
+      for (const value of ["0", "true", "yes", ""]) {
+        const still = await withClaude(SUBSCRIPTION, { FACTORY_SKIP_CLAUDE_FIRST_RUN: value }, "claude", false);
+        expect(byId(await still.runner.preflight(), "claude-first-run"), value).toMatchObject({ ok: false });
+      }
+    });
+
+    it("reads that flag and nothing else, so nothing else in the file can reach a screen", async () => {
+      const text = JSON.stringify({ hasCompletedOnboarding: true, oauthAccount: { emailAddress: "private.person@example.invalid" }, projects: { "/secret/folder": {} }, userID: "abc123userid" });
+      const { runner } = await withClaude(SUBSCRIPTION, {}, "claude", text);
+      const shown = JSON.stringify(await runner.preflight());
+      for (const secret of ["private.person", "/secret/folder", "abc123userid", "oauthAccount"]) expect(shown).not.toContain(secret);
+    });
+
+    it("is not asked about when a stand-in worker is used or Claude Code is missing", async () => {
+      const standIn = await withClaude(SUBSCRIPTION, {}, "stub-worker.sh {id}", false);
+      expect(byId(await standIn.runner.preflight(), "claude-first-run")).toBeUndefined();
+    });
+  });
+
+  describe("the first mate", () => {
+    async function firstMate(opts: { claude?: boolean; scripts?: string[] } = {}) {
+      const ctx = await withClaude(SUBSCRIPTION);
+      await updateMissionsSettings(ctx.home, { supervision: "first-mate" });
+      if (opts.claude === false) await rm(path.join(ctx.fake.bin, "claude"));
+      for (const name of opts.scripts ?? ["fm-inbox.sh", "fm-session-start.sh"]) {
+        await writeFile(path.join(ctx.fake.root, "bin", name), "#!/bin/sh\n");
+        await chmod(path.join(ctx.fake.root, "bin", name), 0o755);
+      }
+      return ctx;
+    }
+
+    it("is not listed in the preflight while the factory supervises, but can be asked for on its own, to decide whether it may be turned on", async () => {
+      const { runner } = await withClaude(SUBSCRIPTION);
+      const checks = await runner.preflight();
+      expect(byId(checks, "first-mate-claude")).toBeUndefined();
+      expect(byId(checks, "first-mate-scripts")).toBeUndefined();
+      const own = await runner.firstMateChecks();
+      expect(byId(own, "first-mate-claude")).toMatchObject({ ok: true, required: true });
+      expect(byId(own, "first-mate-scripts")).toMatchObject({ ok: false, required: true, detail: expect.stringContaining("fm-inbox.sh") });
+    });
+
+    it("needs Claude Code and firstmate's inbox and session-start scripts, and says so when they are there", async () => {
+      const { runner } = await firstMate();
+      const checks = await runner.preflight();
+      expect(byId(checks, "first-mate-claude")).toMatchObject({ ok: true, required: true });
+      expect(byId(checks, "first-mate-scripts")).toMatchObject({ ok: true, required: true, detail: "firstmate has the scripts a first mate needs" });
+    });
+
+    it("blocks, naming what is missing, when a script is not there or Claude Code is not installed", async () => {
+      const noScripts = await firstMate({ scripts: ["fm-session-start.sh"] });
+      expect(byId(await noScripts.runner.preflight(), "first-mate-scripts")).toMatchObject({ ok: false, required: true, detail: expect.stringContaining("fm-inbox.sh") });
+      const none = await firstMate({ scripts: [] });
+      expect(byId(await none.runner.preflight(), "first-mate-scripts")?.detail).toContain("fm-inbox.sh, fm-session-start.sh");
+      const noClaude = await firstMate({ claude: false });
+      expect(byId(await noClaude.runner.preflight(), "first-mate-claude")).toMatchObject({ ok: false, required: true, detail: expect.stringContaining("Install the claude CLI") });
+    });
+
+    it("also asks whether Claude Code is signed in when the workers use another program, because the first mate always runs on it", async () => {
+      const ctx = await firstMate();
+      await updateMissionsSettings(ctx.home, { harness: "stub-worker.sh {id}" });
+      expect(byId(await ctx.runner.preflight(), "claude-login")).toMatchObject({ ok: true });
+      // With claude as the worker the login is already asked about, and only once.
+      const same = await firstMate();
+      expect((await same.runner.preflight()).filter((c) => c.id === "claude-login")).toHaveLength(1);
+    });
   });
 
   it("only warns when it is signed in some other way, because that still works", async () => {

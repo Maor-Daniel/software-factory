@@ -1,4 +1,5 @@
 import type { Project } from "../schemas";
+import type { Board } from "./firstmate/board";
 import type { FleetSnapshot } from "./firstmate/snapshot";
 
 export interface PreflightCheck {
@@ -37,6 +38,9 @@ export interface GatePrep {
   preflight(): Promise<PreflightCheck[]>;
 }
 
+/** The only keys the factory presses in a worker's terminal: to move the highlight in one of Claude Code's dialogs, and to choose. Never typed text. */
+export type ScreenKey = "Down" | "Up" | "Enter";
+
 /** What the pipeline needs from a mission runner. firstmate (headless) is the implementation. */
 export interface MissionRunner {
   preflight(): Promise<PreflightCheck[]>;
@@ -44,11 +48,20 @@ export interface MissionRunner {
   steer(task: string, text: string, opts?: { resolveKey?: string }): Promise<void>;
   peek(task: string, lines?: number): Promise<string>;
   control(task: string, action: "interrupt" | "exit" | "relaunch"): Promise<void>;
+  /** Presses one key in the worker's terminal. Firstmate's own steering can only send Enter, Escape and Ctrl-C, which cannot move a dialog's highlight. */
+  pressKey(task: string, key: ScreenKey): Promise<void>;
   teardown(task: string, opts?: { force?: boolean }): Promise<void>;
+  /**
+   * Ends a task and throws away what it did, then sets its folder aside, so the same task can be dispatched again from scratch.
+   * A worker that was started wrong cannot be restarted in place: its brief is written once, and is refused over an existing one.
+   */
+  retire(task: string): Promise<void>;
   prCheck(task: string, pr: string): Promise<void>;
   prMerge(task: string, pr: string): Promise<void>;
   /** The scout's report, if it wrote one. */
   readReport(task: string): Promise<string | null>;
+  /** The Lavish page the task has open for the person to review, if it has one. */
+  board(task: string): Promise<Board | null>;
   snapshot(): Promise<FleetSnapshot>;
   /** Makes the project's clone, the one workers branch from, and says where it is. A runner that has no such clone leaves this out. */
   prepareClone?(project: Project): Promise<string>;

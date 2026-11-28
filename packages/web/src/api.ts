@@ -60,12 +60,13 @@ export async function api<T>(path: string, signal?: AbortSignal): Promise<T> {
   return parse<T>(await fetch(path, { headers: authHeaders(), signal }));
 }
 
-export async function send<T>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown): Promise<T> {
+export async function send<T>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   return parse<T>(
     await fetch(path, {
       method,
       headers: { ...authHeaders(), ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
     }),
   );
 }

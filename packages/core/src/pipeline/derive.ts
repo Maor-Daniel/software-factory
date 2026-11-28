@@ -9,7 +9,9 @@ export type DeliveryMode = "no-mistakes" | "direct-pr" | "local-only";
 export type Effect =
   | { type: "save-plan"; task: string }
   | { type: "nudge-gate"; task: string }
-  | { type: "pr-check"; task: string; pr: string };
+  | { type: "pr-check"; task: string; pr: string }
+  /** The PR is merged, so the worker that built it is finished and can be torn down. */
+  | { type: "tidy"; task: string; reason: "merged" };
 
 export interface Derived {
   events: StageEventInput[];
@@ -93,9 +95,13 @@ export function deriveFromLedger(ctx: DeriveContext, state: ItemState, role: "pl
         case "failed":
           w.move({ stage: "plan", status: "failed", task, detail: "Scout reported a failure" });
           break;
-        default: // working, paused, resolved
+        case "working":
+        case "paused":
+        case "resolved":
           if (w.status("plan") === "needs-human") w.move({ stage: "plan", status: "running", task, detail: "Scout is writing the plan" });
           else w.start("plan", task, "Scout is writing the plan");
+          break;
+        default: // A state this does not know, such as captain-held, which a first mate writes. It says nothing about whether the scout is working.
       }
     }
     return { events: w.events, effects };
@@ -163,12 +169,15 @@ export function deriveFromLedger(ctx: DeriveContext, state: ItemState, role: "pl
           break;
         }
 
-        default: // working, paused
+        case "working":
+        case "paused":
           if (w.status(w.active()) === "needs-human") {
             w.move({ stage: w.active(), status: "running", task, detail: "Worker is continuing" });
           } else if (w.status("build") === "awaiting-approval" || w.status("build") === "pending") {
             w.move({ stage: "build", status: "running", task, detail: "Worker is building" });
           }
+          break;
+        default: // A state this does not know, such as captain-held, which a first mate writes. It says nothing about whether the worker is working.
       }
       break;
     }
@@ -184,7 +193,9 @@ export function deriveFromLedger(ctx: DeriveContext, state: ItemState, role: "pl
     case "task.merged":
       if (w.status("pr_ci") === "done" && w.status("merge") !== "done") {
         // Merged through the factory (approved, then fm-pr-merge) or by someone on GitHub; either way it is done.
-        w.move({ stage: "merge", status: "done", task, pr: rec.pr ?? undefined, detail: "PR merged", external: w.status("merge") !== "running" });
+        if (w.move({ stage: "merge", status: "done", task, pr: rec.pr ?? undefined, detail: "PR merged", external: w.status("merge") !== "running" })) {
+          effects.push({ type: "tidy", task, reason: "merged" });
+        }
       }
       break;
 

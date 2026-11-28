@@ -156,11 +156,13 @@ export function factoryEvents(
   ];
   events.forEach((e, i) => {
     const id = `item:${item.id}:${String(i).padStart(6, "0")}`;
-    const stage = e.type === "note" ? "" : (titles[e.stage] ?? e.stage);
+    const stage = e.type === "note" || e.type === "round.started" ? "" : (titles[e.stage] ?? e.stage);
     if (e.type === "stage.status") {
       out.push({ ...base, id, ts: e.ts, kind: `stage.${e.status}`, title: `${stage} ${STATUS_PHRASE[e.status]}`, detail: e.detail ?? null, tone: STATUS_TONE[e.status], url: safePr(repo, e.pr) });
     } else if (e.type === "approval") {
       out.push({ ...base, id, ts: e.ts, kind: `approval.${e.decision}`, title: `${stage} ${e.decision}`, detail: e.reason ?? null, tone: DECISION_TONE[e.decision] ?? "neutral", url: null });
+    } else if (e.type === "round.started") {
+      out.push({ ...base, id, ts: e.ts, kind: "round.started", title: `Round ${e.round} started`, detail: "Changes were asked for after the PR", tone: "info", url: null });
     } else {
       out.push({ ...base, id, ts: e.ts, kind: "note", title: "Note", detail: e.text, tone: "neutral", url: null });
     }

@@ -48,7 +48,8 @@ describe("settings", () => {
     expect(status).toBe(200);
     expect(json).toEqual({
       port: 4400,
-      missions: { harness: "claude", real_workers_confirmed: false, permission_mode: "auto" },
+      missions: { harness: "claude", real_workers_confirmed: false, permission_mode: "auto", supervision: "factory" },
+      search: { sources: ["projects", "items", "references", "workspace", "skills"], sort: "relevance", limit: 20, include_bodies: true },
       home: home.root,
       version: "9.9.9",
     });
@@ -56,7 +57,7 @@ describe("settings", () => {
 
   it("changes the port, and goes back to the safer mission settings", async () => {
     await updateMissionsSettings(home, { real_workers_confirmed: true, permission_mode: "skip-permissions" });
-    const res = await call("PUT", "/api/settings", { port: 4600, missions: { permission_mode: "auto", real_workers_confirmed: false } });
+    const res = await call("PUT", "/api/settings", { port: 4600, missions: { permission_mode: "auto", real_workers_confirmed: false, supervision: "factory" } });
     expect(res.status).toBe(200);
     expect(res.json).toMatchObject({ port: 4600, missions: { real_workers_confirmed: false, permission_mode: "auto" } });
     expect((await call("GET", "/api/settings")).json.port).toBe(4600);
@@ -69,13 +70,15 @@ describe("settings", () => {
       { missions: { harness: "rm -rf /" } },
       { harness: "anything" },
       { missions: { real_workers_confirmed: "yes" } },
+      { missions: { supervision: "first-mate" } },
+      { missions: { supervision: "anything" } },
       { agents: ["codex"] },
     ]) {
       const res = await call("PUT", "/api/settings", body);
       expect(res.status, JSON.stringify(body)).toBe(400);
     }
     const after = (await call("GET", "/api/settings")).json;
-    expect(after.missions).toEqual({ harness: "claude", real_workers_confirmed: false, permission_mode: "auto" });
+    expect(after.missions).toEqual({ harness: "claude", real_workers_confirmed: false, permission_mode: "auto", supervision: "factory" });
   });
 
   it("refuses a port that is out of range or not a number", async () => {

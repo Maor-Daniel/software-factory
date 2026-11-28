@@ -1,11 +1,15 @@
-import type { ItemSummary, MissionsSettings, PreflightCheck, Project } from "@factory/core";
-import { useCallback, useEffect, useRef, useState } from "react";
+import type { FirstMateView, ItemSummary, MissionsSettings, PreflightCheck, Project } from "@factory/core";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, send } from "./api";
+import { EnableRealWorkersDialog } from "./EnableRealWorkersDialog";
+import { FirstMatePanel } from "./FirstMatePanel";
 import { ItemDialog } from "./ItemDialog";
 import { NewItemDialog } from "./NewItemDialog";
+import { hashParam } from "./search-ui";
+import { attentionCount, firstMateLabel } from "./first-mate-ui";
 import { ProjectDialog } from "./ProjectDialog";
 import { SetupMissionsDialog } from "./SetupMissionsDialog";
-import { BOARD_STAGES, STAGE_TITLE, STATUS, onItemEvents, safePrUrl } from "./pipeline-ui";
+import { BOARD_STAGES, STAGE_TITLE, STATUS, filterItemsByTitle, onItemEvents, safePrUrl } from "./pipeline-ui";
 import { errorMessage } from "./skills-ui";
 
 interface MissionsInfo {
@@ -19,14 +23,18 @@ export function Pipeline() {
   const [items, setItems] = useState<ItemSummary[] | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [project, setProject] = useState("");
+  const [query, setQuery] = useState("");
   const [missions, setMissions] = useState<MissionsInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(() => hashParam("item") || null);
   const [creating, setCreating] = useState(false);
   const [enabling, setEnabling] = useState(false);
   const [addingProject, setAddingProject] = useState(false);
   const [settingUp, setSettingUp] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  // The first mate, when there is a firstmate to run one. Null when it cannot be asked.
+  const [firstMate, setFirstMate] = useState<FirstMateView | null>(null);
+  const [firstMateOpen, setFirstMateOpen] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -35,6 +43,7 @@ export function Pipeline() {
       setItems(list.items);
       setMissions(mission);
       setError(null);
+      api<FirstMateView>("/api/first-mate").then(setFirstMate, () => setFirstMate(null));
     } catch (err) {
       setError(errorMessage(err));
     }
@@ -69,8 +78,10 @@ export function Pipeline() {
 
   const blocking = missions?.checks.filter((c) => c.required && !c.ok && c.id !== "real-workers") ?? [];
   const needsConsent = missions?.checks.find((c) => c.id === "real-workers" && !c.ok);
-  const active = (items ?? []).filter((i) => i.current !== null);
-  const finished = (items ?? []).filter((i) => i.current === null);
+  const shown = useMemo(() => filterItemsByTitle(items ?? [], query), [items, query]);
+  const active = shown.filter((i) => i.current !== null);
+  const finished = shown.filter((i) => i.current === null);
+  const noMatch = items !== null && query.trim() !== "" && shown.length === 0;
 
   return (
     <div className="space-y-5">
@@ -80,6 +91,14 @@ export function Pipeline() {
           <p className="text-sm opacity-70">Work items move left to right. You approve the plan and the merge.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="search"
+            className="input input-sm w-full sm:w-56"
+            placeholder="Search items"
+            aria-label="Search items by title"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
           <select className="select select-sm" aria-label="Filter by project" value={project} onChange={(e) => setProject(e.target.value)}>
             <option value="">All projects</option>
             {projects.map((p) => (
@@ -88,6 +107,12 @@ export function Pipeline() {
               </option>
             ))}
           </select>
+          {firstMate ? (
+            <button type="button" className="btn btn-sm" onClick={() => setFirstMateOpen(true)}>
+              {firstMateLabel(firstMate)}
+              {attentionCount(firstMate) > 0 ? <span className="badge badge-sm badge-warning">{attentionCount(firstMate)}</span> : null}
+            </button>
+          ) : null}
           <button
             type="button"
             className="btn btn-sm btn-primary"
@@ -146,6 +171,8 @@ export function Pipeline() {
         </div>
       ) : null}
 
+      {noMatch ? <div className="py-2 text-center text-sm opacity-60">No items match "{query.trim()}".</div> : null}
+
       {items !== null ? (
         <div>
           <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(14rem,1fr))]">
@@ -198,6 +225,7 @@ export function Pipeline() {
         />
       ) : null}
       {openId ? <ItemDialog key={openId} id={openId} onClose={() => setOpenId(null)} onChanged={() => void load()} /> : null}
+      {firstMateOpen ? <FirstMatePanel onClose={() => setFirstMateOpen(false)} onOpenItem={(id) => setOpenId(id)} onChanged={() => void load()} /> : null}
       {addingProject ? (
         <ProjectDialog
           onClose={() => setAddingProject(false)}
@@ -218,7 +246,7 @@ export function Pipeline() {
         />
       ) : null}
       {enabling ? (
-        <EnableDialog
+        <EnableRealWorkersDialog
           onClose={() => setEnabling(false)}
           onEnabled={() => {
             setEnabling(false);
@@ -249,91 +277,5 @@ function ItemCard({ item, onOpen }: { item: ItemSummary; onOpen(): void }) {
       </div>
       {s?.detail ? <div className="mt-2 line-clamp-2 text-xs opacity-70">{s.detail}</div> : null}
     </button>
-  );
-}
-
-function EnableDialog({ onClose, onEnabled }: { onClose(): void; onEnabled(): void }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const [understood, setUnderstood] = useState(false);
-  const [mode, setMode] = useState<"auto" | "skip-permissions">("auto");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    const d = ref.current;
-    d?.showModal();
-    return () => d?.close();
-  }, []);
-
-  async function enable() {
-    setBusy(true);
-    setError(null);
-    try {
-      await send("POST", "/api/missions/confirm", { acknowledge: true, permission_mode: mode });
-      onEnabled();
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <dialog ref={ref} className="modal" aria-labelledby="enable-title" onClose={onClose}>
-      <div className="modal-box max-w-xl space-y-4">
-        <h2 id="enable-title" className="text-xl font-bold">
-          Enable real workers
-        </h2>
-        <ul className="list-disc space-y-1 pl-5 text-sm">
-          <li>A worker is a coding agent (for example Claude Code) that firstmate starts and leaves running unattended.</li>
-          <li>
-            Starting one edits trust entries in <code>~/.claude.json</code> so the agent can work in its own worktree without a prompt.
-          </li>
-          <li>The agent can change files and run commands in that worktree. It works in a clone, not in your own checkout.</li>
-        </ul>
-        <fieldset className="space-y-2">
-          <legend className="text-sm font-semibold">Permission prompts</legend>
-          <label className="flex cursor-pointer items-start gap-3 rounded-box border border-base-300 p-3">
-            <input type="radio" name="mode" className="radio radio-primary mt-1" checked={mode === "auto"} onChange={() => setMode("auto")} />
-            <span className="text-sm">
-              <span className="font-semibold">Keep Claude Code&apos;s permission prompts</span>
-              <span className="badge badge-primary badge-sm ml-2">recommended</span>
-              <span className="block opacity-70">Workers use Claude Code&apos;s auto permission mode.</span>
-            </span>
-          </label>
-          <label className="flex cursor-pointer items-start gap-3 rounded-box border border-base-300 p-3">
-            <input type="radio" name="mode" className="radio radio-primary mt-1" checked={mode === "skip-permissions"} onChange={() => setMode("skip-permissions")} />
-            <span className="text-sm">
-              <span className="font-semibold">Skip permission prompts</span>
-              <span className="block opacity-70">Launches workers with --dangerously-skip-permissions. They will not stop to ask.</span>
-            </span>
-          </label>
-        </fieldset>
-        <label className="flex cursor-pointer items-center gap-3 text-sm">
-          <input type="checkbox" className="checkbox checkbox-sm" checked={understood} onChange={(e) => setUnderstood(e.target.checked)} />I understand and want to enable real workers
-        </label>
-        {error ? (
-          <div role="alert" className="alert alert-error text-sm">
-            {error}
-          </div>
-        ) : null}
-        <div className="modal-action">
-          <form method="dialog">
-            <button type="submit" className="btn btn-sm">
-              Cancel
-            </button>
-          </form>
-          <button type="button" className="btn btn-sm btn-primary" disabled={!understood || busy} onClick={() => void enable()}>
-            {busy ? <span className="loading loading-spinner loading-xs" /> : null}
-            Enable real workers
-          </button>
-        </div>
-      </div>
-      <form method="dialog" className="modal-backdrop">
-        <button type="submit" aria-label="Close dialog">
-          close
-        </button>
-      </form>
-    </dialog>
   );
 }

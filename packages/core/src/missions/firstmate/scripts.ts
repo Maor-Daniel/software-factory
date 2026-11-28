@@ -1,6 +1,8 @@
 import { execFile } from "node:child_process";
 import path from "node:path";
 import { FactoryError } from "../../errors";
+import type { ScreenKey } from "../types";
+import { type InboxNote, type InboxReceipts, type PrimaryReady, REQUEST_ID, parseNote, parseReady, parseReceipts } from "./inbox";
 import { type FleetSnapshot, parseSnapshot } from "./snapshot";
 
 export interface ExecResult {
@@ -13,6 +15,10 @@ export interface ExecOptions {
   env: NodeJS.ProcessEnv;
   cwd?: string;
   timeoutMs: number;
+  /** Written to the program's standard input, which is then closed. */
+  input?: string;
+  /** Ends the program when it aborts. Only runners that support it look at this. */
+  signal?: AbortSignal;
 }
 
 export type ExecFn = (file: string, args: string[], opts: ExecOptions) => Promise<ExecResult>;
@@ -20,7 +26,7 @@ export type ExecFn = (file: string, args: string[], opts: ExecOptions) => Promis
 /** execFile that never throws on a non-zero exit. Arguments are always an array, never a shell string. */
 export const nodeExec: ExecFn = (file, args, opts) =>
   new Promise((resolve) => {
-    execFile(
+    const child = execFile(
       file,
       args,
       { env: opts.env, cwd: opts.cwd, timeout: opts.timeoutMs, maxBuffer: 8 * 1024 * 1024, windowsHide: true },
@@ -32,6 +38,11 @@ export const nodeExec: ExecFn = (file, args, opts) =>
         resolve({ code: e.killed ? 124 : 127, stdout: stdout ?? "", stderr: `${stderr ?? ""}\n${e.killed ? "timed out" : e.message}` });
       },
     );
+    if (opts.input !== undefined) {
+      // A program that exits without reading its input closes the pipe, which is not an error here.
+      child.stdin?.on("error", () => undefined);
+      child.stdin?.end(opts.input);
+    }
   });
 
 const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
@@ -77,8 +88,8 @@ export class FirstmateScripts {
     return path.join(this.root, "bin", name);
   }
 
-  private run(name: string, args: string[], timeoutMs = 60_000): Promise<ExecResult> {
-    return this.exec(this.script(name), args, { env: this.env, timeoutMs });
+  private run(name: string, args: string[], timeoutMs = 60_000, input?: string): Promise<ExecResult> {
+    return this.exec(this.script(name), args, { env: this.env, timeoutMs, ...(input !== undefined ? { input } : {}) });
   }
 
   private fail(name: string, res: ExecResult): FactoryError {
@@ -136,6 +147,42 @@ export class FirstmateScripts {
     return res.stdout.replace(ANSI, "");
   }
 
+  /**
+   * Whether a first mate is live and can take a note. Null when nothing could be read, which is what a home with no first mate looks like.
+   * It never takes the session lock, and it prints JSON on its own (it takes no flag).
+   */
+  async ready(): Promise<PrimaryReady | null> {
+    const res = await this.run("fm-inbox.sh", ["ready"], 20_000);
+    return parseReady(res.stdout);
+  }
+
+  /** Leaves a note for the first mate. A repeat of the same request id is answered "replay" and leaves nothing new. Exit 3 is saved but not announced. */
+  async inboxNote(requestId: string, text: string): Promise<InboxNote> {
+    if (!REQUEST_ID.test(requestId)) throw new FactoryError("mission-failed", `Not a request id firstmate accepts: ${requestId}`);
+    const body = text.replace(/\r/g, "").trim();
+    if (body === "") throw new FactoryError("mission-failed", "A note to the first mate cannot be empty");
+    // The -- keeps a note that starts with a dash from being read as an option.
+    const res = await this.run("fm-inbox.sh", ["note", "--request-id", requestId, "--json", "--", body.slice(0, 4000)]);
+    const note = parseNote(res.stdout);
+    if (!note?.saved) throw this.fail("fm-inbox.sh", res);
+    return note;
+  }
+
+  /** What the first mate has done with the notes left for it: notes waiting, notes handled, and its replies after `after`. */
+  async inboxReceipts(after?: string): Promise<InboxReceipts> {
+    const res = await this.run("fm-inbox.sh", ["receipts", ...(after ? ["--after", after] : [])], 20_000);
+    const receipts = parseReceipts(res.stdout);
+    if (!receipts) throw this.fail("fm-inbox.sh", res);
+    return receipts;
+  }
+
+  /** One named key, through firstmate's own key path, which finds the task's window and refuses a window that is not that task's. */
+  async key(task: string, key: ScreenKey): Promise<void> {
+    if (key !== "Down" && key !== "Up" && key !== "Enter") throw new FactoryError("mission-failed", `Not a key the factory presses: ${String(key)}`);
+    const res = await this.run("fm-send.sh", [task, "--key", key]);
+    if (res.code !== 0) throw this.fail("fm-send.sh", res);
+  }
+
   async control(task: string, action: "interrupt" | "exit" | "relaunch"): Promise<void> {
     const res = await this.run("fm-control.sh", [task, action]);
     if (res.code !== 0) throw this.fail("fm-control.sh", res);
@@ -155,6 +202,28 @@ export class FirstmateScripts {
   async prMerge(task: string, pr: string): Promise<void> {
     const res = await this.run("fm-pr-merge.sh", [task, pr], 180_000);
     if (res.code !== 0) throw this.fail("fm-pr-merge.sh", res);
+  }
+
+  /**
+   * Whether the task is an open question held for the captain, which is something only a first mate creates.
+   * Null when it could not be told, so a caller that must never close a live question can treat that as its own case.
+   * A home with no backlog records no questions, and is "no".
+   */
+  async captainHeld(task: string): Promise<boolean | null> {
+    const res = await this.run("fm-captain-hold.sh", ["open", task, "--distinguish-absent"], 30_000);
+    if (res.code === 0) return true;
+    return res.code === 1 || res.code === 3 ? false : null;
+  }
+
+  /**
+   * Answers the open question held for a task, in the person's name and with the factory's own words, through firstmate's one keyed-answer intake.
+   * "done" closes the question. "release" lifts the hold so the work goes on, which a merge needs. Throws unless the question was closed.
+   */
+  async captainAnswer(task: string, text: string, mode: "done" | "release"): Promise<void> {
+    const tidy = (value: string) => value.replace(/[\t\r\n]+/g, " ").trim();
+    const line = [task, tidy(text), "software-factory", ...(mode === "release" ? ["release"] : [])].join("\t");
+    const res = await this.run("fm-captain-hold.sh", ["answers", "--any-origin", "--source", "software-factory"], 60_000, `${line}\n`);
+    if (res.code !== 0 || !/^closed: /m.test(res.stdout)) throw this.fail("fm-captain-hold.sh", res);
   }
 
   async snapshot(): Promise<FleetSnapshot> {

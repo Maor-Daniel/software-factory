@@ -451,6 +451,71 @@ describe("factory CLI", () => {
       expect((await cli(["missions", "--home", home])).code).toBe(2);
     });
 
+    describe("the first mate", () => {
+      /** A machine where a first mate can run: Claude Code signed in and set up, and a firstmate with the scripts a first mate needs. */
+      async function ready() {
+        const home = await setup();
+        const machine = await mkdtemp(path.join(tmpdir(), "sf-cli-first-mate-"));
+        const bin = path.join(machine, "bin");
+        const fm = path.join(machine, "firstmate");
+        await mkdir(bin, { recursive: true });
+        await mkdir(path.join(fm, "bin"), { recursive: true });
+        await writeFile(path.join(bin, "claude"), `#!/bin/sh\necho '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max"}'\n`);
+        await chmod(path.join(bin, "claude"), 0o755);
+        for (const name of ["fm-spawn.sh", "fm-inbox.sh", "fm-session-start.sh"]) {
+          await writeFile(path.join(fm, "bin", name), "#!/bin/sh\n");
+          await chmod(path.join(fm, "bin", name), 0o755);
+        }
+        await writeFile(path.join(machine, ".claude.json"), JSON.stringify({ hasCompletedOnboarding: true }));
+        const env = { PATH: `${bin}:/usr/bin:/bin`, HOME: machine, FACTORY_FIRSTMATE_DIR: fm };
+        return { home, machine, env };
+      }
+
+      it("needs --yes and a warning before it is turned on, and changes nothing without it", async () => {
+        const { home, env } = await ready();
+        const refused = await cli(["missions", "first-mate", "on", "--home", home], env);
+        expect(refused.code).toBe(2);
+        expect(refused.out).toContain("shell access");
+        expect(refused.out).toContain("an AI");
+        expect(refused.out).toContain("~/.claude.json");
+        expect(refused.err).toContain("Nothing was changed. Re-run with --yes to turn it on.");
+        expect((await cli(["missions", "status", "--home", home], env)).out).toContain("supervised by: the factory");
+      });
+
+      it("turns it on and off, and the status says which", async () => {
+        const { home, env } = await ready();
+        const on = await cli(["missions", "first-mate", "on", "--yes", "--home", home], env);
+        expect(on.code, on.err).toBe(0);
+        expect(on.out).toContain("The first mate is turned on");
+        expect((await cli(["missions", "status", "--home", home], env)).out).toContain("supervised by: a first mate");
+        const off = await cli(["missions", "first-mate", "off", "--home", home], env);
+        expect(off.code).toBe(0);
+        expect((await cli(["missions", "status", "--home", home], env)).out).toContain("supervised by: the factory");
+      });
+
+      it("refuses to turn it on when Claude Code or firstmate's scripts are missing, naming what is wrong, and changes nothing", async () => {
+        const { home, env, machine } = await ready();
+        const noClaude = await cli(["missions", "first-mate", "on", "--yes", "--home", home], { ...env, PATH: "/usr/bin:/bin" });
+        expect(noClaude.code).toBe(1);
+        expect(noClaude.err).toContain("first-mate-claude");
+        expect(noClaude.err).toContain("Nothing was changed");
+        await rm(path.join(machine, "firstmate", "bin", "fm-inbox.sh"));
+        const noScript = await cli(["missions", "first-mate", "on", "--yes", "--home", home], env);
+        expect(noScript.code).toBe(1);
+        expect(noScript.err).toContain("fm-inbox.sh");
+        expect((await cli(["missions", "status", "--home", home], env)).out).toContain("supervised by: the factory");
+      });
+
+      it("says what it can do when the action is not one of those", async () => {
+        const { home, env } = await ready();
+        for (const args of [["missions", "first-mate"], ["missions", "first-mate", "maybe"]]) {
+          const res = await cli([...args, "--home", home], env);
+          expect(res.code, args.join(" ")).toBe(2);
+          expect(res.err).toContain("missions first-mate on --yes");
+        }
+      });
+    });
+
     it("lists items with the stage they are at", async () => {
       const home = await setup();
       expect((await cli(["items", "list", "--home", home])).out).toContain("No items yet");

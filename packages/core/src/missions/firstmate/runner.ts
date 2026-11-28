@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { claudeFirstRunDone } from "../../claude/firstrun";
 import { ClaudeLoginReader, KEEP_API_ENV, apiEnvPresent } from "../../claude/login";
+import { trustClaudeFolders } from "../../claude/trust";
 import { findOnPath } from "../../doctor";
 import { FactoryError } from "../../errors";
 import type { FactoryHome } from "../../home";
@@ -10,7 +12,9 @@ import { serial } from "../../queue";
 import type { Project } from "../../schemas";
 import { readSettings } from "../../settings";
 import { gateEnv } from "../../nomistakes/client";
-import type { DispatchRequest, DispatchResult, GatePrep, MissionRunner, PreflightCheck } from "../types";
+import type { DispatchRequest, DispatchResult, GatePrep, MissionRunner, PreflightCheck, ScreenKey } from "../types";
+import { type Board, findBoard } from "./board";
+import { FirstMatePrimary, keepBacklogManual } from "./primary";
 import { type ExecFn, FirstmateScripts, nodeExec } from "./scripts";
 import type { FleetSnapshot } from "./snapshot";
 
@@ -61,6 +65,9 @@ export function missionEnv(home: FactoryHome, base: NodeJS.ProcessEnv = process.
 
 const MODE_ARG = { "no-mistakes": "no-mistakes", "direct-pr": "direct-PR", "local-only": "local-only" } as const;
 
+/** Set to 1 to skip the check that Claude Code has finished its first-run setup, for a setup the factory cannot see. */
+export const SKIP_FIRST_RUN_CHECK = "FACTORY_SKIP_CLAUDE_FIRST_RUN";
+
 const TASK_ID = /^[a-z0-9][a-z0-9-]{1,60}$/;
 
 /** Replace the two placeholders firstmate's brief scaffold leaves, by position so the filled text is never re-scanned. */
@@ -106,6 +113,8 @@ export class FirstmateRunner implements MissionRunner {
   readonly root: string;
   readonly fmHome: string;
   readonly scripts: FirstmateScripts;
+  /** A real first mate, for when the settings say it supervises the crew. */
+  readonly primary: FirstMatePrimary;
   private readonly exec: ExecFn;
   private readonly env: NodeJS.ProcessEnv;
   private readonly tmux: string;
@@ -127,6 +136,7 @@ export class FirstmateRunner implements MissionRunner {
     this.env = missionEnv(opts.home, opts.env, this.tmux);
     this.login = opts.login ?? new ClaudeLoginReader({ env: this.baseEnv, exec: this.exec });
     this.scripts = new FirstmateScripts(this.root, this.env, this.exec, opts.sleep);
+    this.primary = new FirstMatePrimary({ root: this.root, fmHome: this.fmHome, tmuxDir: this.tmux, env: this.env, exec: this.exec, scripts: this.scripts, sleep: opts.sleep });
   }
 
   /** What has to be true before a mission can start. A failing required check blocks dispatch. */
@@ -187,7 +197,32 @@ export class FirstmateRunner implements MissionRunner {
           : "Real workers are not enabled yet. They edit trust entries in ~/.claude.json and run unattended, so they need your explicit OK",
       });
     }
+    if (settings.missions.supervision === "first-mate") checks.push(...(await this.firstMateChecks()));
     if (this.gate) checks.push(...(await this.gate.preflight()));
+    return checks;
+  }
+
+  /**
+   * What the first mate needs on top of what workers need: Claude Code itself, signed in, and firstmate's inbox scripts.
+   * It can be asked for before the first mate is turned on, because turning it on has to be refused while these fail, and the preflight only lists them once it is on.
+   */
+  async firstMateChecks(): Promise<PreflightCheck[]> {
+    const path_ = this.env.PATH ?? "";
+    const harness = (await readSettings(this.home)).missions.harness;
+    const checks: PreflightCheck[] = [];
+    const claude = await findOnPath("claude", path_);
+    checks.push({ id: "first-mate-claude", ok: claude !== null, required: true, detail: claude ? "claude found for the first mate" : "claude not found. The first mate is a Claude Code session. Install the claude CLI" });
+    const scripts = ["fm-inbox.sh", "fm-session-start.sh"];
+    const missing: string[] = [];
+    for (const name of scripts) if (!(await stat(this.scripts.script(name)).then((s) => s.isFile(), () => false))) missing.push(name);
+    checks.push({
+      id: "first-mate-scripts",
+      ok: missing.length === 0,
+      required: true,
+      detail: missing.length === 0 ? "firstmate has the scripts a first mate needs" : `firstmate is missing ${missing.join(", ")}. Run \`factory missions setup\``,
+    });
+    // Workers with another harness would not have asked about the Claude account, and the first mate always runs on it.
+    if (claude !== null && harness !== "claude") checks.push(...(await this.claudeAccountChecks()));
     return checks;
   }
 
@@ -206,6 +241,19 @@ export class FirstmateRunner implements MissionRunner {
         ? `Claude Code is signed in to the claude.ai subscription${login.plan ? ` (${login.plan})` : ""}`
         : (login.problem ?? "Claude Code is not signed in to the claude.ai subscription"),
     });
+    // The command line Claude Code may never have been opened by hand, even when it is signed in. Its first screen then waits for a person.
+    const skipped = this.baseEnv[SKIP_FIRST_RUN_CHECK] === "1";
+    const firstRun = skipped || (await claudeFirstRunDone(this.baseEnv));
+    checks.push({
+      id: "claude-first-run",
+      ok: firstRun,
+      required: true,
+      detail: firstRun
+        ? skipped
+          ? `The check that Claude Code has finished its first-run setup is switched off by ${SKIP_FIRST_RUN_CHECK}=1`
+          : "Claude Code has finished its first-run setup"
+        : `Claude Code does not record that it has finished its first-run setup, so a worker would stop at its welcome screen and wait for someone to answer it. Run \`claude\` once in a terminal, answer its prompts and exit it. If it is set up already, ${SKIP_FIRST_RUN_CHECK}=1 skips this check`,
+    });
     const names = apiEnvPresent(this.baseEnv);
     if (names.length > 0) {
       const kept = this.baseEnv[KEEP_API_ENV] === "1";
@@ -222,13 +270,21 @@ export class FirstmateRunner implements MissionRunner {
   }
 
   /** Create firstmate's directories and switches. Safe to run before every dispatch. */
-  private async prepareHome(permissionMode: "auto" | "skip-permissions"): Promise<void> {
+  private async prepareHome(): Promise<void> {
     for (const dir of ["state", "data", "config", "projects"]) await mkdir(path.join(this.fmHome, dir), { recursive: true });
     await mkdir(this.tmux, { recursive: true, mode: 0o700 });
     // config/fleet-ledger is a presence flag that turns the ledger on.
     await writeFile(path.join(this.fmHome, "config", "fleet-ledger"), "");
+    await keepBacklogManual(this.fmHome);
+  }
+
+  /**
+   * firstmate reads this file once per spawn. A scout only reads, so it never gets Claude's prompts (bypass = no file); a build worker gets the configured mode.
+   * Callers hold the spawn lock, so another dispatch cannot change the file between this write and the spawn that reads it.
+   */
+  private async setPermissionMode(role: DispatchRequest["role"], mode: "auto" | "skip-permissions"): Promise<void> {
     const modeFile = path.join(this.fmHome, "config", "claude-permission-mode");
-    if (permissionMode === "auto") await writeFile(modeFile, "auto\n");
+    if (role === "build" && mode === "auto") await writeFile(modeFile, "auto\n");
     else await rm(modeFile, { force: true });
   }
 
@@ -288,7 +344,7 @@ export class FirstmateRunner implements MissionRunner {
     if (!/\s/.test(harness) && !settings.missions.real_workers_confirmed) {
       throw new FactoryError(
         "missions-not-confirmed",
-        "Real workers are not enabled. They edit trust entries in ~/.claude.json and run unattended. Enable them in Missions settings first",
+        "Real workers are not enabled. They edit trust entries in ~/.claude.json and run unattended. Turn them on by acknowledging the warning with Review and enable on the Pipeline page, or run `factory missions enable-real-workers --yes`",
       );
     }
     const blocking = (await this.preflight()).filter((c) => c.required && !c.ok);
@@ -296,7 +352,9 @@ export class FirstmateRunner implements MissionRunner {
       throw new FactoryError("missions-unavailable", `Missions cannot start: ${blocking.map((c) => c.detail).join("; ")}`);
     }
 
-    await this.prepareHome(settings.missions.permission_mode);
+    await this.prepareHome();
+    // Firstmate starts every worker with --add-dir on its inbox and data folders. Claude Code asks about each one every session unless a parent is trusted.
+    if (!/\s/.test(harness)) await trustClaudeFolders([path.join(this.fmHome, "state"), path.join(this.fmHome, "data")], this.baseEnv);
     const projectDir = await this.ensureProjectClone(req.project);
     if (req.role === "build") await this.gate?.ensure(req.project, projectDir);
     const base = ["--base-branch", req.project.default_branch];
@@ -315,11 +373,14 @@ export class FirstmateRunner implements MissionRunner {
     await writeFile(briefFile, fillBrief(await readFile(briefFile, "utf8"), req.taskText, req.specText));
 
     try {
-      const spawned = await this.scripts.spawn(
+      const spawnArgs =
         req.role === "plan"
           ? [req.task, projectDir, "--scout", "--harness", harness, ...base]
-          : [req.task, projectDir, "--mode", MODE_ARG[req.project.delivery_mode], "--yolo", "off", "--harness", harness, ...base],
-      );
+          : [req.task, projectDir, "--mode", MODE_ARG[req.project.delivery_mode], "--yolo", "off", "--harness", harness, ...base];
+      const spawned = await serial(`${this.fmHome}\0spawn`, async () => {
+        await this.setPermissionMode(req.role, settings.missions.permission_mode);
+        return this.scripts.spawn(spawnArgs);
+      });
       return { task: req.task, ...spawned };
     } catch (err) {
       // A refused spawn leaves its launch brief behind, so a folder this call made is cleared for the next try.
@@ -338,14 +399,42 @@ export class FirstmateRunner implements MissionRunner {
   control(task: string, action: "interrupt" | "exit" | "relaunch"): Promise<void> {
     return this.scripts.control(task, action);
   }
+  pressKey(task: string, key: ScreenKey): Promise<void> {
+    return this.scripts.key(task, key);
+  }
   teardown(task: string, opts?: { force?: boolean }): Promise<void> {
     return this.scripts.teardown(task, opts?.force);
+  }
+  async retire(task: string): Promise<void> {
+    if (!TASK_ID.test(task)) throw new FactoryError("mission-failed", `Invalid task id: ${task}`);
+    // A question the first mate holds for this task no longer applies. Left open, it would outlive the task and be reported again for the new one.
+    await this.settleHold(task, "done", "The person started this task over in the web app, so the question no longer applies");
+    // Forced, because what the worker did is being thrown away on purpose, and a scout's gate would otherwise ask for its report to be filed first.
+    await this.scripts.teardown(task, true);
+    // firstmate keeps the task's folder and refuses to write a brief over the one in it, so the worker's own files are set aside, not deleted.
+    const dir = path.join(this.fmHome, "data", task);
+    if (!(await stat(dir).then(() => true, () => false))) return;
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const aside = this.home.resolve(".local", "replaced-tasks", `${task}-${stamp}`);
+    await mkdir(path.dirname(aside), { recursive: true });
+    await rename(dir, aside);
   }
   prCheck(task: string, pr: string): Promise<void> {
     return this.scripts.prCheck(task, pr);
   }
-  prMerge(task: string, pr: string): Promise<void> {
-    return this.scripts.prMerge(task, pr);
+  async prMerge(task: string, pr: string): Promise<void> {
+    // The merge script refuses a task that is still held for the captain. The person's approval of the merge is the answer, so the hold is lifted first.
+    await this.settleHold(task, "release", "The person approved the merge in the web app");
+    await this.scripts.prMerge(task, pr);
+  }
+
+  /**
+   * Answers an open question that a first mate holds for the task, with the factory's own words. Does nothing when there is none, which is always the case
+   * without a first mate, and when it cannot be told: the script that follows refuses on its own in that case, and says why.
+   */
+  private async settleHold(task: string, mode: "done" | "release", text: string): Promise<void> {
+    if ((await this.scripts.captainHeld(task)) !== true) return;
+    await this.scripts.captainAnswer(task, text, mode);
   }
   /** An empty fleet before the first mission has ever been dispatched, when firstmate's home does not exist yet. */
   async snapshot(): Promise<FleetSnapshot> {
@@ -353,6 +442,10 @@ export class FirstmateRunner implements MissionRunner {
       return { schema: "fm-fleet-snapshot.v1", generated: new Date().toISOString(), tasks: [] };
     }
     return this.scripts.snapshot();
+  }
+
+  board(task: string): Promise<Board | null> {
+    return findBoard({ fmHome: this.fmHome, task, env: this.baseEnv });
   }
 
   async readReport(task: string): Promise<string | null> {

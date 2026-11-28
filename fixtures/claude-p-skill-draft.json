@@ -1,0 +1,110 @@
+{
+  "duration_api_ms": 10154,
+  "stop_reason": "tool_use",
+  "session_id": "<SESSION_ID>",
+  "total_cost_usd": 0.019014000000000003,
+  "usage": {
+    "input_tokens": 2,
+    "cache_creation_input_tokens": 1170,
+    "cache_read_input_tokens": 0,
+    "output_tokens": 1433,
+    "output_tokens_details": {
+      "thinking_tokens": 0
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 1170,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 1433,
+        "cache_read_input_tokens": 0,
+        "cache_creation_input_tokens": 1170,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 1170
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-sonnet-5-5": {
+      "inputTokens": 2,
+      "outputTokens": 1433,
+      "cacheReadInputTokens": 0,
+      "cacheCreationInputTokens": 1170,
+      "webSearchRequests": 0,
+      "costUSD": 0.019014000000000003,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 0,
+      "cacheCreationEphemeral5mInputTokens": 0,
+      "cacheCreationEphemeral1hInputTokens": 1170,
+      "canonicalModel": "claude-sonnet-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 2,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "{\"reply\":\"I drafted a skill called `conventional-commits`. It reads your staged changes (or the diff, if nothing is staged) and writes a Conventional Commits 1.0.0 message. It picks the type and scope, writes a short imperative subject, and adds a body and footers when they're needed. It proposes the message and doesn't commit unless you ask.\",\"draft\":{\"name\":\"conventional-commits\",\"description\":\"Write Conventional Commits-style git commit messages from staged changes or a diff. Use when the user asks for a commit message, wants to commit changes, or asks to format or fix a commit message to follow the conventional commit spec.\",\"body\":\"# Conventional Commit Messages\\n\\nWrite a commit message that follows Conventional Commits 1.0.0.\\n\\n## Process\\n\\n1. Inspect the changes. Run `git diff --staged`. If nothing is staged, run `git diff` and `git status`, and tell the user the changes aren't staged. Use `git log -n 10 --oneline` to match the repo's existing scopes and style.\\n2. Identify the main purpose of the change. If the diff has unrelated changes, suggest splitting it into several commits and write a message for each.\\n3. Pick the type, an optional scope, and write the message in the format below.\\n4. Show the message in a code block. Only run `git commit` if the user asks. If they do, pass the message with `-m` flags or a heredoc.\\n\\n## Format\\n\\n```\\n<type>(<optional scope>): <description>\\n\\n<optional body>\\n\\n<optional footer(s)>\\n```\\n\\n## Types\\n\\n- `feat`: a new feature for the user\\n- `fix`: a bug fix\\n- `docs`: documentation only\\n- `style`: formatting only, with no logic change\\n- `refactor`: a code change that neither fixes a bug nor adds a feature\\n- `perf`: a performance improvement\\n- `test`: adding or correcting tests\\n- `build`: build system or dependency changes\\n- `ci`: CI configuration changes\\n- `chore`: other maintenance that doesn't touch src or tests\\n- `revert`: reverts an earlier commit\\n\\n## Rules\\n\\n- Subject line: imperative mood (\\\"add\\\", not \\\"added\\\" or \\\"adds\\\"), lowercase after the colon, no trailing period, 72 characters or fewer (50 is better).\\n- Scope: a short noun for the area changed (for example `auth`, `api`, `parser`). Reuse scopes already in the git history. Leave it out if the change is broad or no scope fits.\\n- Body: include one only when the why isn't obvious from the subject. Explain the motivation and the contrast with the previous behavior, not a list of the files changed. Wrap at 72 characters and separate it from the subject with a blank line.\\n- Breaking changes: add `!` after the type or scope (`feat(api)!: ...`) and/or a footer `BREAKING CHANGE: <what changed and how to migrate>`.\\n- Footers: `Refs: #123`, `Closes #123`, `Co-authored-by: ...`. Only reference issues the user mentioned or that appear in the branch name or diff. Never invent them.\\n- Choose the type by the effect on the user, not by the files touched. For example, a dependency bump that fixes a bug is `fix`, and a README typo is `docs`.\\n- Don't add AI attribution trailers unless the user asks for them.\\n\\n## Examples\\n\\n```\\nfeat(auth): add OAuth login with Google\\n```\\n\\n```\\nfix(parser): handle empty input without throwing\\n\\nThe tokenizer assumed at least one character and crashed on an empty\\nstring. Return an empty token list instead.\\n\\nCloses #482\\n```\\n\\n```\\nfeat(api)!: remove deprecated v1 endpoints\\n\\nBREAKING CHANGE: /v1/* routes are gone. Clients must move to /v2/*.\\n```\\n\\n## Output\\n\\nGive the message in a single code block. If you made a judgment call, such as the type, the scope, or a suggested split, add one short line explaining it.\"}}",
+  "structured_output": {
+    "reply": "I drafted a skill called `conventional-commits`. It reads your staged changes (or the diff, if nothing is staged) and writes a Conventional Commits 1.0.0 message. It picks the type and scope, writes a short imperative subject, and adds a body and footers when they're needed. It proposes the message and doesn't commit unless you ask.",
+    "draft": {
+      "name": "conventional-commits",
+      "description": "Write Conventional Commits-style git commit messages from staged changes or a diff. Use when the user asks for a commit message, wants to commit changes, or asks to format or fix a commit message to follow the conventional commit spec.",
+      "body": "# Conventional Commit Messages\n\nWrite a commit message that follows Conventional Commits 1.0.0.\n\n## Process\n\n1. Inspect the changes. Run `git diff --staged`. If nothing is staged, run `git diff` and `git status`, and tell the user the changes aren't staged. Use `git log -n 10 --oneline` to match the repo's existing scopes and style.\n2. Identify the main purpose of the change. If the diff has unrelated changes, suggest splitting it into several commits and write a message for each.\n3. Pick the type, an optional scope, and write the message in the format below.\n4. Show the message in a code block. Only run `git commit` if the user asks. If they do, pass the message with `-m` flags or a heredoc.\n\n## Format\n\n```\n<type>(<optional scope>): <description>\n\n<optional body>\n\n<optional footer(s)>\n```\n\n## Types\n\n- `feat`: a new feature for the user\n- `fix`: a bug fix\n- `docs`: documentation only\n- `style`: formatting only, with no logic change\n- `refactor`: a code change that neither fixes a bug nor adds a feature\n- `perf`: a performance improvement\n- `test`: adding or correcting tests\n- `build`: build system or dependency changes\n- `ci`: CI configuration changes\n- `chore`: other maintenance that doesn't touch src or tests\n- `revert`: reverts an earlier commit\n\n## Rules\n\n- Subject line: imperative mood (\"add\", not \"added\" or \"adds\"), lowercase after the colon, no trailing period, 72 characters or fewer (50 is better).\n- Scope: a short noun for the area changed (for example `auth`, `api`, `parser`). Reuse scopes already in the git history. Leave it out if the change is broad or no scope fits.\n- Body: include one only when the why isn't obvious from the subject. Explain the motivation and the contrast with the previous behavior, not a list of the files changed. Wrap at 72 characters and separate it from the subject with a blank line.\n- Breaking changes: add `!` after the type or scope (`feat(api)!: ...`) and/or a footer `BREAKING CHANGE: <what changed and how to migrate>`.\n- Footers: `Refs: #123`, `Closes #123`, `Co-authored-by: ...`. Only reference issues the user mentioned or that appear in the branch name or diff. Never invent them.\n- Choose the type by the effect on the user, not by the files touched. For example, a dependency bump that fixes a bug is `fix`, and a README typo is `docs`.\n- Don't add AI attribution trailers unless the user asks for them.\n\n## Examples\n\n```\nfeat(auth): add OAuth login with Google\n```\n\n```\nfix(parser): handle empty input without throwing\n\nThe tokenizer assumed at least one character and crashed on an empty\nstring. Return an empty token list instead.\n\nCloses #482\n```\n\n```\nfeat(api)!: remove deprecated v1 endpoints\n\nBREAKING CHANGE: /v1/* routes are gone. Clients must move to /v2/*.\n```\n\n## Output\n\nGive the message in a single code block. If you made a judgment call, such as the type, the scope, or a suggested split, add one short line explaining it."
+    }
+  },
+  "ttft_ms": 10436,
+  "type": "result",
+  "duration_ms": 10450,
+  "uuid": "1d89f1a2-3f65-467c-a79c-271296e20d24",
+  "ttft_stream_ms": 1140,
+  "time_to_request_ms": 296,
+  "first_content_frame_ms": 1140,
+  "queued_turn_count": 0,
+  "result_index": 0,
+  "credential_expires_at": "2026-12-07T23:39:19.452Z"
+}

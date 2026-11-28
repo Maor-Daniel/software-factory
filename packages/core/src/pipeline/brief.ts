@@ -16,6 +16,10 @@ export interface BriefInput {
   skills: BriefSkill[];
   /** The approved plan (the scout's report), for the build worker. */
   plan: string | null;
+  /** For a scout asked to revise a plan the person has read: their comments, and the plan they were about. */
+  revision?: { feedback: string; plan: string | null };
+  /** For a build worker started for a later round, after the earlier one was merged and torn down: what is being asked now, and the PR it follows. */
+  followUp?: { request: string; pr: string | null };
 }
 
 /**
@@ -73,6 +77,21 @@ function referencesSection(refs: BriefReference[]): string {
   return `### Design references\nThe captain likes these. Use them as inspiration for look and feel, not as something to copy.\nScreenshots and files named below are on this machine, and you can open them.\n${lines.join("\n")}\n`;
 }
 
+/**
+ * firstmate's brief tells a scout to arm a Lavish board and wait on it with a needs-decision, and the plan still needs "Approve plan" after that:
+ * two reviews of one plan. The Approve plan button is the one review, so the scout opens the board for the captain to read and then reports done.
+ */
+function lavishSection(): string {
+  return [
+    "### Showing the plan on a Lavish board",
+    "The captain asked for the lavish skill, so you must present your plan on a Lavish board. Write the plan as one HTML file and open it: run `lavish-axi <the html file>` once. It starts the review page and prints its address. Never run `lavish-axi poll` yourself.",
+    "Save the HTML file as `plan.html` in the same folder as your report, not in your worktree. The worktree is thrown away when you finish, and the captain must still be able to open the page afterwards.",
+    "Still write your report. The board shows the plan, so a report alone is not enough.",
+    "Do not arm the board and do not write a needs-decision status for it. The factory listens to the board for the captain: an approval there starts the build, and comments there come back to you as a revision.",
+    "Put the address in your done status, then stop.",
+  ].join("\n") + "\n";
+}
+
 function skillsSection(skills: BriefSkill[]): string {
   if (skills.length === 0) return "";
   const lines = skills.map((s) => `- ${s.name}${s.description ? `: ${clip(s.description.replace(/\s+/g, " "), MAX_NOTE_CHARS)}` : ""}`);
@@ -97,6 +116,17 @@ export function buildBrief(input: BriefInput): { taskText: string; specText: str
         "Cover: which files and modules are affected, the approach in order, risks and open questions, and how to test it.",
       ].join("\n") + "\n",
     );
+    if (input.revision) {
+      parts.push(
+        [
+          "### Revising your earlier plan",
+          "The captain read an earlier plan for this task and sent comments. Write the plan again with them applied, and say in your report what you changed.",
+          "Their comments, in their words:",
+          neutralizeForBrief(clip(input.revision.feedback.trim(), MAX_NOTE_CHARS * 8)),
+          ...(input.revision.plan ? ["", "The earlier plan:", neutralizeForBrief(clip(input.revision.plan.trim(), MAX_PLAN_CHARS))] : []),
+        ].join("\n") + "\n",
+      );
+    }
   } else {
     parts.push(
       [
@@ -108,11 +138,23 @@ export function buildBrief(input: BriefInput): { taskText: string; specText: str
     if (input.plan) {
       parts.push(`### Approved plan\n${neutralizeForBrief(clip(input.plan.trim(), MAX_PLAN_CHARS))}\n`);
     }
+    if (input.followUp) {
+      parts.push(
+        [
+          "### Follow-up request",
+          "An earlier worker already did the plan above, and its work was merged. You have no memory of it and your branch starts from the updated default branch.",
+          ...(input.followUp.pr ? [`The merged pull request: ${oneLine(input.followUp.pr, 200)}`] : []),
+          "The captain now asks for these changes on top of it. Do exactly this, not the whole plan again:",
+          neutralizeForBrief(clip(input.followUp.request.trim(), MAX_PLAN_CHARS)),
+        ].join("\n") + "\n",
+      );
+    }
   }
   const refs = referencesSection(input.references);
   if (refs) parts.push(refs);
   const skills = skillsSection(input.skills);
   if (skills) parts.push(skills);
+  if (input.role === "plan" && input.skills.some((s) => s.name === "lavish")) parts.push(lavishSection());
 
   return { taskText, specText: parts.join("\n").trimEnd() };
 }

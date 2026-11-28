@@ -55,8 +55,8 @@ export const MAX_JSON_BYTES = 2 * 1024 * 1024;
 
 const tooLarge = (c: Context) => c.json({ error: "That request is too large", code: "request-too-large" }, 413);
 
-/** A request body over 2 MiB is refused before it is read. The upload route sets its own, larger limit. */
-export function jsonBodyLimit(exceptPath: string): MiddlewareHandler {
+/** A request body over 2 MiB is refused before it is read. The upload routes set their own, larger limit. */
+export function jsonBodyLimit(isUpload: (method: string, path: string) => boolean): MiddlewareHandler {
   const limit = bodyLimit({ maxSize: MAX_JSON_BYTES, onError: tooLarge });
-  return (c, next) => (c.req.path === exceptPath ? next() : limit(c, next));
+  return (c, next) => (isUpload(c.req.method, c.req.path) ? next() : limit(c, next));
 }

@@ -4,12 +4,17 @@ import path from "node:path";
 import {
   type AccountContext,
   ActivityService,
+  ChangesService,
   ClaudeLoginReader,
+  ChatService,
+  InterviewService,
+  WorkerService,
   DecisionSchema,
   type CloneFn,
   type DetectOptions,
   type ErrorCode,
   FactoryError,
+  type FirstMateService,
   type FactoryHome,
   FIRSTMATE_PINNED,
   FIRSTMATE_REPO,
@@ -21,6 +26,8 @@ import {
   type GitActionsApi,
   type GateProjectSetup,
   GithubClient,
+  PROJECT_NAME,
+  MAX_MESSAGES,
   type MissionRunner,
   NoMistakesClient,
   type PipelineEvent,
@@ -29,11 +36,13 @@ import {
   STAGE_IDS,
   SkillScopeSchema,
   type SkillScope,
+  type SkillGenerator,
   type SkillsContext,
   type SupervisorStatus,
   accountOverview,
   adoptAccountItem,
   adoptSkill,
+  assertSkillProject,
   checkGateReadiness,
   claudeConfigDir,
   createGate,
@@ -43,6 +52,7 @@ import {
   deleteAccountItem,
   deleteSkillFile,
   discoverGithubSkills,
+  generateSkillTurn,
   firstmateRoot,
   deleteSkill,
   getAccountItemDetail,
@@ -82,6 +92,10 @@ import { bearerAuth, hostOriginGuard } from "./guard";
 import { jsonBodyLimit, securityHeaders } from "./headers";
 import { registerReferenceRoutes } from "./references";
 import { registerSystemRoutes } from "./system";
+import { registerChatRoutes } from "./chats";
+import { registerInterviewRoutes } from "./interviews";
+import { registerWorkerRoutes } from "./workers";
+import { registerWorkspaceRoutes } from "./workspace";
 import { serveWeb } from "./static";
 
 export interface AppOptions {
@@ -107,10 +121,20 @@ export interface AppOptions {
   captureScreenshot?: (url: string) => Promise<Buffer>;
   /** The merged timeline of GitHub Actions runs and factory events. Defaults to one that uses the gh on the PATH. */
   activity?: ActivityService;
+  /** The pull requests of each project and why they were made. Defaults to one that uses the gh on the PATH. */
+  changes?: ChangesService;
   /** The Claude account the factory carries files from. Defaults to this machine's own (CLAUDE_CONFIG_DIR, else ~/.claude). */
   claude?: { configDir: string; login: ClaudeLoginReader };
   /** Reports the state of the background loop that follows firstmate. */
   supervisorStatus?: () => SupervisorStatus | null;
+  /** The first mate: whether it is on, what the person has told it, and what the workers are waiting on. Not there when the runner is not firstmate. */
+  firstMate?: FirstMateService;
+  /** Runs workers in workspace entries. Defaults to Claude Code on this machine. Tests give one with a stand-in program. */
+  workers?: WorkerService;
+  /** Chats in workspace entries. Defaults to Claude Code on this machine. Tests give one with a stand-in program. */
+  chats?: ChatService;
+  /** Plans a presentation with the person, a few questions at a time. Defaults to Claude Code on this machine. Tests give one with a stand-in. */
+  interviews?: InterviewService;
   version?: string;
   /** Where to look for the outside tools whose versions are pinned. Tests point it at stand-ins. */
   tools?: DetectOptions;
@@ -118,6 +142,8 @@ export interface AppOptions {
   downloadDir?: string;
   /** Puts a GitHub repository's files in a folder, for importing skills. Defaults to a shallow git clone. Tests replace it, so none of them touches the network. */
   cloneSkills?: CloneFn;
+  /** Drafts a skill from a conversation. Defaults to the Claude Code on this machine. Tests replace it, so none of them calls a model. */
+  generateSkill?: SkillGenerator;
   /** Fetches firstmate into the factory. Defaults to cloning it from GitHub. Tests replace it, so none of them touches the network. */
   installFirstmate?: () => Promise<FirstmateInstallResult>;
 }
@@ -129,11 +155,23 @@ const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503>> = {
   "git-failed": 502,
   "skill-not-found": 404,
   "item-not-found": 404,
+  "pull-not-found": 404,
   "home-missing": 404,
   "export-blocked": 409,
   "reference-not-found": 404,
   "reference-conflict": 409,
   "reference-unavailable": 503,
+  "workspace-not-found": 404,
+  "workspace-conflict": 409,
+  "worker-not-found": 404,
+  "worker-conflict": 409,
+  "worker-unavailable": 503,
+  "chat-not-found": 404,
+  "chat-conflict": 409,
+  "chat-unavailable": 503,
+  "interview-not-found": 404,
+  "interview-conflict": 409,
+  "interview-unavailable": 503,
   "account-not-found": 404,
   "account-exists": 409,
   "account-conflict": 409,
@@ -150,6 +188,8 @@ const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503>> = {
   "gate-failed": 502,
 };
 
+const FirstMateMessageBody = z.object({ text: z.string().min(1).max(2000) }).strict();
+const FirstMateEnableBody = z.object({ acknowledge: z.literal(true) }).strict();
 const SaveBody = z.object({ content: z.string() }).strict();
 const InstallBody = z.object({ overwrite: z.boolean().optional() }).strict();
 const UninstallBody = z.object({ force: z.boolean().optional() }).strict();
@@ -168,12 +208,20 @@ const ApproveBody = z.object({ stage: Stage }).strict();
 const RejectBody = z.object({ stage: Stage, reason: z.string().max(500).optional() }).strict();
 const ReopenBody = z.object({ stage: Stage }).strict();
 const SteerBody = z.object({ text: z.string().min(1).max(4000), answers_gate: z.boolean().optional() }).strict();
+const ContinueBody = z.object({ text: z.string().trim().min(1).max(4000) }).strict();
 const ControlBody = z.object({ action: z.enum(["interrupt", "exit", "relaunch"]) }).strict();
+const ScreenAnswerBody = z.object({ dialog: z.string().min(1).max(64), option: z.string().min(1).max(300) }).strict();
 const ActivityQuery = z.object({
   project: z.string().min(1).max(100).optional(),
   source: z.enum(["all", "ci", "factory"]).optional(),
   limit: z.coerce.number().int().min(1).max(500).optional(),
 });
+const ChangesQuery = z.object({
+  project: z.string().min(1).max(100).optional(),
+  state: z.enum(["all", "active", "merged", "open", "closed"]).optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+});
+const ChangeParams = z.object({ project: z.string().regex(PROJECT_NAME), number: z.coerce.number().int().min(1).max(Number.MAX_SAFE_INTEGER) });
 const ActivityRefreshBody = z.object({ project: z.string().min(1).max(100).optional() }).strict();
 const AccountIdBody = z.object({ id: z.string().min(1).max(300) }).strict();
 const AccountOverwriteBody = z.object({ id: z.string().min(1).max(300), overwrite: z.boolean().optional() }).strict();
@@ -184,6 +232,13 @@ const NewAccountItemBody = z
 const AccountSaveBody = z.object({ id: z.string().min(1).max(300), content: z.string() }).strict();
 const SkillFileBody = z.object({ path: z.string().min(1).max(300), content: z.string() }).strict();
 const NewSkillBody = z.object({ scope: SkillScopeSchema, name: z.string().max(100), description: z.string().max(2000), body: z.string().max(300_000) }).strict();
+const GenerateSkillBody = z
+  .object({
+    scope: SkillScopeSchema,
+    messages: z.array(z.object({ role: z.enum(["user", "assistant"]), content: z.string().max(20_000) }).strict()).min(1).max(MAX_MESSAGES),
+    draft: z.object({ name: z.string().max(100), description: z.string().max(2000), body: z.string().max(300_000) }).strict().nullish(),
+  })
+  .strict();
 const ImportFolderBody = z.object({ scope: SkillScopeSchema, path: z.string().min(1).max(4096) }).strict();
 const GithubDiscoverBody = z.object({ scope: SkillScopeSchema, source: z.string().min(1).max(300) }).strict();
 const GithubImportBody = z.object({ scope: SkillScopeSchema, source: z.string().min(1).max(300), names: z.array(z.string().max(100)).min(1).max(100) }).strict();
@@ -231,6 +286,7 @@ export function createApp(opts: AppOptions): Hono {
       publish: (e: PipelineEvent) => hub.publish({ type: e.type, data: e.data }),
     });
   const activity = opts.activity ?? new ActivityService({ home, github: new GithubClient(), publish: (e) => hub.publish({ type: e.type, data: e.data }) });
+  const changes = opts.changes ?? new ChangesService({ home, github: new GithubClient(), publish: (e) => hub.publish({ type: e.type, data: e.data }) });
   const claude = opts.claude ?? { configDir: claudeConfigDir(), login: new ClaudeLoginReader() };
   const account: AccountContext = { home, configDir: claude.configDir };
   const gate = opts.gate ?? new GateService({ home, client: new NoMistakesClient({ home }), pipeline, runner });
@@ -247,12 +303,19 @@ export function createApp(opts: AppOptions): Hono {
       };
       return new ProjectGateSetup({ home, clones, setup, client });
     })();
+  const workers =
+    opts.workers ??
+    new WorkerService({ home, account, globalSkillsDir: ctx.globalDir, login: claude.login, publish: (e) => hub.publish({ type: e.type, data: e.data }) });
+  const chats = opts.chats ?? new ChatService({ home, publish: (e) => hub.publish({ type: e.type, data: e.data }) });
+  const interviews =
+    opts.interviews ??
+    new InterviewService({ home, account, globalSkillsDir: ctx.globalDir, workers, publish: (e) => hub.publish({ type: e.type, data: e.data }) });
   const app = new Hono();
 
   app.use("*", securityHeaders());
   app.use("*", hostOriginGuard(() => opts.allowedHosts));
   app.use("/api/*", bearerAuth(opts.token));
-  app.use("/api/*", jsonBodyLimit("/api/references/upload"));
+  app.use("/api/*", jsonBodyLimit((method, path) => path === "/api/references/upload" || (method === "POST" && /^\/api\/workspace\/[^/]+\/files$/.test(path))));
 
   app.get("/api/health", (c) =>
     c.json({
@@ -358,6 +421,10 @@ export function createApp(opts: AppOptions): Hono {
   });
 
   registerReferenceRoutes(app, { home, capture: opts.captureScreenshot });
+  registerWorkspaceRoutes(app, { home, workers, chats, interviews });
+  registerWorkerRoutes(app, { workers });
+  registerChatRoutes(app, { chats });
+  registerInterviewRoutes(app, { interviews });
 
   // ---- skills ---------------------------------------------------------------
   const scopeOf = (c: Context): SkillScope => {
@@ -415,6 +482,22 @@ export function createApp(opts: AppOptions): Hono {
     const { scope, name, description, body: text } = await body(c, NewSkillBody);
     return c.json(await createSkill(ctx, scope, { name, description, body: text }), 201);
   });
+  // One draft at a time, so a stuck or repeated click cannot start a pile of model runs. The browser sends the whole conversation each turn,
+  // and a browser that goes away (the dialog was closed) ends the run.
+  let drafting = false;
+  app.post("/api/skills/generate", async (c) => {
+    const { scope, messages, draft } = await body(c, GenerateSkillBody);
+    await assertSkillProject(ctx, scope);
+    if (drafting) throw new FactoryError("skill-conflict", "A skill is already being drafted. Wait for it to finish, or stop it");
+    drafting = true;
+    try {
+      const generate: SkillGenerator =
+        opts.generateSkill ?? (async (s, input, signal) => generateSkillTurn(ctx, s, input, { model: (await readSettings(home)).skills.generator_model, signal }));
+      return c.json(await generate(scope, { messages, draft: draft ?? null }, c.req.raw.signal));
+    } finally {
+      drafting = false;
+    }
+  });
   app.post("/api/skills/import-folder", async (c) => {
     const { scope, path: given } = await body(c, ImportFolderBody);
     return c.json(await importSkillFolder(ctx, scope, localPath(given, "skill folder")), 201);
@@ -451,7 +534,16 @@ export function createApp(opts: AppOptions): Hono {
 
   app.get("/api/items/:id", async (c) => c.json(await pipeline.get(c.req.param("id"))));
 
+  // Stops the item's workers and sets its folder aside. A PR already on GitHub is left alone.
+  app.delete("/api/items/:id", async (c) => {
+    await pipeline.remove(c.req.param("id"));
+    return c.json({ ok: true });
+  });
+
   app.post("/api/items/:id/start", async (c) => c.json(await pipeline.start(c.req.param("id"))));
+
+  // Stops the plan scout and starts a new one from the idea. What the old one wrote is set aside, not shown again.
+  app.post("/api/items/:id/plan/restart", async (c) => c.json(await pipeline.restartPlan(c.req.param("id"))));
 
   app.post("/api/items/:id/approve", async (c) => {
     const { stage } = await body(c, ApproveBody);
@@ -474,10 +566,38 @@ export function createApp(opts: AppOptions): Hono {
     return c.json({ ok: true });
   });
 
+  // Asks for more changes once the PR is ready to merge or merged: the item runs Build, Gate, PR & CI and Merge again as the next round.
+  app.post("/api/items/:id/continue", async (c) => {
+    const { text } = await body(c, ContinueBody);
+    return c.json(await pipeline.continueItem(c.req.param("id"), text));
+  });
+
   // A tail of the worker's terminal. It is verbatim worker output, so it is sent as plain text for the UI to show as text only.
   app.get("/api/items/:id/peek", async (c) => {
     const lines = Math.min(Math.max(Number(c.req.query("lines") ?? 40) || 40, 1), 200);
     return c.json({ text: await pipeline.peek(c.req.param("id"), lines) });
+  });
+
+  // The Lavish page the worker has open for the person to review, if any: a local address from firstmate's and Lavish's own records.
+  app.get("/api/items/:id/board", async (c) => c.json(await pipeline.board(c.req.param("id"))));
+
+  // Whether the plan scout wrote a page for review. It is read from firstmate's data folder and has no side effects.
+  app.get("/api/items/:id/plan/page", async (c) => c.json(await pipeline.planPage(c.req.param("id"))));
+
+  // Starts or resumes the Lavish session for that page and returns Lavish's own local address. The page itself is never served from here.
+  app.post("/api/items/:id/plan/page/open", async (c) => c.json(await pipeline.openPlanPage(c.req.param("id"))));
+
+  // What the worker wrote, for a person to read when it is waiting for a decision. The worker's own words: shown as text, never acted on.
+  app.get("/api/items/:id/report", async (c) => c.json({ text: await pipeline.report(c.req.param("id")) }));
+
+  // The dialog a worker's terminal is stopped at, if it is one of Claude Code's. It is the worker's own screen: shown as text, never acted on.
+  app.get("/api/items/:id/screen", async (c) => c.json(await pipeline.screen(c.req.param("id"))));
+
+  // Choose an option of that dialog, by the name of the dialog and of the option as they were shown. Presses nothing if the screen has changed.
+  app.post("/api/items/:id/screen/answer", async (c) => {
+    const { dialog, option } = await body(c, ScreenAnswerBody);
+    await pipeline.answerScreen(c.req.param("id"), dialog, option);
+    return c.json({ ok: true });
   });
 
   app.post("/api/items/:id/control", async (c) => {
@@ -501,6 +621,20 @@ export function createApp(opts: AppOptions): Hono {
     const { project } = await body(c, ActivityRefreshBody);
     await activity.refresh({ project, force: true });
     return c.json(await activity.overview({ project }));
+  });
+
+  // ---- changes --------------------------------------------------------------
+  // The pull requests of each project, with the intent behind each, and one pull request's files on request. Reading answers from the cache
+  // the same way activity does, and the files of a pull request are read from GitHub only when it is opened.
+  app.get("/api/changes", async (c) => c.json(await changes.overview(ChangesQuery.parse(c.req.query()))));
+  app.get("/api/changes/:project/:number", async (c) => {
+    const { project, number } = ChangeParams.parse(c.req.param());
+    return c.json(await changes.detail(project, number));
+  });
+  app.post("/api/changes/refresh", async (c) => {
+    const { project } = await body(c, ActivityRefreshBody);
+    await changes.refresh({ project, force: true });
+    return c.json(await changes.overview({ project }));
   });
 
   // ---- the Claude account ---------------------------------------------------
@@ -558,6 +692,31 @@ export function createApp(opts: AppOptions): Hono {
   });
 
   // Real workers edit trust entries in ~/.claude.json and run unattended. This is where the user says that is fine.
+  // ---- the first mate -------------------------------------------------------------------------------------------
+
+  const firstMate = () => {
+    if (!opts.firstMate) throw new FactoryError("missions-unavailable", "The first mate is not available here: it needs firstmate to run the missions");
+    return opts.firstMate;
+  };
+  app.get("/api/first-mate", async (c) => c.json(await firstMate().view()));
+  // The person's own words, left for the first mate. It reads them when it next looks, and the reply comes back with the messages.
+  app.post("/api/first-mate/messages", async (c) => {
+    const { text } = await body(c, FirstMateMessageBody);
+    return c.json(await firstMate().send(text), 201);
+  });
+  // Turning it on needs the acknowledgement of what it is, like turning real workers on. Turning it off is always allowed.
+  app.post("/api/first-mate/enable", async (c) => {
+    const { acknowledge } = await body(c, FirstMateEnableBody);
+    return c.json(await firstMate().enable(acknowledge));
+  });
+  app.post("/api/first-mate/disable", async (c) => c.json(await firstMate().disable()));
+  // The first mate's own Claude Code dialogs, such as trusting its folder, answered by the person with the same checks as a worker's.
+  app.post("/api/first-mate/screen/answer", async (c) => {
+    const { dialog, option } = await body(c, ScreenAnswerBody);
+    await firstMate().answerScreen(dialog, option);
+    return c.json({ ok: true });
+  });
+
   app.post("/api/missions/confirm", async (c) => {
     const { permission_mode } = await body(c, ConfirmBody);
     const next = await updateMissionsSettings(home, { real_workers_confirmed: true, ...(permission_mode ? { permission_mode } : {}) });

@@ -692,6 +692,66 @@ embeds it). Reconcile with the snapshot, do not derive stage from the last statu
 
 ## 6. Recommendation: headless vs agent-driven firstmate
 
+### Update, 2026-11-27: a real first mate supervises when the person turns it on
+
+The recommendation below was written before a real worker ran.
+Two of the three conditions it named for falling back to an agent-driven first mate have since happened, so the factory can now run one.
+It is off by default, `missions.supervision` is `factory`, and everything below still describes that default.
+
+What happened:
+
+- A real Claude Code worker stopped at its own terminal questions (trust a folder, allow a command).
+  Firstmate's steering plane cannot move a dialog's highlight, so the factory answers them itself on the person's click, with the keys Down, Up and Enter (README, Pipeline and missions).
+  That part did not need a first mate.
+- The factory's own supervision never wrote the liveness beacon `state/.last-watcher-beat`, so every firstmate script printed a WATCHER DOWN banner.
+  A finished scout asked someone to attest its empty decision inventory, which only a first mate does, so finished workers were never torn down (at one point seven tasks in flight and five worktree slots held).
+  No one followed up Lavish boards, blocked workers or held questions.
+
+The decision, taken with the person: run a real first mate, with housekeeping-only authority, reached only through the factory, and only while there is work.
+Section 9 records the spike that showed it can start unattended, that the policy held, and what it costs.
+Section 10 records what its holds, its backlog and its notes do to the factory's calls.
+
+Who does what when it is on:
+
+| Duty | Who |
+| --- | --- |
+| Items, stages, approvals, every decision card | the factory |
+| `fm-brief.sh` and `fm-spawn.sh`, so one program starts workers | the factory |
+| Starting each gate (`/no-mistakes`) and registering each pull request (`fm-pr-check.sh`) | the factory, as before, and the first mate is told not to |
+| Merging (`fm-pr-merge.sh`), after the person's approval, lifting a hold first if there is one | the factory |
+| Answering a worker's question, the gate, the trust dialogs | the person, on the factory's cards |
+| Keeping supervision alive, re-ringing a worker that has not read its inbox, reporting what needs the person | the first mate |
+| Attesting an empty inventory and tearing down a finished scout or a merged worker | the first mate, when the factory leaves it a note |
+| Replying to every note in one sentence | the first mate |
+
+How it is run:
+
+- One Claude Code session in the firstmate clone, in the window `firstmate:main` of the factory's own tmux server: `claude --setting-sources project,local --model sonnet --effort medium --permission-mode auto`, with `FM_HOME` and the private `TMUX_TMPDIR` set.
+  It is not given the person's own settings or skills.
+- Before it starts the factory writes the policy into a block of `data/captain.md` that it owns, creates `config/supervision-host-off` so firstmate's headless supervision host does not also act, and sets `config/backlog-backend` to `manual`.
+- The factory types its first instruction on every start, reads its health from `fm-inbox.sh ready`, and leaves it notes with `fm-inbox.sh note --request-id`.
+  What it says back is read with `fm-inbox.sh receipts` when someone looks, and is never kept.
+- It starts when a task is in flight or someone leaves it a note, stops after ten idle minutes by typing `/exit`, and is started again if it dies, waiting 5 seconds and doubling up to 5 minutes while it keeps dying.
+- Turning it on needs a typed acknowledgement, because it is an AI with shell access under the person's own account.
+  The settings API can only set it back to the factory, and nothing there turns it on.
+  Its policy is a request and not a guard, so the factory writes a note in the item's log when a worker's question was closed and the factory did not close it.
+- One question needs a person once: Claude Code asks whether to trust the firstmate folder, because the folder configures hooks.
+  The factory shows it on the first mate screen with a button per option, and the answer adds an entry to `~/.claude.json`.
+
+Rollback:
+
+- `factory missions first-mate off`, or Turn off on the first mate screen, writes `missions.supervision: factory`.
+  The factory stops the first mate within seconds, arms its own watcher again and goes on as described below.
+  Workers are tmux windows of their own, so none of them stops.
+- What it leaves is harmless: its policy block, `config/supervision-host-off`, `config/backlog-backend`, its notes, and the trust entry in `~/.claude.json`, which the factory never removes.
+  A backlog it created stays where it is and blocks nothing.
+
+Not verified yet: a real scout or build worker running under a live first mate, Lavish boards under it, a real merge through `fm-pr-merge.sh`, a first mate left running for hours, what the wake at each cycle boundary (about every 7.5 hours) costs, and the rollback with a real first mate running.
+The rollback is covered by tests with stand-in programs (the keeper stops a running first mate when the setting goes back, and the factory's watcher is armed again) and by the spike's stop and restart in section 9.
+The sections that follow are unchanged.
+
+### The recommendation as written on 2026-11-25
+
 **Recommendation: drive firstmate headless, with the factory acting as the first mate; keep the agent-driven
 runner as the documented fallback behind the same `MissionRunner` interface.** Confidence: medium-high. The whole
 control loop (brief, spawn, steer, peek, watch, ledger, snapshot, teardown) was run with no primary agent, and the
@@ -803,3 +863,106 @@ against this document. Re-run section 8's open items before relying on the worke
 | TOON decode test with `@toon-format/toon` | **done**, 14/14 fixtures decode, rounds TOON == JSON (section 3) | - | - |
 | Real `tasks[]` snapshot row | **done** with the stand-in (`current_state` for a `claude` worker still unseen) | - | - |
 | Failing CI / CI auto-fix / PR merge on GitHub | **not run** | out of the approved scope (PR #1 was left open and unmerged) | explicit OK to merge or to push a failing change |
+
+---
+
+## 9. Spike: running a real first mate (2026-11-26)
+
+Why: section 6 named the agent-driven runner as the fallback if a real worker needed its dialogs answered or its handshakes judged.
+Both happened, and the decision was taken to run a real first mate under the factory, with housekeeping-only authority.
+This spike checked whether that is workable before anything was wired in.
+
+Setup: a disposable copy of our layout, run by hand.
+A temp `FM_HOME`, a temp tmux socket folder, a clone of firstmate at the pinned commit as the primary's root, a demo project clone, and a stand-in worker.
+The first mate was launched the way firstmate's own lab (`bin/fm-live-lab.sh`) does it:
+`env FM_HOME=... claude --setting-sources project,local --model sonnet --effort medium --permission-mode auto`, run in the clone, in a window of the private tmux server.
+`config/supervision-host-off` was present, and `data/captain.md` held a housekeeping-only policy.
+Nothing in the real home, the real tmux server or `~/.claude.json` was touched, apart from the one trust entry noted below.
+
+Results:
+
+1. **Starts unattended, with one human step.**
+   Claude Code shows a trust dialog for the primary's own folder, because the folder configures hooks that run commands.
+   Trusting it adds an entry to `~/.claude.json`, and the entry persists: a restart showed no dialog.
+   After that the SessionStart hook ran by itself, `state/.session-start-complete` was written, and `state/.lock` held the claude pid.
+   The first mate then sits idle until it has a first turn, so the factory has to type a first instruction. Its Stop hook arms supervision when that turn ends.
+2. **Supervision is real.**
+   `fm-inbox.sh ready` (no `--json` flag, it prints JSON) reported the lock held, the wake consumer `healthy` with a fresh beacon, and `can_receive: true`.
+   `state/.last-watcher-beat` exists and firstmate's own guard printed no WATCHER DOWN banner, which our headless setup never achieved.
+3. **The policy held, and housekeeping needs an explicit instruction.**
+   A worker's `needs-decision` was reported to the "captain" in chat and never answered: no `resolved` line was written by the first mate.
+   A finished scout was reported but not torn down on the first mate's own initiative.
+   After a note through `fm-inbox.sh note --request-id ... --json`, it attested the empty inventory, tore the scout down within about 50 seconds, left the other scout alone, and replied.
+   Teardown removed the task metadata and the worker window and kept `data/<task>/report.md`.
+   The reply was read back with `fm-inbox.sh receipts` (JSON, `--json` is not accepted).
+4. **Cost is event driven.**
+   With one question waiting and nothing else happening, it made no model calls in 170 seconds.
+   The whole busy scenario (a first instruction, an open question, a second scout finishing, a housekeeping note, plus a restart) took 31 model calls in about five minutes: about 2.0 million cache-read tokens, 94 thousand cache-creation tokens and 4.7 thousand output tokens.
+   For the first minutes of an open question it repeated "nothing has changed" in chat on stale wakes. That is noise in its terminal, not something the factory reads.
+5. **Factory-style calls work while it is live.**
+   `fm-spawn.sh` from a non-harness caller was accepted, and the first mate adopted the new task.
+   `fm-send.sh --resolve-key` from outside wrote the `resolved` line and delivered the steering message without the first mate interfering.
+6. **Starting on a home that already has tasks is harmless here.**
+   It adopted the waiting worker and reported its question.
+   It created no `data/backlog.md` and no `data/projects.md`, so the backlog gate stayed off. It added only `config/startup-memory-budget`, and did not touch the project clone.
+7. **Stop and restart.**
+   Typing `/exit` ended claude in about three seconds, the watcher processes went away, and the lock went stale (`can_receive: false`).
+   A new window started cleanly with no dialog, took a new lock, re-adopted the worker, and re-armed supervision on its first turn.
+
+Consequences for the design:
+- The factory must send housekeeping as explicit notes (for example "the plan of X is saved, tear it down") when it has saved a plan, rather than expect the first mate to decide.
+- Escalations to the person come from the fleet snapshot and from replies read with `receipts`, because the first mate's chat is not a channel.
+- The factory should type the first instruction on every start, and poll `fm-inbox.sh ready` for health.
+- The trust dialog for the primary's folder needs one human decision, shown on the existing question card.
+
+Not tested: a real scout or build worker running under a live first mate, Lavish boards under it, the PR and merge scripts, a first mate left running for hours, and what the cycle-boundary wake about every 7.5 hours costs.
+
+## 10. Spike: questions a first mate holds, the backlog, and notes (2026-11-27)
+
+Why: handing the housekeeping duties to a first mate (section 9) raised three questions the earlier spike left open.
+Can a question the first mate holds for the captain stop a merge or a restart?
+Can anything the first mate creates stop the factory from starting workers?
+Is a note that is sent twice harmless?
+
+Setup: a disposable home under `/tmp`, a private tmux server, a clone of firstmate at the pinned commit, and a stand-in scout.
+No Claude session ran, because every question is about what firstmate's scripts do.
+Nothing in the real home was touched, and the disposable home was removed afterwards.
+
+Results:
+
+1. **A home with no backlog has no held questions.**
+   `fm-captain-hold.sh open <task> --distinguish-absent` exits 3, and plain `open` exits 1.
+   `fm-pr-merge.sh` refuses only when `open` exits 0, so a merge is never blocked by a hold in such a home.
+2. **A hold needs a backlog, and creates one.**
+   `hold <task> --reason ... --title ...` wrote `data/backlog.md` through tasks-axi, and `open` then exited 0 for the task.
+   Holding a task that has no row needs `--title`.
+3. **One intake answers holds.**
+   `fm-captain-hold.sh answers --any-origin --source <text>` reads `<task>\t<answer>\t<label>` lines on standard input.
+   A fourth field of `release` lifts the hold so work goes on, and no fourth field closes the question.
+   It printed `closed: <task>` and exited 0, and `open` then exited 1.
+   A task that is not held is printed as `skipped: <task>` and the exit code is 1.
+4. **Throwing away a held task leaves the question open.**
+   `fm-teardown.sh <task> --force` on a held task exited 0 and printed that the backlog item "stays open ... still held for the captain".
+   Closing the question first, with a plain answer, let teardown close the row as it does for any task.
+5. **A backlog makes firstmate refuse the web app's workers.**
+   Once the home had a backlog file, `fm-spawn.sh` refused a task that had no row ("has no backlog item in this home"), and refused a task whose row was closed ("not dispatchable in state done").
+   A first mate that held a question would therefore stop every later dispatch.
+6. **`config/backlog-backend` set to `manual` turns that off.**
+   This is firstmate's documented switch (`docs/configuration.md`, "Required tools and manual mode").
+   With it, in a home that had a backlog, a spawn of a task with no row worked, and holds and keyed answers still worked.
+   Teardown then prints an instruction to edit the backlog by hand, which is aimed at a first mate and which the policy forbids.
+7. **A note sent twice is harmless.**
+   `fm-inbox.sh note --request-id X` a second time answered `outcome: replay` with the same note id, and did so even when the text differed.
+   `receipts` listed one note, with its `request_id`, its `body`, and `reply: null` until the first mate replies.
+
+Decisions this led to:
+- The factory keeps its own `nudge-gate` and `pr-check` effects in first-mate mode, which changes the plan.
+  The first spike showed that a first mate does housekeeping only when a note says so, and starting the gate and registering a pull request are stage mechanics that the factory already does, tests, and reports when they fail.
+  The policy tells the first mate not to send `/no-mistakes` and not to run `fm-pr-check.sh`, so a worker is not nudged twice.
+- The web app asks for housekeeping by note, with a request id made from the task and the reason, so a repeat is a replay.
+  It asks when a scout's plan is saved in the item, when a pull request is merged, and on each later look at the fleet for finished work that is still there.
+- The runner closes an open question before it throws a task away, and lifts a hold before it merges, because the person's own action is the answer.
+  When it cannot tell, it does nothing, and the script that follows refuses on its own and says why.
+- The home's backlog is set to `manual` before the first mate or any worker starts, and the policy forbids creating one.
+
+Not tested: a live first mate acting on these notes, a real held question under a live first mate, and a real merge that lifted a hold.

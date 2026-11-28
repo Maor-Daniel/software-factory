@@ -31,6 +31,19 @@ export const SnapshotTaskSchema = z
       .passthrough()
       .nullable()
       .optional(),
+    /**
+     * What the task is waiting on, as firstmate reads its status log. The summaries are the worker's own words, so they are shown as text
+     * when someone looks and are never kept.
+     */
+    hints: z
+      .object({
+        pending_decision: z.boolean().optional(),
+        blocked_event: z.boolean().optional(),
+        open_decisions: z.array(z.object({ key: z.string(), verb: z.string(), summary: z.string().nullable().optional() }).passthrough()).optional(),
+      })
+      .passthrough()
+      .nullable()
+      .optional(),
     /** Liveness hint only. For a raw-command worker it stays "unknown" even when the task is done. */
     current_state: z.object({ state: z.string() }).passthrough().nullable().optional(),
     pr: z.object({ url: z.string().nullable().optional() }).passthrough().nullable().optional(),
@@ -72,11 +85,12 @@ export function parseSnapshot(text: string): FleetSnapshot {
  * The folding is idempotent, so records the ledger already delivered change nothing.
  */
 export function recordsFromSnapshotRow(row: SnapshotTask, now = Math.floor(Date.now() / 1000)): LedgerRecord[] {
+  // `replay` marks records that are the snapshot's reading of the present, not something that just happened. They are stamped `now`, so their time says nothing about when the worker wrote them.
   const out: LedgerRecord[] = [
-    { v: 1, ts: now, event: "task.dispatched", task: row.id, kind: row.kind, project: "", harness: row.harness ?? null },
+    { v: 1, ts: now, replay: true, event: "task.dispatched", task: row.id, kind: row.kind, project: "", harness: row.harness ?? null },
   ];
   const last = row.paths?.status_log?.last_event;
-  if (last) out.push({ v: 1, ts: now, event: "task.status", task: row.id, state: last.state, key: null, text: last.note ?? "" });
-  if (row.pr?.url) out.push({ v: 1, ts: now, event: "task.pr_ready", task: row.id, pr: row.pr.url });
+  if (last) out.push({ v: 1, ts: now, replay: true, event: "task.status", task: row.id, state: last.state, key: null, text: last.note ?? "" });
+  if (row.pr?.url) out.push({ v: 1, ts: now, replay: true, event: "task.pr_ready", task: row.id, pr: row.pr.url });
   return out;
 }

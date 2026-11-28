@@ -22,6 +22,16 @@ describe("updateSettings", () => {
     expect((await readSettings(home)).port).toBe(4555);
   });
 
+  it("has a skill generator model that defaults to sonnet, keeps one the file sets, and refuses one that is not a model name", async () => {
+    const home = await newHome();
+    expect((await readSettings(home)).skills.generator_model).toBe("sonnet");
+    await writeFile(home.resolve("config", "settings.yaml"), "skills:\n  generator_model: haiku\n");
+    expect((await readSettings(home)).skills.generator_model).toBe("haiku");
+    expect((await updateSettings(home, { port: 4555 })).skills.generator_model).toBe("haiku");
+    await writeFile(home.resolve("config", "settings.yaml"), "skills:\n  generator_model: --evil flag\n");
+    await expect(readSettings(home)).rejects.toThrow();
+  });
+
   it("validates the port", async () => {
     const home = await newHome();
     for (const port of [80, 1023, 65536, 4400.5, Number.NaN]) await expect(updateSettings(home, { port })).rejects.toThrow();
@@ -33,6 +43,24 @@ describe("updateSettings", () => {
     await updateMissionsSettings(home, { real_workers_confirmed: true, permission_mode: "skip-permissions" });
     const next = await updateSettings(home, { missions: { real_workers_confirmed: false, permission_mode: "auto" } });
     expect(next.missions).toMatchObject({ real_workers_confirmed: false, permission_mode: "auto" });
+  });
+
+  it("has the factory supervise by default, can go back to that from anywhere, and never turns the first mate on over the settings", async () => {
+    const home = await newHome();
+    expect((await readSettings(home)).missions.supervision).toBe("factory");
+
+    await updateMissionsSettings(home, { supervision: "first-mate" }); // the acknowledged path, not the settings screen
+    expect((await readSettings(home)).missions.supervision).toBe("first-mate");
+    const back = await updateSettings(home, { missions: { supervision: "factory" } });
+    expect(back.missions.supervision).toBe("factory");
+
+    for (const supervision of ["first-mate", "anything else", ""]) {
+      await expect(updateSettings(home, { missions: { supervision } } as never)).rejects.toMatchObject({ code: "missions-not-confirmed" });
+    }
+    expect((await readSettings(home)).missions.supervision).toBe("factory");
+    // Another change leaves the choice as it was.
+    await updateMissionsSettings(home, { supervision: "first-mate" });
+    expect((await updateSettings(home, { port: 4555 })).missions.supervision).toBe("first-mate");
   });
 
   it("does not turn real workers on, or skip permission prompts, whatever the caller types", async () => {

@@ -1,5 +1,5 @@
-import type { StageId, StageStatus } from "@factory/core";
-import { subscribe } from "./api";
+import type { ItemSummary, StageId, StageStatus } from "@factory/core";
+import { ApiError, subscribe } from "./api";
 
 export const STAGE_TITLE: Record<StageId, string> = {
   brief: "Brief",
@@ -24,6 +24,67 @@ export const STATUS: Record<StageStatus, { text: string; cls: string }> = {
   failed: { text: "Failed", cls: "badge-soft badge-error" },
 };
 
+/** The items whose title contains the text, ignoring case and surrounding spaces. No text keeps every item. */
+export function filterItemsByTitle<T extends Pick<ItemSummary, "title">>(items: T[], text: string): T[] {
+  const q = text.trim().toLowerCase();
+  return q ? items.filter((i) => i.title.toLowerCase().includes(q)) : items;
+}
+
+/** The plan scout can be thrown away and started again while it is working or waiting for a person. It only reads the code, so nothing of yours is lost. */
+export function canRestartPlan(current: StageId | null, status: StageStatus | undefined): boolean {
+  return current === "plan" && (status === "running" || status === "needs-human");
+}
+
+/** More changes can be asked for once the PR is ready to merge or merged, and not while the item is rejected. */
+export function canContinue(mergeStatus: StageStatus | undefined, stopped: boolean | undefined): boolean {
+  return !stopped && (mergeStatus === "awaiting-approval" || mergeStatus === "done");
+}
+
+/** What the person is told about where their request for changes goes. */
+export function continueHint(mergeStatus: StageStatus | undefined): string {
+  return mergeStatus === "done"
+    ? "The PR is merged and its worker is gone, so a new worker starts from the updated main branch. It is given the plan, the merged PR and your request, but it does not remember the first round."
+    : "The worker is still on this branch, so it makes the changes and updates the same PR. Build, Gate and PR & CI run again before you can merge.";
+}
+
+/** What the person is told before an item is deleted, by how far it got. */
+export function deleteWarning(current: StageId | null, planStatus: StageStatus | undefined): string {
+  if (current === null) return "Removes the factory's record only. The merged change stays.";
+  if (current === "plan" && planStatus === "pending") return "Delete this item? Nothing has run.";
+  return "This stops the worker and discards what it did. Its files are set aside on this machine. A PR it opened on GitHub is not closed.";
+}
+
+/** How often an open job looks at its worker's terminal for a question it is stopped at. The look is read-only. */
+export const SCREEN_POLL_MS = 4000;
+
+/**
+ * A terminal breaks its lines at its own width, so a sentence arrives cut in the middle and ragged once the box wraps it again.
+ * A line that was cut that way is joined to the one after it. That is a long line with spaces in it, followed by a line at the same indent.
+ * A short line, a blank line, a path (no spaces), a line that starts a list, and a line indented differently are never joined to what follows.
+ */
+export function reflowScreenText(text: string, longLine = 60): string {
+  const indent = (l: string) => l.length - l.trimStart().length;
+  const out: string[] = [];
+  let joining = false;
+  for (const line of text.split("\n")) {
+    const previous = out[out.length - 1];
+    const startsList = /^\s*(?:[-*\u2022]|\d+[.)])\s/.test(line);
+    if (joining && previous !== undefined && line.trim() !== "" && !startsList && indent(line) === indent(previous)) {
+      out[out.length - 1] = `${previous} ${line.trim()}`;
+    } else {
+      out.push(line);
+    }
+    // Whether the line after this one continues it depends on this line as the terminal cut it, not on what it has been joined into.
+    joining = line.length >= longLine && /\S\s+\S/.test(line.trim());
+  }
+  return out.join("\n");
+}
+
+/** Only a local Lavish address is ever turned into a link: the person is about to click it, and the worker's files are not to be trusted with where it goes. */
+export function safeBoardUrl(url: string | null | undefined): string | null {
+  return url && /^http:\/\/127\.0\.0\.1:\d{2,5}\/session\/[0-9a-f]{8,64}$/.test(url) ? url : null;
+}
+
 /** Only a GitHub pull request URL is ever turned into a link. */
 export function safePrUrl(url: string | null | undefined): string | null {
   return url && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(url) ? url : null;
@@ -37,7 +98,7 @@ export function onItemEvents(onChange: (itemId: string) => void): () => void {
   const controller = new AbortController();
   subscribe(
     (m) => {
-      if (m.event !== "item.updated" && m.event !== "item.created") return;
+      if (m.event !== "item.updated" && m.event !== "item.created" && m.event !== "item.deleted") return;
       try {
         const data = JSON.parse(m.data) as { id?: unknown };
         if (typeof data.id === "string") onChange(data.id);
@@ -49,4 +110,15 @@ export function onItemEvents(onChange: (itemId: string) => void): () => void {
     controller.signal,
   );
   return () => controller.abort();
+}
+
+/** The server refused to start a worker because real workers have not been turned on. The person can turn them on, and then it can go ahead. */
+export const isConsentError = (err: unknown): boolean => err instanceof ApiError && err.code === "missions-not-confirmed";
+
+/**
+ * A worker has stopped and is waiting for the person to decide something, and the review gate is not what it is waiting on, which has its own screen.
+ * Then the dialog says so, shows what the worker asks, and puts the answer box right under it.
+ */
+export function waitsForDecision(current: StageId | null, status: StageStatus | undefined, gateOpen: boolean): boolean {
+  return current !== null && current !== "brief" && status === "needs-human" && !gateOpen;
 }

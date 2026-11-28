@@ -42,7 +42,24 @@ export type ErrorCode =
   | "reference-not-found"
   | "reference-invalid"
   | "reference-conflict"
-  | "reference-unavailable";
+  | "reference-unavailable"
+  | "workspace-not-found"
+  | "workspace-invalid"
+  | "workspace-conflict"
+  | "worker-not-found"
+  | "worker-invalid"
+  | "worker-unavailable"
+  | "worker-conflict"
+  | "pull-not-found"
+  | "chat-not-found"
+  | "chat-invalid"
+  | "chat-unavailable"
+  | "chat-conflict"
+  | "interview-not-found"
+  | "interview-invalid"
+  | "interview-unavailable"
+  | "interview-conflict"
+  | "search-invalid";
 
 /** Every error the core raises on purpose carries a stable code so the CLI and API can map it. */
 export class FactoryError extends Error {

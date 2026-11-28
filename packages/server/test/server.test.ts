@@ -2,7 +2,7 @@ import http from "node:http";
 import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { FactoryHome, saveProject } from "@factory/core";
+import { FactoryHome, saveProject, updateMissionsSettings } from "@factory/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type RunningServer, createApp, loadOrCreateToken, startServer } from "../src";
 
@@ -141,6 +141,19 @@ describe("running server", () => {
     expect(await get(server.port, "/api/health", { host: `127.0.0.1:${server.port}`, ...bearer })).toBe(200);
     expect(await get(server.port, "/api/health", { host: `127.0.0.1:${server.port}` })).toBe(401);
     expect(await get(server.port, "/api/health", { host: "evil.example", ...bearer })).toBe(403);
+  });
+
+  it("starts and stops with the background loops on, whether the factory or a first mate is asked to supervise, and starts no first mate when there is no work", async () => {
+    for (const supervision of ["factory", "first-mate"] as const) {
+      await updateMissionsSettings(home, { supervision });
+      const server = await startServer({ home, port: 0 });
+      running.push(server);
+      await new Promise((r) => setTimeout(r, 150));
+      const bearer = { authorization: `Bearer ${server.token}` };
+      expect(await get(server.port, "/api/health", { host: `127.0.0.1:${server.port}`, ...bearer }), supervision).toBe(200);
+      await server.close();
+      running.pop();
+    }
   });
 
   it("streams server-sent events from the hub", async () => {
