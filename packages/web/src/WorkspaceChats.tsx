@@ -192,7 +192,7 @@ function Thread({ entry, id, directory, tick, onError }: { entry: string; id: st
       stale = true;
     };
   }, [entry, id, tick, onError]);
-  useEffect(() => end.current?.scrollIntoView?.({ block: "end" }), [chat?.messages.length, chat?.status]);
+  useEffect(() => { end.current?.scrollIntoView?.({ block: "end" }); }, [chat?.messages.length, chat?.status]);
 
   const running = chat?.status === "running";
 
