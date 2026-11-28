@@ -45,6 +45,8 @@ describe("workspace API", () => {
     expect(put.json.entry.status).toBe("done");
     expect((await call("PUT", `/api/workspace/${id}`, { notes: "x", expected_updated_at: made.json.entry.updated_at })).status).toBe(409);
     expect((await call("POST", `/api/workspace/${id}/links`, { references: ["r-nope"] })).status).toBe(400);
+    expect((await call("POST", `/api/workspace/${id}/links`, { projects: ["nope"] })).status).toBe(400);
+    expect((await call("DELETE", `/api/workspace/${id}/links`, { projects: ["nope"] })).json.entry.links.projects).toEqual([]);
     expect((await call("DELETE", `/api/workspace/${id}`)).status).toBe(200);
     expect((await call("GET", `/api/workspace/${id}`)).status).toBe(404);
   });

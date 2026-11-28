@@ -48,6 +48,7 @@ export function Workspace() {
     };
   }, [query, prefs.inNotes]);
 
+  const linkedProjects = useMemo(() => [...new Set((entries ?? []).flatMap((e) => e.links.projects))].sort(), [entries]);
   const shown = useMemo(() => filterEntries(entries ?? [], query, prefs, noteHits), [entries, query, prefs, noteHits]);
 
   return (
@@ -86,6 +87,16 @@ export function Workspace() {
             </option>
           ))}
         </select>
+        {linkedProjects.length > 0 || prefs.project !== "" ? (
+          <select className="select select-sm w-full sm:w-44" aria-label="Project" value={prefs.project} onChange={(e) => change({ ...prefs, project: e.target.value })}>
+            <option value="">Any project</option>
+            {[...new Set([...linkedProjects, ...(prefs.project ? [prefs.project] : [])])].map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
+        ) : null}
         <select className="select select-sm w-full sm:w-44" aria-label="Sort" value={prefs.sort} onChange={(e) => change({ ...prefs, sort: e.target.value === "title" ? "title" : "edited" })}>
           <option value="edited">Recently edited</option>
           <option value="title">Title</option>
@@ -123,7 +134,7 @@ export function Workspace() {
                   ))}
                 </span>
                 <span className="mt-2 block text-xs opacity-60">
-                  {e.links.references.length} references · {e.links.items.length} work items
+                  {e.links.references.length} references · {e.links.items.length} work items · {e.links.projects.length} {e.links.projects.length === 1 ? "project" : "projects"}
                 </span>
               </button>
             </li>
@@ -220,7 +231,7 @@ function EntryDialog({ entry: id, onClose, onSaved, onDeleted }: DialogProps) {
     }
   }
 
-  async function links(op: "POST" | "DELETE", change: { references?: string[]; items?: string[] }) {
+  async function links(op: "POST" | "DELETE", change: { references?: string[]; items?: string[]; projects?: string[] }) {
     if (!view) return;
     try {
       fill((await send<{ entry: WorkspaceEntryView }>(op, `/api/workspace/${view.id}/links`, change)).entry);
@@ -241,6 +252,8 @@ function EntryDialog({ entry: id, onClose, onSaved, onDeleted }: DialogProps) {
   }
 
   const linkable = refs.filter((r) => !view?.links.references.includes(r.id));
+  const linkableProjects = projects.filter((p) => !view?.links.projects.includes(p.name));
+  const prefill = view ? pipelinePrefill({ ...view, notes }) : null;
   return (
     <dialog ref={ref} className="modal" aria-labelledby="entry-title" onClose={onClose}>
       <form className="modal-box flex max-h-[90vh] w-11/12 max-w-3xl flex-col gap-4 overflow-y-auto" onSubmit={(e) => void save(e)}>
@@ -305,6 +318,31 @@ function EntryDialog({ entry: id, onClose, onSaved, onDeleted }: DialogProps) {
                 ))}
               </select>
             ) : null}
+            <h3 className="text-sm font-semibold">Linked projects</h3>
+            {view.links.projects.length === 0 ? <p className="text-sm opacity-60">None yet.</p> : null}
+            <ul className="space-y-1 text-sm">
+              {view.links.projects.map((name) => (
+                <li key={name} className="flex items-center justify-between gap-2">
+                  <span className="truncate">
+                    {name}
+                    {projects.some((p) => p.name === name) ? "" : " (not on this machine)"}
+                  </span>
+                  <button type="button" className="btn btn-xs btn-ghost" onClick={() => void links("DELETE", { projects: [name] })}>
+                    Unlink
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {linkableProjects.length > 0 ? (
+              <select className="select select-sm w-full" aria-label="Link a project" value="" onChange={(e) => e.target.value && void links("POST", { projects: [e.target.value] })}>
+                <option value="">Link a project...</option>
+                {linkableProjects.map((p) => (
+                  <option key={p.name} value={p.name}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            ) : null}
             <h3 className="text-sm font-semibold">Work items made from this</h3>
             {view.links.items.length === 0 ? <p className="text-sm opacity-60">None yet.</p> : null}
             <ul className="space-y-1 text-sm">
@@ -350,8 +388,8 @@ function EntryDialog({ entry: id, onClose, onSaved, onDeleted }: DialogProps) {
       {sending && view ? (
         <NewItemDialog
           projects={projects}
-          defaultProject=""
-          prefill={pipelinePrefill({ ...view, notes })}
+          defaultProject={prefill?.project ?? ""}
+          prefill={prefill ?? undefined}
           onClose={() => setSending(false)}
           onCreated={(itemId) => {
             setSending(false);

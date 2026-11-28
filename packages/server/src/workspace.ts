@@ -26,7 +26,7 @@ const EntryBody = z
   })
   .strict();
 const ids = z.array(z.string().min(1).max(64)).max(50).optional();
-const LinkBody = z.object({ references: ids, items: ids }).strict();
+const LinkBody = z.object({ references: ids, items: ids, projects: ids }).strict();
 
 async function jsonBody<S extends z.ZodType>(c: Context, schema: S): Promise<z.output<S>> {
   const raw = await c.req.text();
