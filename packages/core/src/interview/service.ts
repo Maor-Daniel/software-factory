@@ -163,7 +163,14 @@ export class InterviewService {
     const at = now();
     const messages: Message[] = goal ? [{ id: msgId(), role: "user", text: goal, questions: [], at }] : [];
     const iv = InterviewSchema.parse({ id: newInterviewId(), entry: entry.id, agent, skills, messages, status: "thinking", created_at: at, updated_at: at });
-    await serial(this.key(iv.id), () => writeInterview(home, iv));
+    // One plan per entry: a second start (a double click, a second tab) gets the plan that is already there.
+    const existing = await serial(`${this.deps.home.root}\0interview-start\0${entry.id}`, async () => {
+      const [newest] = await listEntryInterviews(home, entry.id);
+      if (newest) return newest;
+      await serial(this.key(iv.id), () => writeInterview(home, iv));
+      return null;
+    });
+    if (existing) return this.view(existing);
     await recordEvent(home, { type: "interview.created", data: { id: iv.id, entry: iv.entry } });
     this.emit(iv);
     this.begin(iv.id);

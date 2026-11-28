@@ -1,6 +1,7 @@
 import type { WorkerView } from "@factory/core";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, api, fetchBlob, send, subscribe } from "./api";
+import { ApiError, api, fetchBlob, send } from "./api";
+import { useEvents } from "./events";
 import { Markdown } from "./MarkdownView";
 import { errorMessage } from "./skills-ui";
 import { PRESET_OPTIONS, STATUS_BADGE, STATUS_LABEL, type WorkerForm, createBody, formFor, isLive, notesWithAnswer, workerLine } from "./workers-ui";
@@ -35,22 +36,15 @@ export function Workers({ entry, notes, onSaveNotes }: { entry: string; notes: s
   useEffect(() => void load(), [load]);
 
   // The server says when a worker changes, so the list follows without asking again and again.
-  useEffect(() => {
-    const ctl = new AbortController();
-    subscribe(
-      (m) => {
-        if (m.event !== "worker.updated") return;
-        try {
-          if ((JSON.parse(m.data) as { entry?: string }).entry === entry) void load();
-        } catch {
-          // A message that is not ours to read is ignored.
-        }
-      },
-      () => undefined,
-      ctl.signal,
-    );
-    return () => ctl.abort();
-  }, [entry, load]);
+  useEvents((m) => {
+    if (m === "reconnected") return void load();
+    if (m.event !== "worker.updated") return;
+    try {
+      if ((JSON.parse(m.data) as { entry?: string }).entry === entry) void load();
+    } catch {
+      // A message that is not ours to read is ignored.
+    }
+  });
 
   async function act(op: "POST" | "DELETE", url: string) {
     setError(null);

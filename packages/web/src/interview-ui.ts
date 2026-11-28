@@ -86,3 +86,6 @@ export const formatKiB = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes
 /** What the upload button accepts, and what a person should know before picking a file. */
 export const MATERIAL_ACCEPT = ".pdf,.md,.txt,.csv,.tsv,.json";
 export const MATERIAL_HINT = "PDF, CSV, Markdown or text. For a spreadsheet or a Word file, export it as CSV or PDF first.";
+
+/** A stopped turn is kept as a failed one with this note (the core's cancel). It is the person's own doing, so the page shows it as a note, not an error. */
+export const isStopped = (iv: Pick<InterviewView, "status" | "error">): boolean => iv.status === "failed" && (iv.error ?? "").startsWith("Stopped");

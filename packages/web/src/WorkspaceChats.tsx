@@ -1,6 +1,7 @@
 import type { Chat, ChatView, WorkspaceEntryView } from "@factory/core";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, send, subscribe } from "./api";
+import { api, send } from "./api";
+import { useEvents } from "./events";
 import { FolderBrowser } from "./FolderBrowser";
 import { Markdown } from "./MarkdownView";
 import { errorMessage } from "./skills-ui";
@@ -107,25 +108,19 @@ export function Chats({ entry, directory }: { entry: string; directory: string |
 
   // The server says when a chat changes, so the list and the open thread follow without asking again and again.
   const [tick, setTick] = useState(0);
-  useEffect(() => {
-    const ctl = new AbortController();
-    subscribe(
-      (m) => {
-        if (m.event !== "chat.updated" && m.event !== "chat.deleted") return;
-        try {
-          if ((JSON.parse(m.data) as { entry?: string }).entry === entry) {
-            void load();
-            setTick((n) => n + 1);
-          }
-        } catch {
-          // A message that is not ours to read is ignored.
-        }
-      },
-      () => undefined,
-      ctl.signal,
-    );
-    return () => ctl.abort();
-  }, [entry, load]);
+  useEvents((m) => {
+    // After a gap the stream does not replay what it missed, so ask again.
+    if (m === "reconnected") return void load();
+    if (m.event !== "chat.updated" && m.event !== "chat.deleted") return;
+    try {
+      if ((JSON.parse(m.data) as { entry?: string }).entry === entry) {
+        void load();
+        setTick((n) => n + 1);
+      }
+    } catch {
+      // A message that is not ours to read is ignored.
+    }
+  });
 
   async function create() {
     setError(null);

@@ -1,6 +1,7 @@
 import type { InterviewView, WorkerView } from "@factory/core";
 import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
-import { api, send, sendForm, subscribe } from "./api";
+import { api, send, sendForm } from "./api";
+import { useEvents } from "./events";
 import {
   LIST_FIELDS,
   MATERIAL_ACCEPT,
@@ -14,6 +15,7 @@ import {
   canAnswer,
   chipsFor,
   formatKiB,
+  isStopped,
   fromList,
   openQuestions,
   readinessLine,
@@ -35,6 +37,7 @@ interface NamedRow {
 export function Interview({ entry, onWorker }: { entry: string; onWorker: () => void }) {
   const [files, setFiles] = useState<MaterialFile[]>([]);
   const [ivs, setIvs] = useState<InterviewView[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [goal, setGoal] = useState("");
@@ -43,37 +46,37 @@ export function Interview({ entry, onWorker }: { entry: string; onWorker: () => 
   const [starting, setStarting] = useState(false);
   const iv = ivs[0] ?? null;
 
-  const load = useCallback(async () => {
-    try {
-      const [f, i] = await Promise.all([api<{ files: MaterialFile[] }>(`/api/workspace/${entry}/files`), api<{ interviews: InterviewView[] }>(`/api/workspace/${entry}/interviews`)]);
-      setFiles(f.files);
-      setIvs(i.interviews);
-    } catch (err) {
-      setError(errorMessage(err));
-    }
-  }, [entry]);
-  useEffect(() => void load(), [load]);
+  // The files only change when the person adds or removes one, so a turn's update fetches the interviews alone.
+  const load = useCallback(
+    async (withFiles = false) => {
+      try {
+        const [f, i] = await Promise.all([withFiles ? api<{ files: MaterialFile[] }>(`/api/workspace/${entry}/files`) : null, api<{ interviews: InterviewView[] }>(`/api/workspace/${entry}/interviews`)]);
+        if (f) setFiles(f.files);
+        setIvs(i.interviews);
+      } catch (err) {
+        setError(errorMessage(err));
+      } finally {
+        setLoaded(true);
+      }
+    },
+    [entry],
+  );
+  useEffect(() => void load(true), [load]);
   useEffect(() => {
     api<{ inventory: { rows: NamedRow[] } }>("/api/claude").then((r) => setAgents(r.inventory.rows.filter((x) => x.kind === "agent")), () => undefined);
   }, []);
 
   // The server says when a turn ends, so the page follows without asking again and again. The page also follows when the page was reloaded mid-turn.
-  useEffect(() => {
-    const ctl = new AbortController();
-    subscribe(
-      (m) => {
-        if (m.event !== "interview.updated") return;
-        try {
-          if ((JSON.parse(m.data) as { entry?: string }).entry === entry) void load();
-        } catch {
-          // A message that is not ours to read is ignored.
-        }
-      },
-      () => undefined,
-      ctl.signal,
-    );
-    return () => ctl.abort();
-  }, [entry, load]);
+  useEvents((m) => {
+    // After a gap the stream does not replay what it missed, so ask again.
+    if (m === "reconnected") return void load();
+    if (m.event !== "interview.updated") return;
+    try {
+      if ((JSON.parse(m.data) as { entry?: string }).entry === entry) void load();
+    } catch {
+      // A message that is not ours to read is ignored.
+    }
+  });
 
   async function upload(list: FileList | null) {
     if (!list || list.length === 0) return;
@@ -89,18 +92,22 @@ export function Interview({ entry, onWorker }: { entry: string; onWorker: () => 
       setError(errorMessage(err));
     } finally {
       setUploading(false);
-      await load();
+      await load(true);
     }
   }
 
-  async function act(fn: () => Promise<unknown>) {
+  /** Runs a request, then reloads. Says whether it worked, so a caller can give back what the person typed. */
+  async function act(fn: () => Promise<unknown>, files = false): Promise<boolean> {
     setError(null);
+    let ok = true;
     try {
       await fn();
     } catch (err) {
+      ok = false;
       setError(errorMessage(err));
     }
-    await load();
+    await load(files);
+    return ok;
   }
 
   async function start() {
@@ -133,7 +140,7 @@ export function Interview({ entry, onWorker }: { entry: string; onWorker: () => 
                   {f.name} <span className="text-xs opacity-60">{formatKiB(f.bytes)}</span>
                 </span>
                 {iv ? <span className={`badge badge-sm ${seen?.read ? "badge-success" : "badge-ghost"}`}>{seen?.read ? "read" : "not read yet"}</span> : null}
-                <button type="button" className="btn btn-xs btn-ghost" aria-label={`Remove ${f.name}`} onClick={() => void act(() => send("DELETE", `/api/workspace/${entry}/files/${encodeURIComponent(f.name)}`))}>
+                <button type="button" className="btn btn-xs btn-ghost" aria-label={`Remove ${f.name}`} onClick={() => void act(() => send("DELETE", `/api/workspace/${entry}/files/${encodeURIComponent(f.name)}`), true)}>
                   Remove
                 </button>
               </li>
@@ -143,7 +150,9 @@ export function Interview({ entry, onWorker }: { entry: string; onWorker: () => 
         <p className="text-xs opacity-60">Files stay in this entry. What the coach finds in them stays on this machine only, and the brief is kept with the entry.</p>
       </div>
 
-      {iv === null ? (
+      {!loaded ? (
+        <div className="skeleton h-24 w-full" role="status" aria-label="Loading the plan" />
+      ) : iv === null ? (
         <div className="space-y-2 rounded-box border border-base-300 p-3">
           <label className="form-control">
             <span className="mb-1 block text-sm font-medium">What is the presentation about? (optional)</span>
@@ -177,15 +186,17 @@ export function Interview({ entry, onWorker }: { entry: string; onWorker: () => 
   );
 }
 
-function Session({ iv, act, onWorker }: { iv: InterviewView; act: (fn: () => Promise<unknown>) => Promise<void>; onWorker: () => void }) {
+function Session({ iv, act, onWorker }: { iv: InterviewView; act: (fn: () => Promise<unknown>) => Promise<boolean>; onWorker: () => void }) {
   const [picks, setPicks] = useState<string[]>([]);
   const [text, setText] = useState("");
+  // The answer shows at once as a bubble marked "sending" until the server has it.
+  const [sending, setSending] = useState<string | null>(null);
   const log = useRef<HTMLDivElement>(null);
   const busy = iv.status === "thinking";
   const questions = openQuestions(iv);
   useEffect(() => {
     log.current?.scrollTo({ top: log.current.scrollHeight });
-  }, [iv.messages.length, busy]);
+  }, [iv.messages.length, busy, sending]);
   // A new question starts with nothing picked.
   const lastId = iv.messages[iv.messages.length - 1]?.id;
   useEffect(() => setPicks([]), [lastId]);
@@ -193,9 +204,18 @@ function Session({ iv, act, onWorker }: { iv: InterviewView; act: (fn: () => Pro
   function submit() {
     if (!canAnswer(picks, text, busy)) return;
     const body = answerBody(picks, text);
+    const kept = { picks, text };
     setPicks([]);
     setText("");
-    void act(() => send("POST", `/api/interviews/${iv.id}/answer`, body));
+    setSending([...body.picks, body.text].filter((s) => s !== "").join("\n"));
+    void act(() => send("POST", `/api/interviews/${iv.id}/answer`, body)).then((ok) => {
+      setSending(null);
+      // A refused answer is given back, not lost.
+      if (!ok) {
+        setPicks(kept.picks);
+        setText((cur) => (cur === "" ? kept.text : cur));
+      }
+    });
   }
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -215,6 +235,12 @@ function Session({ iv, act, onWorker }: { iv: InterviewView; act: (fn: () => Pro
                 <div className={`chat-bubble max-w-full whitespace-pre-wrap break-words text-sm ${m.role === "user" ? "chat-bubble-primary" : ""}`}>{m.text}</div>
               </div>
             ))}
+            {sending !== null ? (
+              <div className="chat chat-end">
+                <div className="chat-bubble chat-bubble-primary max-w-full whitespace-pre-wrap break-words text-sm opacity-70">{sending}</div>
+                <div className="chat-footer text-xs opacity-60">Sending...</div>
+              </div>
+            ) : null}
             {busy ? (
               <div className="chat chat-start" role="status">
                 <div className="chat-bubble flex items-center gap-2 text-sm">
@@ -225,7 +251,14 @@ function Session({ iv, act, onWorker }: { iv: InterviewView; act: (fn: () => Pro
             ) : null}
           </div>
 
-          {iv.status === "failed" ? (
+          {isStopped(iv) ? (
+            <div role="status" className="flex items-center justify-between gap-2 rounded-box bg-base-200 px-3 py-2 text-sm">
+              <span className="min-w-0 break-words">Stopped. Your answer is kept.</span>
+              <button type="button" className="btn btn-xs" onClick={() => void act(() => send("POST", `/api/interviews/${iv.id}/retry`))}>
+                Continue
+              </button>
+            </div>
+          ) : iv.status === "failed" ? (
             <div role="alert" className="alert alert-error flex items-start justify-between gap-2 py-2 text-sm">
               <span className="min-w-0 break-words">{iv.error}</span>
               <button type="button" className="btn btn-xs" onClick={() => void act(() => send("POST", `/api/interviews/${iv.id}/retry`))}>
@@ -295,7 +328,7 @@ function Session({ iv, act, onWorker }: { iv: InterviewView; act: (fn: () => Pro
   );
 }
 
-function BriefCard({ iv, act }: { iv: InterviewView; act: (fn: () => Promise<unknown>) => Promise<void> }) {
+function BriefCard({ iv, act }: { iv: InterviewView; act: (fn: () => Promise<unknown>) => Promise<boolean> }) {
   const { brief, readiness } = iv;
   const busy = iv.status === "thinking";
   const save = (key: keyof typeof brief, value: string) => {

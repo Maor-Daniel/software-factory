@@ -47,3 +47,12 @@ describe("interview ui", () => {
     expect(formatKiB(2048)).toBe("2 KiB");
   });
 });
+
+describe("isStopped", () => {
+  it("tells a stop from a failure", async () => {
+    const { isStopped } = await import("../src/interview-ui");
+    expect(isStopped({ status: "failed", error: "Stopped. Your answer is kept, and you can retry" })).toBe(true);
+    expect(isStopped({ status: "failed", error: "Claude Code took too long" })).toBe(false);
+    expect(isStopped({ status: "idle", error: null })).toBe(false);
+  });
+});
