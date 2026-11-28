@@ -167,14 +167,13 @@ describe("a Lavish board in a plan scout's brief", () => {
   const lavish = { name: "lavish", description: "Turn complex or visual agent responses into reviewable pages." };
   const other = { name: "skill-creator", description: null };
 
-  it("tells the scout to open the board as well as arm it, and to put the address in its decision", () => {
+  it("tells the scout to open the board, not wait on it, and to put the address in its done status", () => {
     const { specText } = buildBrief({ item: item({ skills: ["lavish"] }), role: "plan", references: [], skills: [lavish], plan: null });
     expect(specText).toContain("### Showing the plan on a Lavish board");
-    expect(specText).toContain("open the board as well as arming it");
     expect(specText).toContain("`lavish-axi <the html file>`");
-    expect(specText).toContain("before you arm the board");
     expect(specText).toContain("Never run `lavish-axi poll` yourself");
-    expect(specText).toContain("Put that address in the needs-decision status");
+    expect(specText).toContain("do not write a needs-decision status for it");
+    expect(specText).toContain("Put the address in your done status");
   });
 
   it("says nothing about a board unless the lavish skill was asked for", () => {

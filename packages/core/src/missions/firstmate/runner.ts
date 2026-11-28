@@ -269,15 +269,22 @@ export class FirstmateRunner implements MissionRunner {
   }
 
   /** Create firstmate's directories and switches. Safe to run before every dispatch. */
-  private async prepareHome(permissionMode: "auto" | "skip-permissions"): Promise<void> {
+  private async prepareHome(): Promise<void> {
     for (const dir of ["state", "data", "config", "projects"]) await mkdir(path.join(this.fmHome, dir), { recursive: true });
     await mkdir(this.tmux, { recursive: true, mode: 0o700 });
     // config/fleet-ledger is a presence flag that turns the ledger on.
     await writeFile(path.join(this.fmHome, "config", "fleet-ledger"), "");
-    const modeFile = path.join(this.fmHome, "config", "claude-permission-mode");
-    if (permissionMode === "auto") await writeFile(modeFile, "auto\n");
-    else await rm(modeFile, { force: true });
     await keepBacklogManual(this.fmHome);
+  }
+
+  /**
+   * firstmate reads this file once per spawn. A scout only reads, so it never gets Claude's prompts (bypass = no file); a build worker gets the configured mode.
+   * Callers hold the spawn lock, so another dispatch cannot change the file between this write and the spawn that reads it.
+   */
+  private async setPermissionMode(role: DispatchRequest["role"], mode: "auto" | "skip-permissions"): Promise<void> {
+    const modeFile = path.join(this.fmHome, "config", "claude-permission-mode");
+    if (role === "build" && mode === "auto") await writeFile(modeFile, "auto\n");
+    else await rm(modeFile, { force: true });
   }
 
   /**
@@ -344,7 +351,7 @@ export class FirstmateRunner implements MissionRunner {
       throw new FactoryError("missions-unavailable", `Missions cannot start: ${blocking.map((c) => c.detail).join("; ")}`);
     }
 
-    await this.prepareHome(settings.missions.permission_mode);
+    await this.prepareHome();
     const projectDir = await this.ensureProjectClone(req.project);
     if (req.role === "build") await this.gate?.ensure(req.project, projectDir);
     const base = ["--base-branch", req.project.default_branch];
@@ -363,11 +370,14 @@ export class FirstmateRunner implements MissionRunner {
     await writeFile(briefFile, fillBrief(await readFile(briefFile, "utf8"), req.taskText, req.specText));
 
     try {
-      const spawned = await this.scripts.spawn(
+      const spawnArgs =
         req.role === "plan"
           ? [req.task, projectDir, "--scout", "--harness", harness, ...base]
-          : [req.task, projectDir, "--mode", MODE_ARG[req.project.delivery_mode], "--yolo", "off", "--harness", harness, ...base],
-      );
+          : [req.task, projectDir, "--mode", MODE_ARG[req.project.delivery_mode], "--yolo", "off", "--harness", harness, ...base];
+      const spawned = await serial(`${this.fmHome}\0spawn`, async () => {
+        await this.setPermissionMode(req.role, settings.missions.permission_mode);
+        return this.scripts.spawn(spawnArgs);
+      });
       return { task: req.task, ...spawned };
     } catch (err) {
       // A refused spawn leaves its launch brief behind, so a folder this call made is cleared for the next try.

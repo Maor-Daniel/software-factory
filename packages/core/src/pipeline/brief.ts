@@ -74,15 +74,15 @@ function referencesSection(refs: BriefReference[]): string {
 }
 
 /**
- * firstmate's brief tells a scout to arm a Lavish board, and arming only starts a listener: nothing is shown until the page is opened, so a scout
- * that follows it to the letter never gives the captain a page to open. This says the missing step. It is only said when the lavish skill was asked for.
+ * firstmate's brief tells a scout to arm a Lavish board and wait on it with a needs-decision, and the plan still needs "Approve plan" after that:
+ * two reviews of one plan. The Approve plan button is the one review, so the scout opens the board for the captain to read and then reports done.
  */
 function lavishSection(): string {
   return [
     "### Showing the plan on a Lavish board",
-    "If you present your plan on a Lavish board, open the board as well as arming it. Arming only starts a listener, and nothing is shown to the captain until the page is opened.",
-    "Run `lavish-axi <the html file>` once, before you arm the board. It starts the review page and prints its address. Never run `lavish-axi poll` yourself.",
-    "Put that address in the needs-decision status you write for the board, so the captain can open it.",
+    "If you present your plan on a Lavish board, only open it: run `lavish-axi <the html file>` once. It starts the review page and prints its address. Never run `lavish-axi poll` yourself.",
+    "Do not arm the board and do not write a needs-decision status for it. The captain reviews the plan with the Approve plan button, which is the only review.",
+    "Put the address in your done status, then stop.",
   ].join("\n") + "\n";
 }
 
