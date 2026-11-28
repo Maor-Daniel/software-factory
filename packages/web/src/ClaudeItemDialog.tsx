@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, send } from "./api";
 import { KIND_LABEL, itemUrl, patchLines } from "./claude-ui";
 import { MarkdownEditor } from "./MarkdownView";
+import { SecurityPanel } from "./SecurityPanel";
 import { STATE, errorMessage, formatBytes } from "./skills-ui";
 
 interface Props {
@@ -12,7 +13,7 @@ interface Props {
   notify(kind: "success" | "error", text: string): void;
 }
 
-type Tab = "content" | "account" | "changes";
+type Tab = "content" | "account" | "changes" | "security";
 
 /** What each state means for this file, in words that say which way a decision goes. */
 const STATE_HELP: Partial<Record<NonNullable<AccountDetail["row"]["state"]>, string>> = {
@@ -144,6 +145,9 @@ export function ClaudeItemDialog({ id, onClose, onChanged, notify }: Props) {
                   Differences
                 </TabButton>
               ) : null}
+              <TabButton id="security" tab={tab} setTab={setTab}>
+                Security
+              </TabButton>
             </div>
 
             <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
@@ -162,6 +166,7 @@ export function ClaudeItemDialog({ id, onClose, onChanged, notify }: Props) {
                 )
               ) : null}
               {tab === "changes" && detail.patch ? <Patch patch={detail.patch} /> : null}
+              {tab === "security" ? <SecurityPanel url={`/api/claude/item/security-review?id=${encodeURIComponent(id)}`} postBody={{ id }} /> : null}
             </div>
 
             {error ? (

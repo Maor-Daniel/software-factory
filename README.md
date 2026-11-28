@@ -75,6 +75,15 @@ Adding skills:
   It uses a shallow `git clone` over https only, with no password prompt and no repository hook, into a temporary folder that is removed afterwards.
   Only github.com is accepted, nothing is installed or run, and a skill that already exists, has no valid `SKILL.md`, has a link inside it or has a secret in it is skipped with the reason.
 
+Security review:
+
+- A skill, or an agent or other Markdown file of the Claude account, can be reviewed for risks such as hidden instructions, remote code execution, destructive actions, credential access and obfuscation.
+  A review is run on request from the dialog (one at a time), and the last result is kept and marked stale once the files change.
+- The local Claude Code reads the files (same sign-in and no-tools setup as Describe it), and the factory adds its own pattern scan, which needs no model.
+  The verdict is safe, caution or unsafe, and it is lifted to caution when the pattern scan finds something, a file was too large or binary to send, or nothing was reviewed.
+  Files that were not sent are listed as coverage gaps.
+- The model is `skills.security_model` in `config/settings.yaml` (default `sonnet`).
+
 How the factory treats what it finds in a skill folder:
 
 - Skills it installed are tracked by content hash, so an edit made outside the factory shows up as drift.
