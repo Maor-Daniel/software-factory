@@ -2,6 +2,7 @@ import path from "node:path";
 import {
   ActivityService,
   ClaudeLoginReader,
+  ChatService,
   WorkerService,
   claudeConfigDir,
   type FactoryHome,
@@ -86,6 +87,8 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
   });
   // A worker the last run left running has no process any more.
   await workers.reconcile();
+  const chats = new ChatService({ home: opts.home, publish: (e) => hub.publish({ type: e.type, data: e.data }) });
+  await chats.reconcile();
 
   const firstMate = new FirstMateService({ home: opts.home, primary: runner.primary, scripts: runner.scripts, keeper, runner });
   const supervisor = new MissionSupervisor({
@@ -126,6 +129,7 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
     gateSetup: projectGate,
     activity,
     workers,
+    chats,
     supervisorStatus: () => supervisor.status(),
     firstMate,
   });
@@ -148,6 +152,7 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
     close: async () => {
       // Workers are Claude Code processes of their own, so they are ended with the server.
       await workers.shutdown();
+      await chats.shutdown();
       await new Promise<void>((resolve) => {
         keeper.stop();
         supervisor.stop();

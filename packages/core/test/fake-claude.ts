@@ -2,7 +2,7 @@ import { chmod, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { readFixture } from "./fixtures";
 
-export type FakeMode = "ok" | "secret-result" | "secret-file" | "no-result" | "error" | "hang";
+export type FakeMode = "ok" | "secret-result" | "secret-file" | "no-result" | "error" | "hang" | "denied";
 
 /**
  * A stand-in for `claude -p`. It replays the captured stream, writes the files the mode calls for into its working folder, and records its arguments.
@@ -28,6 +28,7 @@ else {
   if (mode === "secret-file") { fs.writeFileSync("email.md", "Hello\\n"); fs.writeFileSync("leak.md", "key " + KEY + "\\n"); fs.writeFileSync("blob.bin", Buffer.from([0, 1, 2, 3])); }
   if (mode === "secret-result") last.result = "the key is " + KEY;
   if (mode === "error") { last.is_error = true; last.subtype = "error_max_turns"; }
+  if (mode === "denied") last.permission_denials = [{ tool_name: "Bash", tool_input: { command: "npm test" } }];
   if (mode !== "no-result") out(JSON.stringify(last));
   process.exit(mode === "no-result" ? 1 : 0);
 }

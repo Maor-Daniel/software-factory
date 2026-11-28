@@ -4,6 +4,7 @@ import { ApiError, api, send } from "./api";
 import { MarkdownEditor } from "./MarkdownView";
 import { NewItemDialog } from "./NewItemDialog";
 import { Workers } from "./Workers";
+import { Chats, WorkingFolder } from "./WorkspaceChats";
 import { browserLocal, hashParam } from "./search-ui";
 import { errorMessage } from "./skills-ui";
 import { DEFAULT_PREFS, STATUS_LABEL, STATUS_OPTIONS, type WorkspacePrefs, filterEntries, loadPrefs, pipelinePrefill, savePrefs } from "./workspace-ui";
@@ -339,6 +340,17 @@ function EntryDialog({ entry: id, onClose, onSaved, onDeleted }: DialogProps) {
             </ul>
           </section>
         ) : null}
+
+        {view ? (
+          <WorkingFolder
+            entry={view}
+            onChanged={(e) => {
+              fill(e);
+              onSaved(e);
+            }}
+          />
+        ) : null}
+        {view ? <Chats entry={view.id} directory={view.directory ?? null} /> : null}
 
         {view ? (
           <Workers

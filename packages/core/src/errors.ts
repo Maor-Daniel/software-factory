@@ -51,6 +51,10 @@ export type ErrorCode =
   | "worker-unavailable"
   | "worker-conflict"
   | "pull-not-found"
+  | "chat-not-found"
+  | "chat-invalid"
+  | "chat-unavailable"
+  | "chat-conflict"
   | "search-invalid";
 
 /** Every error the core raises on purpose carries a stable code so the CLI and API can map it. */

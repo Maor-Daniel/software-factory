@@ -6,6 +6,7 @@ import {
   ActivityService,
   ChangesService,
   ClaudeLoginReader,
+  ChatService,
   WorkerService,
   DecisionSchema,
   type CloneFn,
@@ -90,6 +91,7 @@ import { bearerAuth, hostOriginGuard } from "./guard";
 import { jsonBodyLimit, securityHeaders } from "./headers";
 import { registerReferenceRoutes } from "./references";
 import { registerSystemRoutes } from "./system";
+import { registerChatRoutes } from "./chats";
 import { registerWorkerRoutes } from "./workers";
 import { registerWorkspaceRoutes } from "./workspace";
 import { serveWeb } from "./static";
@@ -127,6 +129,8 @@ export interface AppOptions {
   firstMate?: FirstMateService;
   /** Runs workers in workspace entries. Defaults to Claude Code on this machine. Tests give one with a stand-in program. */
   workers?: WorkerService;
+  /** Chats in workspace entries. Defaults to Claude Code on this machine. Tests give one with a stand-in program. */
+  chats?: ChatService;
   version?: string;
   /** Where to look for the outside tools whose versions are pinned. Tests point it at stand-ins. */
   tools?: DetectOptions;
@@ -158,6 +162,9 @@ const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503>> = {
   "worker-not-found": 404,
   "worker-conflict": 409,
   "worker-unavailable": 503,
+  "chat-not-found": 404,
+  "chat-conflict": 409,
+  "chat-unavailable": 503,
   "account-not-found": 404,
   "account-exists": 409,
   "account-conflict": 409,
@@ -291,6 +298,7 @@ export function createApp(opts: AppOptions): Hono {
   const workers =
     opts.workers ??
     new WorkerService({ home, account, globalSkillsDir: ctx.globalDir, login: claude.login, publish: (e) => hub.publish({ type: e.type, data: e.data }) });
+  const chats = opts.chats ?? new ChatService({ home, publish: (e) => hub.publish({ type: e.type, data: e.data }) });
   const app = new Hono();
 
   app.use("*", securityHeaders());
@@ -402,8 +410,9 @@ export function createApp(opts: AppOptions): Hono {
   });
 
   registerReferenceRoutes(app, { home, capture: opts.captureScreenshot });
-  registerWorkspaceRoutes(app, { home, workers });
+  registerWorkspaceRoutes(app, { home, workers, chats });
   registerWorkerRoutes(app, { workers });
+  registerChatRoutes(app, { chats });
 
   // ---- skills ---------------------------------------------------------------
   const scopeOf = (c: Context): SkillScope => {

@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { readFile, readdir, rm } from "node:fs/promises";
+import { readFile, readdir, realpath, rm, stat } from "node:fs/promises";
+import path from "node:path";
 import { parse, stringify } from "yaml";
 import { z } from "zod";
 import { FactoryError } from "../errors";
@@ -23,6 +24,8 @@ export const WorkspaceEntrySchema = z.object({
   // No longer asked for. An entry written before that keeps the one it has, and the API still accepts it.
   kind: z.enum(WORKSPACE_KINDS).optional(),
   title: z.string().min(1).max(200),
+  /** A folder on this machine that chats and Claude Code started from the entry work in. The real path, so a link cannot move it later. */
+  directory: z.string().min(1).max(4096).optional(),
   status: z.enum(WORKSPACE_STATUSES).default("open"),
   tags: z.array(z.string().min(1)).default([]),
   links: z
@@ -130,8 +133,25 @@ async function checkLinks(home: FactoryHome, links: { references: string[]; item
   }
 }
 
+/** A working folder must be a real folder that exists now. It is stored as its real path, and the top of the disk is refused. */
+async function cleanDirectory(input: string): Promise<string> {
+  const given = input.trim();
+  if (given === "" || !path.isAbsolute(given)) throw invalid("The working folder must be a full path, such as /Users/you/project");
+  let real: string;
+  try {
+    real = await realpath(given);
+    if (!(await stat(real)).isDirectory()) throw new Error("not a folder");
+  } catch {
+    throw invalid(`That is not a folder that exists: ${given}`);
+  }
+  if (real === path.parse(real).root) throw invalid("Choose a folder, not the whole disk");
+  return real;
+}
+
 export interface WorkspaceInput {
   title?: string;
+  /** The working folder. Null takes it away. */
+  directory?: string | null;
   kind?: string;
   status?: string;
   tags?: unknown;
@@ -147,6 +167,7 @@ export async function createWorkspaceEntry(home: FactoryHome, input: WorkspaceIn
     id: `n-${randomBytes(4).toString("hex")}`,
     ...(input.kind !== undefined ? { kind: cleanEnum(input.kind, WORKSPACE_KINDS, "other", "kind") } : {}),
     title: cleanTitle(input.title),
+    ...(typeof input.directory === "string" ? { directory: await cleanDirectory(input.directory) } : {}),
     status: cleanEnum(input.status, WORKSPACE_STATUSES, "open", "status"),
     tags: cleanTags(input.tags),
     created_at: now,
@@ -169,6 +190,7 @@ export async function updateWorkspaceEntry(home: FactoryHome, id: string, patch:
     const next = WorkspaceEntrySchema.parse({
       ...current,
       ...(patch.title !== undefined ? { title: cleanTitle(patch.title) } : {}),
+      ...(patch.directory !== undefined ? { directory: patch.directory === null ? undefined : await cleanDirectory(patch.directory) } : {}),
       ...(patch.kind !== undefined ? { kind: cleanEnum(patch.kind, WORKSPACE_KINDS, current.kind ?? "other", "kind") } : {}),
       ...(patch.status !== undefined ? { status: cleanEnum(patch.status, WORKSPACE_STATUSES, current.status, "status") } : {}),
       ...(patch.tags !== undefined ? { tags: cleanTags(patch.tags) } : {}),
