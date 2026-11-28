@@ -5,7 +5,7 @@ import { CodeText } from "./CodeText";
 import { EnableRealWorkersDialog } from "./EnableRealWorkersDialog";
 import { GatePanel } from "./GatePanel";
 import { Markdown } from "./MarkdownView";
-import { SCREEN_POLL_MS, STAGE_ORDER, STAGE_TITLE, STATUS, canRestartPlan, deleteWarning, isConsentError, onItemEvents, reflowScreenText, safeBoardUrl, safePrUrl, waitsForDecision } from "./pipeline-ui";
+import { SCREEN_POLL_MS, STAGE_ORDER, STAGE_TITLE, STATUS, canContinue, canRestartPlan, continueHint, deleteWarning, isConsentError, onItemEvents, reflowScreenText, safeBoardUrl, safePrUrl, waitsForDecision } from "./pipeline-ui";
 import { errorMessage } from "./skills-ui";
 
 type Tab = "pipeline" | "plan" | "gate" | "activity";
@@ -30,6 +30,7 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
   const [rejecting, setRejecting] = useState<StageId | null>(null);
   const [reason, setReason] = useState("");
   const [message, setMessage] = useState("");
+  const [changes, setChanges] = useState("");
   const [peek, setPeek] = useState<string | null>(null);
   const [peeking, setPeeking] = useState(false);
   // What the worker wrote, when it is waiting for a decision. Undefined until it has been asked for.
@@ -259,6 +260,7 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
                 {view ? <span className="badge badge-ghost">{view.item.project}</span> : null}
                 {cur && current ? <span className={`badge ${STATUS[cur.status].cls}`}>{STAGE_TITLE[current]}: {STATUS[cur.status].text}</span> : null}
                 {state && current === null ? <span className="badge badge-soft badge-success">Merged</span> : null}
+                {state && state.round > 1 ? <span className="badge badge-soft badge-info">Round {state.round}</span> : null}
                 {state?.stopped ? <span className="badge badge-soft badge-error">Stopped</span> : null}
                 {pr ? (
                   <a className="link link-primary" href={pr} target="_blank" rel="noopener noreferrer">
@@ -355,6 +357,23 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
                           </div>
                         )}
                       </div>
+                    ) : null}
+
+                    {canContinue(state.stages.merge.status, state.stopped) ? (
+                      <section aria-labelledby="continue-title" className="space-y-3 rounded-box border border-base-300 p-4">
+                        <h3 id="continue-title" className="font-semibold">Ask for changes</h3>
+                        <p className="text-sm opacity-80">{continueHint(state.stages.merge.status)}</p>
+                        <textarea className="textarea h-20 w-full text-sm" aria-label="What should change" value={changes} maxLength={4000} onChange={(e) => setChanges(e.target.value)} placeholder="For example: rename the button to Save, and add a test for the empty case" />
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          disabled={busy || changes.trim() === ""}
+                          onClick={() => void act("Changes requested", async () => { await send("POST", `${base}/continue`, { text: changes }); setChanges(""); })}
+                        >
+                          {busy ? <span className="loading loading-spinner loading-xs" /> : null}
+                          Ask for changes
+                        </button>
+                      </section>
                     ) : null}
 
                     {rejected ? (
@@ -550,6 +569,8 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
                               <b>{STAGE_TITLE[e.stage]}</b> {e.decision}
                               {e.reason ? <span className="opacity-70">: {e.reason}</span> : null}
                             </>
+                          ) : e.type === "round.started" ? (
+                            <b>Round {e.round} started</b>
                           ) : (
                             <span className="opacity-80">{e.text}</span>
                           )}

@@ -191,7 +191,7 @@ export function appendStageEventsSerial(home: FactoryHome, item: WorkItem, input
 
 // ---- files kept next to the item ----------------------------------------------------------------------------------
 
-export type ItemFile = "brief.md" | "plan.md" | "gate.json";
+export type ItemFile = "brief.md" | "plan.md" | "gate.json" | `requests/${number}.md`;
 
 export async function writeItemFile(home: FactoryHome, item: WorkItem, name: ItemFile, text: string): Promise<void> {
   await atomicWrite(path.join(itemDir(home, item), name), text);

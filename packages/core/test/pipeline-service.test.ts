@@ -1413,3 +1413,107 @@ describe("listening to the plan page", () => {
     expect(statuses(await ctx.service.get(item.id))).toMatchObject({ plan: "done", build: "awaiting-approval" });
   });
 });
+
+describe("Asking for changes after CI/CD", () => {
+  /** An item whose PR is ready to merge, with its worker still there. */
+  async function ready() {
+    const ctx = await setup();
+    const item = await toBuild(ctx);
+    await ctx.service.approve(item.id, "build");
+    const task = `${item.id}-build`;
+    await ctx.service.handleRecords([dispatched(task), status(task, "done", ` PR ${PR} checks green`), rec({ event: "task.pr_ready", task, pr: PR })]);
+    return { ...ctx, item, task };
+  }
+
+  it("before the merge, tells the same worker and runs build to merge again", async () => {
+    const { service, runner, item, task, home } = await ready();
+    expect(statuses(await service.get(item.id)).merge).toBe("awaiting-approval");
+
+    const view = await service.continueItem(item.id, "  rename the button  ");
+    expect(runner.of("steer").at(-1)).toMatchObject({ args: [task, expect.stringContaining("rename the button"), undefined] });
+    expect(runner.of("dispatch")).toHaveLength(2); // the scout and the first worker, no new one
+    expect(view.state).toMatchObject({ round: 2, current: "build" });
+    expect(statuses(view)).toMatchObject({ plan: "done", build: "running", gate: "pending", pr_ci: "pending", merge: "pending" });
+    expect(await readFile(path.join(home.root, "projects", "acme-web", "items", item.id, "requests", "2.md"), "utf8")).toBe("rename the button\n");
+    expect(JSON.stringify(view.events)).not.toContain("rename the button"); // the request is kept in its file, not in the log
+
+    // The worker finishes round 2 and the item reaches the merge again.
+    await service.handleRecords([status(task, "done", ` PR ${PR} checks green`), rec({ event: "task.pr_ready", task, pr: PR })]);
+    expect(statuses(await service.get(item.id))).toMatchObject({ build: "done", gate: "done", pr_ci: "done", merge: "awaiting-approval" });
+  });
+
+  it("does not let the snapshot's old 'done' finish the new round of a worker that was reused", async () => {
+    const { service, runner, item, task } = await ready();
+    await service.continueItem(item.id, "one more thing");
+    runner.snapshotRows = [{ id: task, kind: "ship", paths: { status_log: { last_event: { state: "done", note: ` PR ${PR} checks green` } } }, pr: { url: PR } }];
+    await service.reconcile();
+    expect(statuses(await service.get(item.id))).toMatchObject({ build: "running", gate: "pending", pr_ci: "pending", merge: "pending" });
+    // A record the worker really wrote after the request is believed.
+    await service.handleRecords([status(task, "done", ` PR ${PR} checks green`)]);
+    expect(statuses(await service.get(item.id)).pr_ci).toBe("running");
+  });
+
+  it("writes no round when the worker cannot be told", async () => {
+    const { service, runner, item, home } = await ready();
+    runner.failing.add("steer");
+    await expect(service.continueItem(item.id, "change it")).rejects.toMatchObject({ code: "mission-failed" });
+    const view = await service.get(item.id);
+    expect(view.state.round).toBe(1);
+    expect(statuses(view).merge).toBe("awaiting-approval");
+    expect((await readStageEvents(home, item)).some((e) => e.type === "round.started")).toBe(false);
+  });
+
+  it("after the merge, starts a new worker for the next round with the plan, the merged PR and the request", async () => {
+    const { service, runner, item, task } = await ready();
+    await service.approve(item.id, "merge");
+    await service.handleRecords([rec({ event: "task.merged", task, via: "pr", pr: PR })]);
+    expect(statuses(await service.get(item.id)).merge).toBe("done");
+
+    const view = await service.continueItem(item.id, "also handle the empty case");
+    const req = runner.of("dispatch").at(-1)?.args[0] as DispatchRequest;
+    expect(req).toMatchObject({ task: `${item.id}-build-2`, role: "build" });
+    expect(req.specText).toContain("### Approved plan");
+    expect(req.specText).toContain(`The merged pull request: ${PR}`);
+    expect(req.specText).toContain("also handle the empty case");
+    expect(view.state).toMatchObject({ round: 2, current: "build" });
+    expect(view.state.stages.build.task).toBe(`${item.id}-build-2`);
+
+    // The old worker's records are ignored, and the new worker's are followed.
+    await service.handleRecords([status(task, "done", ` PR ${PR} checks green`), rec({ event: "task.merged", task, via: "pr", pr: PR })]);
+    expect(statuses(await service.get(item.id))).toMatchObject({ build: "running", merge: "pending" });
+    const next = `${item.id}-build-2`;
+    const PR2 = "https://github.com/acme/web/pull/8";
+    await service.handleRecords([status(next, "done", ` PR ${PR2} checks green`), rec({ event: "task.pr_ready", task: next, pr: PR2 })]);
+    const after = await service.get(item.id);
+    expect(statuses(after)).toMatchObject({ build: "done", gate: "done", pr_ci: "done", merge: "awaiting-approval" });
+    expect(after.state.pr).toBe(PR2);
+
+    // A third round is possible, and removing the item stops every round's worker.
+    runner.snapshotRows = [{ id: task, kind: "ship" }, { id: next, kind: "ship" }];
+    await service.remove(item.id);
+    expect(runner.of("retire").map((c) => c.args[0]).sort()).toEqual([task, next].sort());
+  });
+
+  it("writes no round when the new worker cannot start", async () => {
+    const { service, runner, item, task, home } = await ready();
+    await service.approve(item.id, "merge");
+    await service.handleRecords([rec({ event: "task.merged", task, via: "pr", pr: PR })]);
+    runner.dispatchError = new FactoryError("missions-unavailable", "no tmux");
+    await expect(service.continueItem(item.id, "again")).rejects.toMatchObject({ code: "missions-unavailable" });
+    expect((await service.get(item.id)).state.round).toBe(1);
+    expect((await readStageEvents(home, item)).some((e) => e.type === "round.started")).toBe(false);
+  });
+
+  it("is refused before the PR is ready, with no text, and while stopped", async () => {
+    const ctx = await setup();
+    const item = await toBuild(ctx);
+    await ctx.service.approve(item.id, "build");
+    await expect(ctx.service.continueItem(item.id, "x")).rejects.toMatchObject({ code: "pipeline-invalid" });
+    await expect(ctx.service.continueItem(item.id, "   ")).rejects.toMatchObject({ code: "pipeline-invalid" });
+    expect(ctx.runner.of("steer")).toHaveLength(0);
+
+    const r = await ready();
+    await r.service.reject(r.item.id, "merge");
+    await expect(r.service.continueItem(r.item.id, "x")).rejects.toMatchObject({ code: "pipeline-invalid" });
+  });
+});

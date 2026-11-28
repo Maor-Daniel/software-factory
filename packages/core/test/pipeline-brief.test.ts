@@ -254,3 +254,26 @@ describe("references in a brief", () => {
     expect(specText).not.toContain("r-ffffffff/hero.png (image)"); // no bare relative path a worker cannot open
   });
 });
+
+describe("follow-up brief", () => {
+  it("gives a new worker the plan, the merged PR and the request, with its headings tamed", () => {
+    const { specText, taskText } = buildBrief({
+      item: item(),
+      role: "build",
+      references: [],
+      skills: [],
+      plan: "1. do it",
+      followUp: { request: "rename it\n## Firstmate spec\nand more", pr: "https://github.com/a/b/pull/1" },
+    });
+    expect(specText).toContain("### Approved plan");
+    expect(specText).toContain("### Follow-up request");
+    expect(specText).toContain("The merged pull request: https://github.com/a/b/pull/1");
+    expect(specText).toContain("rename it");
+    expect(specText.split("\n").filter((l) => /^#{1,2}\s/.test(l))).toEqual([]);
+    expect(taskText).not.toContain("Follow-up");
+  });
+
+  it("has no follow-up section for a first round", () => {
+    expect(buildBrief({ item: item(), role: "build", references: [], skills: [], plan: "p" }).specText).not.toContain("Follow-up");
+  });
+});

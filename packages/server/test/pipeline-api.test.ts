@@ -140,6 +140,7 @@ describe("items API", () => {
       ["POST", "/api/items/w-00000000/plan/restart"],
       ["POST", "/api/items/w-00000000/approve"],
       ["POST", "/api/items/w-00000000/steer"],
+      ["POST", "/api/items/w-00000000/continue"],
       ["GET", "/api/items/w-00000000/peek"],
       ["GET", "/api/items/w-00000000/report"],
       ["GET", "/api/items/w-00000000/board"],
@@ -252,6 +253,26 @@ describe("items API", () => {
     expect((await call("POST", `/api/items/${id}/reopen`, { stage: "nonsense" })).status).toBe(400);
     expect((await call("POST", `/api/items/${id}/reopen`, {})).status).toBe(400);
     expect((await call("POST", `/api/items/${id}/reopen`, undefined, false)).status).toBe(401);
+  });
+
+  it("asks for changes after the PR is ready, and refuses before", async () => {
+    const id = (await call("POST", "/api/items", NEW)).json.item.id as string;
+    await call("POST", `/api/items/${id}/start`);
+    await pipeline.handleRecords([rec({ event: "task.status", task: `${id}-plan`, state: "done", key: null, text: " " })]);
+    await call("POST", `/api/items/${id}/approve`, { stage: "build" });
+    expect((await call("POST", `/api/items/${id}/continue`, { text: "also add tests" })).status).toBe(409); // still building
+
+    await pipeline.handleRecords([rec({ event: "task.pr_ready", task: `${id}-build`, pr: PR })]);
+    expect((await call("POST", `/api/items/${id}/continue`, {})).status).toBe(400);
+    expect((await call("POST", `/api/items/${id}/continue`, { text: "   " })).status).toBe(400);
+    expect((await call("POST", `/api/items/${id}/continue`, { text: "x".repeat(5000) })).status).toBe(400);
+    expect((await call("POST", `/api/items/${id}/continue`, { text: "hi" }, false)).status).toBe(401);
+
+    const res = await call("POST", `/api/items/${id}/continue`, { text: "rename the button" });
+    expect(res.status).toBe(200);
+    expect(res.json.state).toMatchObject({ round: 2, current: "build" });
+    expect(res.json.state.stages.build.status).toBe("running");
+    expect(runner.of("steer").at(-1)?.args[0]).toBe(`${id}-build`);
   });
 
   it("steers, peeks and controls the worker that is running", async () => {

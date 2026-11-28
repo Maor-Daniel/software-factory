@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../src/api";
-import { canRestartPlan, deleteWarning, filterItemsByTitle, isConsentError, reflowScreenText, safeBoardUrl, waitsForDecision } from "../src/pipeline-ui";
+import { canContinue, canRestartPlan, deleteWarning, filterItemsByTitle, isConsentError, reflowScreenText, safeBoardUrl, waitsForDecision } from "../src/pipeline-ui";
 
 describe("isConsentError", () => {
   it("is true for the answer the server gives when real workers are off", () => {
@@ -178,5 +178,14 @@ describe("filterItemsByTitle", () => {
   it("returns nothing when no title matches, and does not look at other fields", () => {
     expect(filterItemsByTitle(items, "zzz")).toEqual([]);
     expect(filterItemsByTitle(items, "needle")).toEqual([]);
+  });
+});
+
+describe("canContinue", () => {
+  it("allows asking for changes once the PR is ready to merge or merged, and not while stopped", () => {
+    expect(canContinue("awaiting-approval", false)).toBe(true);
+    expect(canContinue("done", false)).toBe(true);
+    expect(canContinue("done", true)).toBe(false);
+    for (const s of ["pending", "running", "needs-human", "failed", undefined] as const) expect(canContinue(s, false)).toBe(false);
   });
 });

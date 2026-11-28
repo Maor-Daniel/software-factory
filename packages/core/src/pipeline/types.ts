@@ -50,6 +50,8 @@ export const StageEventSchema = z.discriminatedUnion("type", [
     reason: z.string().max(500).optional(),
   }),
   z.object({ ts: z.string(), type: z.literal("note"), text: z.string().max(500) }),
+  /** The person asked for more changes after CI/CD. Build, Gate, PR & CI and Merge run again as this round. The request text is kept in requests/<round>.md. */
+  z.object({ ts: z.string(), type: z.literal("round.started"), round: z.number().int().min(2), task: z.string() }),
 ]);
 export type StageEvent = z.infer<typeof StageEventSchema>;
 
@@ -57,7 +59,8 @@ export type StageEvent = z.infer<typeof StageEventSchema>;
 export type StageEventInput =
   | Omit<Extract<StageEvent, { type: "stage.status" }>, "ts">
   | Omit<Extract<StageEvent, { type: "approval" }>, "ts">
-  | Omit<Extract<StageEvent, { type: "note" }>, "ts">;
+  | Omit<Extract<StageEvent, { type: "note" }>, "ts">
+  | Omit<Extract<StageEvent, { type: "round.started" }>, "ts">;
 
 export interface StageState {
   status: StageStatus;
@@ -70,6 +73,8 @@ export interface StageState {
 }
 
 export interface ItemState {
+  /** Round 1 is the first pass. Each request for changes after CI/CD starts the next round. */
+  round: number;
   stages: Record<StageId, StageState>;
   /** The first stage that is not done, or null when the whole pipeline is done. */
   current: StageId | null;
@@ -80,14 +85,14 @@ export interface ItemState {
   rejected: StageId | null;
 }
 
-/** Task ids used for firstmate: the plan scout and the build worker of one item. */
-export function taskIdFor(itemId: string, role: "plan" | "build"): string {
-  return `${itemId}-${role}`;
+/** Task ids used for firstmate: the plan scout, and the build worker of a round. Round 1 keeps the plain `-build` id, later rounds that start a new worker get `-build-N`. */
+export function taskIdFor(itemId: string, role: "plan" | "build", round = 1): string {
+  return role === "build" && round > 1 ? `${itemId}-build-${round}` : `${itemId}-${role}`;
 }
 
-const TASK_ID = /^(w-[0-9a-f]{8})-(plan|build)$/;
+const TASK_ID = /^(w-[0-9a-f]{8})-(plan|build(?:-([2-9]|[1-9]\d+))?)$/;
 
-export function parseTaskId(task: string): { itemId: string; role: "plan" | "build" } | null {
+export function parseTaskId(task: string): { itemId: string; role: "plan" | "build"; round: number } | null {
   const m = TASK_ID.exec(task);
-  return m ? { itemId: m[1] as string, role: m[2] as "plan" | "build" } : null;
+  return m ? { itemId: m[1] as string, role: m[2]?.startsWith("plan") ? "plan" : "build", round: m[3] ? Number(m[3]) : 1 } : null;
 }

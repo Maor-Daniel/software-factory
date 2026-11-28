@@ -177,9 +177,64 @@ describe("task ids", () => {
   it("round trips the ids used for firstmate tasks", () => {
     const id = "w-0a1b2c3d";
     expect(taskIdFor(id, "plan")).toBe("w-0a1b2c3d-plan");
-    expect(parseTaskId("w-0a1b2c3d-build")).toEqual({ itemId: id, role: "build" });
-    for (const bad of ["e3-stub", "w-0a1b2c3d", "w-0a1b2c3d-ship", "w-0A1B2C3D-plan", "x-w-0a1b2c3d-plan"]) {
+    expect(parseTaskId("w-0a1b2c3d-build")).toEqual({ itemId: id, role: "build", round: 1 });
+    expect(taskIdFor(id, "build", 1)).toBe("w-0a1b2c3d-build");
+    expect(taskIdFor(id, "build", 2)).toBe("w-0a1b2c3d-build-2");
+    expect(taskIdFor(id, "plan", 3)).toBe("w-0a1b2c3d-plan");
+    expect(parseTaskId("w-0a1b2c3d-build-12")).toEqual({ itemId: id, role: "build", round: 12 });
+    for (const bad of ["w-0a1b2c3d-build-1", "w-0a1b2c3d-build-0", "w-0a1b2c3d-plan-2", "e3-stub", "w-0a1b2c3d", "w-0a1b2c3d-ship", "w-0A1B2C3D-plan", "x-w-0a1b2c3d-plan"]) {
       expect(parseTaskId(bad), bad).toBeNull();
     }
+  });
+});
+
+describe("rounds", () => {
+  const upToMerge = [
+    created,
+    st("plan", "running"),
+    st("plan", "done"),
+    { type: "approval", stage: "build", decision: "approved" } as StageEventInput,
+    st("build", "running", { task: "t1" }),
+    st("build", "done"),
+    st("gate", "running"),
+    st("gate", "done"),
+    st("pr_ci", "running", { pr: "https://github.com/a/b/pull/1" }),
+    st("pr_ci", "done"),
+    st("merge", "awaiting-approval"),
+  ];
+  const round2 = { type: "round.started", round: 2, task: "t2" } as StageEventInput;
+
+  it("starts at round 1", () => {
+    expect(emptyState(config).round).toBe(1);
+  });
+
+  it("is allowed once the merge waits for approval or is done, and runs build to merge again", () => {
+    const waiting = fold(...upToMerge);
+    expect(checkEvent(config, waiting, round2)).toBeNull();
+    const next = applyEvent(config, waiting, round2);
+    expect(next.round).toBe(2);
+    expect(next.current).toBe("build");
+    expect(next.stages.build).toMatchObject({ status: "running", approved: true, task: "t2" });
+    for (const id of ["gate", "pr_ci", "merge"] as const) expect(next.stages[id].status).toBe("pending");
+    expect(next.stages.plan.status).toBe("done");
+    expect(next.pr).toBe("https://github.com/a/b/pull/1");
+
+    const merged = fold(...upToMerge, { type: "approval", stage: "merge", decision: "approved" }, st("merge", "running"), st("merge", "done"));
+    expect(checkEvent(config, merged, round2)).toBeNull();
+  });
+
+  it("is refused while the PR is not ready, while merging, when stopped, and out of order", () => {
+    expect(checkEvent(config, fold(created, st("plan", "running")), round2)).toMatch(/ready to merge or merged/);
+    const merging = fold(...upToMerge, { type: "approval", stage: "merge", decision: "approved" }, st("merge", "running"));
+    expect(checkEvent(config, merging, round2)).toMatch(/ready to merge or merged/);
+    const stopped = fold(...upToMerge, { type: "approval", stage: "merge", decision: "rejected" });
+    expect(checkEvent(config, stopped, round2)).toMatch(/rejected/);
+    expect(checkEvent(config, fold(...upToMerge), { ...round2, round: 3 } as StageEventInput)).toMatch(/next round is 2/);
+  });
+
+  it("lets the new round go through the stages again", () => {
+    const s = fold(...upToMerge, round2, st("build", "done"), st("gate", "running"));
+    expect(s.current).toBe("gate");
+    expect(checkEvent(config, fold(...upToMerge, round2), st("merge", "awaiting-approval"))).toMatch(/must finish before Merge/);
   });
 });
