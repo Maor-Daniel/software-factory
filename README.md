@@ -78,7 +78,9 @@ Adding skills:
 Security review:
 
 - A skill, or an agent or other Markdown file of the Claude account, can be reviewed for risks such as hidden instructions, remote code execution, destructive actions, credential access and obfuscation.
-  A review is run on request from the dialog (one at a time), and the last result is kept and marked stale once the files change.
+  A review is run on request from the dialog, or for every skill at once with Review all on the Skills page, and the last result is kept and marked stale once the files change.
+  Fix findings in the dialog has the model rewrite the files that have findings, in the factory's copy, then reviews again so the screen shows what is left.
+  What it cannot fix is listed with the reason, and the change can be checked in the Changes tab.
 - The local Claude Code reads the files (same sign-in and no-tools setup as Describe it), and the factory adds its own pattern scan, which needs no model.
   The verdict is safe, caution or unsafe, and it is lifted to caution when the pattern scan finds something, a file was too large or binary to send, or nothing was reviewed.
   Files that were not sent are listed as coverage gaps.
