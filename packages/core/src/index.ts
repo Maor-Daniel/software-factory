@@ -15,6 +15,7 @@ export * from "./ledger";
 export * from "./missions";
 export * from "./nomistakes";
 export * from "./pipeline";
+export * from "./new-project";
 export * from "./project-add";
 export * from "./projects";
 export * from "./references";

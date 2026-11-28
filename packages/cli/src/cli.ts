@@ -13,6 +13,7 @@ import {
   FIRSTMATE_PINNED,
   FactoryHome,
   FirstmateRunner,
+  GitActions,
   GithubClient,
   type Inventory,
   MAX_UPLOAD_BYTES,
@@ -27,6 +28,7 @@ import {
   cleanTags,
   createFileReference,
   createGate,
+  createNewProject,
   createUrlReference,
   defaultGlobalSkillsDir,
   deleteReference,
@@ -94,6 +96,10 @@ Commands:
   tools pin                Pin the versions in use now, so an export carries them and doctor can warn when one moves
   reindex                  Rebuild the SQLite index from the files
   project add <path>       Register a git checkout as a project (--name NAME to override)
+  project new <name>       Start a project from nothing: a folder, git, a private GitHub repository, the push, and the project
+         --parent DIR      The folder to make it in (it must not be a git checkout)
+         --owner OWNER     The GitHub account or organisation to create the repository under
+         [--idea TEXT]     What it is for, which goes into the README
   project list             List registered projects
   skills list              Show every skill in the global and project skill folders
   skills adopt <name>      Copy an existing skill into the factory
@@ -185,6 +191,9 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
         kind: { type: "string" },
         "no-thumb": { type: "boolean" },
         name: { type: "string" },
+        parent: { type: "string" },
+        owner: { type: "string" },
+        idea: { type: "string" },
         overwrite: { type: "boolean" },
         force: { type: "boolean" },
         yes: { type: "boolean" },
@@ -371,13 +380,23 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
           io.out(`Registered ${project.name} (${project.remote}, default branch ${project.default_branch})`);
           return 0;
         }
+        if (sub === "new") {
+          if (!target || !values.parent || !values.owner) {
+            io.err("error: project new needs a name, --parent DIR and --owner OWNER");
+            return 2;
+          }
+          const res = await createNewProject(home, new GitActions({ env }), { name: target, parent: path.resolve(values.parent), owner: values.owner, idea: values.idea }, { env });
+          io.out(`Started ${res.project.name} in ${res.folder} (${res.remote}, private)`);
+          io.out(`Done: ${res.done.join(", ")}${res.skipped.length > 0 ? `. Already there: ${res.skipped.join(", ")}` : ""}`);
+          return 0;
+        }
         if (sub === "list") {
           const [projects, paths] = await Promise.all([listProjects(home), getLocalPaths(home)]);
           if (projects.length === 0) io.out("No projects yet. Add one with `factory project add <path>`");
           for (const p of projects) io.out(`${p.name.padEnd(24)} ${p.remote}  ${paths[p.name] ?? "(no checkout on this machine)"}`);
           return 0;
         }
-        io.err("error: use `project add <path>` or `project list`");
+        io.err("error: use `project add <path>`, `project new <name>` or `project list`");
         return 2;
       }
 

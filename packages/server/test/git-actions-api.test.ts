@@ -25,6 +25,7 @@ function fakeActions(): GitActionsApi {
   return {
     previewInit: record("previewInit", PREVIEW) as GitActionsApi["previewInit"],
     init: record("init", { root: "/f", branch: "main", commit: "abc1234", files: 3 }) as GitActionsApi["init"],
+    createFolder: record("createFolder", { folder: "/f/x" }) as GitActionsApi["createFolder"],
     githubStatus: record("githubStatus", { available: true, login: "octocat", orgs: ["MoveoTech"], problem: null }) as GitActionsApi["githubStatus"],
     createRepo: record("createRepo", { owner: "octocat", name: "x", url: "https://github.com/octocat/x.git" }) as GitActionsApi["createRepo"],
     push: record("push", { remote: "https://github.com/octocat/x.git", branch: "main", commits: 2 }) as GitActionsApi["push"],
@@ -228,6 +229,7 @@ describe("all of them", () => {
       ["GET", "/api/git/identity", undefined],
       ["POST", "/api/git/identity", { name: "A", email: "a@b.co", ...YES }],
       ["POST", "/api/git/credentials", YES],
+      ["POST", "/api/projects/new", { name: "x", parent: "/x", owner: "o", ...YES }],
     ];
     for (const [method, url, body] of routes) {
       expect((await call(method, url, body, {})).status, url).toBe(401);

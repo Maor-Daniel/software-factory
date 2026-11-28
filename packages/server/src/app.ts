@@ -23,6 +23,8 @@ import {
   GLOBAL_SCOPE,
   GateService,
   GitActions,
+  MAX_IDEA_CHARS,
+  createNewProject,
   type GitActionsApi,
   type GateProjectSetup,
   GithubClient,
@@ -243,6 +245,15 @@ const ImportFolderBody = z.object({ scope: SkillScopeSchema, path: z.string().mi
 const GithubDiscoverBody = z.object({ scope: SkillScopeSchema, source: z.string().min(1).max(300) }).strict();
 const GithubImportBody = z.object({ scope: SkillScopeSchema, source: z.string().min(1).max(300), names: z.array(z.string().max(100)).min(1).max(100) }).strict();
 const NewProjectBody = z.object({ path: z.string().min(1).max(4096), name: z.string().max(100).optional() }).strict();
+const StartProjectBody = z
+  .object({
+    name: z.string().min(1).max(100),
+    parent: z.string().min(1).max(4096),
+    owner: z.string().min(1).max(100),
+    idea: z.string().max(MAX_IDEA_CHARS).optional(),
+    acknowledge: z.literal(true),
+  })
+  .strict();
 const FoldersQuery = z.object({ path: z.string().max(4096).optional(), hidden: z.enum(["0", "1"]).optional() }).strict();
 const GateSetupBody = z.object({ acknowledge: z.literal(true) }).strict();
 const GitInitBody = z.object({ path: z.string().min(1).max(4096), acknowledge: z.literal(true) }).strict();
@@ -388,6 +399,12 @@ export function createApp(opts: AppOptions): Hono {
   app.post("/api/git/init", async (c) => {
     const { path: given } = await body(c, GitInitBody);
     return c.json(await gitActions.init(localPath(given, "folder")), 201);
+  });
+
+  // Starts a project from nothing: a new folder, git, a private GitHub repository, the first push, and the project. Running it again carries on after a failure.
+  app.post("/api/projects/new", async (c) => {
+    const { name, parent, owner, idea } = await body(c, StartProjectBody);
+    return c.json(await createNewProject(home, gitActions, { name, parent: localPath(parent, "folder"), owner, idea }), 201);
   });
 
   // Which GitHub account and organisations a repository can be created under, and why not when it cannot be.
