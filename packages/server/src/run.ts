@@ -4,6 +4,7 @@ import {
   ClaudeLoginReader,
   ChatService,
   WorkerService,
+  InterviewService,
   claudeConfigDir,
   type FactoryHome,
   FirstmateRunner,
@@ -89,6 +90,15 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
   await workers.reconcile();
   const chats = new ChatService({ home: opts.home, publish: (e) => hub.publish({ type: e.type, data: e.data }) });
   await chats.reconcile();
+  // So is a turn the last run left thinking.
+  const interviews = new InterviewService({
+    home: opts.home,
+    account: { home: opts.home, configDir: claudeConfigDir() },
+    globalSkillsDir,
+    workers,
+    publish: (e) => hub.publish({ type: e.type, data: e.data }),
+  });
+  await interviews.reconcile();
 
   const firstMate = new FirstMateService({ home: opts.home, primary: runner.primary, scripts: runner.scripts, keeper, runner });
   const supervisor = new MissionSupervisor({
@@ -130,6 +140,7 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
     activity,
     workers,
     chats,
+    interviews,
     supervisorStatus: () => supervisor.status(),
     firstMate,
   });
@@ -151,6 +162,7 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
     hub,
     close: async () => {
       // Workers are Claude Code processes of their own, so they are ended with the server.
+      await interviews.shutdown();
       await workers.shutdown();
       await chats.shutdown();
       await new Promise<void>((resolve) => {

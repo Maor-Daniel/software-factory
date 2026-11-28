@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rm } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { claudeFirstRunDone } from "../claude/firstrun";
-import { frontmatter } from "../claude/items";
 import { ClaudeLoginReader, withoutApiEnv } from "../claude/login";
-import { type AccountContext, parseItemId, storePathFor, targetPathFor } from "../claude/paths";
+import type { AccountContext } from "../claude/paths";
 import { findOnPath } from "../doctor";
 import { FactoryError } from "../errors";
 import type { FactoryHome } from "../home";
@@ -12,8 +11,8 @@ import { recordEvent } from "../ledger";
 import { serial } from "../queue";
 import { listReferences, referenceFilePath } from "../references";
 import { readSettings } from "../settings";
-import { type SkillsContext, assertSkillName, readSkillMeta, storeDirFor } from "../skills";
-import { getWorkspaceEntry } from "../workspace";
+import { getWorkspaceEntry, listMaterial, materialDir } from "../workspace";
+import { agentArgs, checkAgent, resolveSkills } from "./agents";
 import { runClaude } from "./process";
 import { buildWorkerPrompt } from "./prompt";
 import { MAX_PROMPT_CHARS, PRESETS, WORKER_PRESETS, type Worker, type WorkerInput, WorkerSchema, type WorkerView } from "./schema";
@@ -107,9 +106,9 @@ export class WorkerService {
     const prompt = String(input.prompt ?? "").replace(/\r\n?/g, "\n").trim();
     if (prompt === "") throw invalid("A worker needs a prompt");
     if (prompt.length > MAX_PROMPT_CHARS) throw invalid(`The prompt can be at most ${MAX_PROMPT_CHARS} characters`);
-    const agent = input.agent ? await this.checkAgent(input.agent) : null;
+    const agent = input.agent ? await checkAgent(this.deps.account, input.agent) : null;
     const skills = [...new Set(input.skills ?? [])];
-    await this.resolveSkills(skills);
+    await resolveSkills(home, this.deps.globalSkillsDir, skills);
     const w = WorkerSchema.parse({
       id: newWorkerId(),
       entry: entry.id,
@@ -118,6 +117,7 @@ export class WorkerService {
       prompt,
       agent,
       skills,
+      interview: input.interview ?? null,
       options: { notes: input.options?.notes ?? true, references: input.options?.references ?? true, web: input.options?.web ?? PRESETS[preset].web },
       status: "queued",
       created_at: new Date().toISOString(),
@@ -128,39 +128,6 @@ export class WorkerService {
     this.waiting.push(w);
     void this.pump();
     return viewWorker(home, w);
-  }
-
-  private async checkAgent(id: string): Promise<string> {
-    const ref = parseItemId(id);
-    if (ref.kind !== "agent") throw invalid(`Not an agent: ${id}`);
-    await this.agentBody(ref.id);
-    return ref.id;
-  }
-
-  /** The agent's file: the factory's copy, else the account's own. */
-  private async agentBody(id: string): Promise<{ name: string; text: string }> {
-    const ref = parseItemId(id);
-    for (const file of [storePathFor(this.deps.account, ref), targetPathFor(this.deps.account, ref)]) {
-      try {
-        return { name: ref.name, text: await readFile(file, "utf8") };
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-      }
-    }
-    throw invalid(`No agent ${ref.name} in the factory or the account`);
-  }
-
-  private async resolveSkills(names: string[]) {
-    const ctx: SkillsContext = { home: this.deps.home, globalDir: this.deps.globalSkillsDir };
-    const out: { name: string; description: string | null; path: string }[] = [];
-    for (const name of names) {
-      assertSkillName(name);
-      const dir = path.join(storeDirFor(ctx, { kind: "global" }), name);
-      const meta = await readSkillMeta(dir, name);
-      if (!meta) throw invalid(`No skill ${name} in the factory`);
-      out.push({ name, description: meta.description, path: path.join(dir, "SKILL.md") });
-    }
-    return out;
   }
 
   /** Starts as many queued workers as the cap allows. */
@@ -201,7 +168,7 @@ export class WorkerService {
 
     const entry = await getWorkspaceEntry(home, w.entry);
     const refs = w.options.references ? (await listReferences(home)).filter((r) => entry.links.references.includes(r.id)) : [];
-    const skills = await this.resolveSkills(w.skills);
+    const skills = await resolveSkills(home, this.deps.globalSkillsDir, w.skills);
     const task = buildWorkerPrompt({
       prompt: w.prompt,
       entry: { title: entry.title, tags: entry.tags, notes: entry.notes },
@@ -209,12 +176,13 @@ export class WorkerService {
       references: refs.map((r) => ({ title: r.title, url: r.url, note: r.note, file_path: r.file ? referenceFilePath(home, r.file) : null })),
       projects: entry.links.projects,
       skills,
+      material: (await listMaterial(home, w.entry)).map((f) => path.join(materialDir(home, w.entry), f.name)),
     });
 
     const tools = ["Read", "Grep", "Glob", "Write", "Edit", ...(w.options.web ? ["WebSearch", "WebFetch"] : [])];
     // A rule path that starts with two slashes is absolute. A write anywhere else is denied, never asked about.
     const scope = (dir: string) => `/${dir}/**`;
-    const readable = [work, home.resolve("skills"), home.resolve("references", "files")].map(scope);
+    const readable = [work, home.resolve("skills"), home.resolve("references", "files"), materialDir(home, w.entry)].map(scope);
     const allowed = tools
       .flatMap((t) => (t === "Write" || t === "Edit" ? [`${t}(${scope(work)})`] : ["Read", "Grep", "Glob"].includes(t) ? readable.map((r) => `${t}(${r})`) : [t]))
       .join(" ");
@@ -239,15 +207,10 @@ export class WorkerService {
       home.resolve("skills"),
       "--add-dir",
       home.resolve("references", "files"),
+      "--add-dir",
+      materialDir(home, w.entry),
     ];
-    if (w.agent) {
-      const { name, text } = await this.agentBody(w.agent);
-      const fm = frontmatter(text) ?? {};
-      const body = text.replace(/\r\n/g, "\n").replace(/^---\n[\s\S]*?\n---[ \t]*(?:\n|$)/, "");
-      const def: Record<string, unknown> = { description: typeof fm.description === "string" ? fm.description : name, prompt: body };
-      if (typeof fm.model === "string") def.model = fm.model;
-      args.push("--agents", JSON.stringify({ [name]: def }), "--agent", name);
-    }
+    if (w.agent) args.push(...(await agentArgs(this.deps.account, w.agent)));
 
     const run = runClaude({
       bin: this.deps.bin ?? "claude",

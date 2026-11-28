@@ -55,6 +55,10 @@ export type ErrorCode =
   | "chat-invalid"
   | "chat-unavailable"
   | "chat-conflict"
+  | "interview-not-found"
+  | "interview-invalid"
+  | "interview-unavailable"
+  | "interview-conflict"
   | "search-invalid";
 
 /** Every error the core raises on purpose carries a stable code so the CLI and API can map it. */

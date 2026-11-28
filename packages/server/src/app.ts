@@ -7,6 +7,7 @@ import {
   ChangesService,
   ClaudeLoginReader,
   ChatService,
+  InterviewService,
   WorkerService,
   DecisionSchema,
   type CloneFn,
@@ -92,6 +93,7 @@ import { jsonBodyLimit, securityHeaders } from "./headers";
 import { registerReferenceRoutes } from "./references";
 import { registerSystemRoutes } from "./system";
 import { registerChatRoutes } from "./chats";
+import { registerInterviewRoutes } from "./interviews";
 import { registerWorkerRoutes } from "./workers";
 import { registerWorkspaceRoutes } from "./workspace";
 import { serveWeb } from "./static";
@@ -131,6 +133,8 @@ export interface AppOptions {
   workers?: WorkerService;
   /** Chats in workspace entries. Defaults to Claude Code on this machine. Tests give one with a stand-in program. */
   chats?: ChatService;
+  /** Plans a presentation with the person, a few questions at a time. Defaults to Claude Code on this machine. Tests give one with a stand-in. */
+  interviews?: InterviewService;
   version?: string;
   /** Where to look for the outside tools whose versions are pinned. Tests point it at stand-ins. */
   tools?: DetectOptions;
@@ -165,6 +169,9 @@ const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503>> = {
   "chat-not-found": 404,
   "chat-conflict": 409,
   "chat-unavailable": 503,
+  "interview-not-found": 404,
+  "interview-conflict": 409,
+  "interview-unavailable": 503,
   "account-not-found": 404,
   "account-exists": 409,
   "account-conflict": 409,
@@ -299,12 +306,15 @@ export function createApp(opts: AppOptions): Hono {
     opts.workers ??
     new WorkerService({ home, account, globalSkillsDir: ctx.globalDir, login: claude.login, publish: (e) => hub.publish({ type: e.type, data: e.data }) });
   const chats = opts.chats ?? new ChatService({ home, publish: (e) => hub.publish({ type: e.type, data: e.data }) });
+  const interviews =
+    opts.interviews ??
+    new InterviewService({ home, account, globalSkillsDir: ctx.globalDir, workers, publish: (e) => hub.publish({ type: e.type, data: e.data }) });
   const app = new Hono();
 
   app.use("*", securityHeaders());
   app.use("*", hostOriginGuard(() => opts.allowedHosts));
   app.use("/api/*", bearerAuth(opts.token));
-  app.use("/api/*", jsonBodyLimit("/api/references/upload"));
+  app.use("/api/*", jsonBodyLimit((method, path) => path === "/api/references/upload" || (method === "POST" && /^\/api\/workspace\/[^/]+\/files$/.test(path))));
 
   app.get("/api/health", (c) =>
     c.json({
@@ -410,9 +420,10 @@ export function createApp(opts: AppOptions): Hono {
   });
 
   registerReferenceRoutes(app, { home, capture: opts.captureScreenshot });
-  registerWorkspaceRoutes(app, { home, workers, chats });
+  registerWorkspaceRoutes(app, { home, workers, chats, interviews });
   registerWorkerRoutes(app, { workers });
   registerChatRoutes(app, { chats });
+  registerInterviewRoutes(app, { interviews });
 
   // ---- skills ---------------------------------------------------------------
   const scopeOf = (c: Context): SkillScope => {

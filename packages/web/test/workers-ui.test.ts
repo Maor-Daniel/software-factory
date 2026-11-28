@@ -2,7 +2,7 @@ import { PRESETS, type WorkerView } from "@factory/core";
 import { describe, expect, it } from "vitest";
 import { PRESET_OPTIONS, createBody, formFor, isLive, notesWithAnswer, runningCount, workerLine } from "../src/workers-ui";
 
-const view = (over: Partial<WorkerView>): WorkerView => ({ id: "wk-00000001", entry: "n-00000001", title: "Ask: Why", preset: "ask", prompt: "p", agent: null, skills: [], options: { notes: true, references: true, web: false }, status: "done", session_id: null, created_at: "", started_at: null, finished_at: null, error: null, turns: 2, kept_private: [], result: "Because.", files: [], activity: null, ...over });
+const view = (over: Partial<WorkerView>): WorkerView => ({ id: "wk-00000001", entry: "n-00000001", title: "Ask: Why", preset: "ask", prompt: "p", agent: null, skills: [], interview: null, options: { notes: true, references: true, web: false }, status: "done", session_id: null, created_at: "", started_at: null, finished_at: null, error: null, turns: 2, kept_private: [], result: "Because.", files: [], activity: null, ...over });
 
 describe("workers-ui", () => {
   it("keeps the preset table in step with core", () => {

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError, api, send } from "./api";
 import { MarkdownEditor } from "./MarkdownView";
 import { NewItemDialog } from "./NewItemDialog";
+import { Interview } from "./Interview";
 import { Workers } from "./Workers";
 import { Chats, WorkingFolder } from "./WorkspaceChats";
 import { browserLocal, hashParam } from "./search-ui";
@@ -293,6 +294,7 @@ function EntryPage({ entry: id, onClose, onSaved, onDeleted }: PageProps) {
             />
           ) : null}
           {view ? <Chats entry={view.id} directory={view.directory ?? null} /> : null}
+          {view ? <Interview entry={view.id} onWorker={() => document.querySelector('section[aria-label="Workers"]')?.scrollIntoView({ behavior: "smooth", block: "start" })} /> : null}
           {view ? (
             <Workers
               entry={view.id}
