@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api, send } from "./api";
 import { MarkdownEditor } from "./MarkdownView";
 import { NewItemDialog } from "./NewItemDialog";
+import { Interview } from "./Interview";
 import { Workers } from "./Workers";
 import { browserLocal, hashParam } from "./search-ui";
 import { errorMessage } from "./skills-ui";
@@ -183,6 +184,7 @@ interface DialogProps {
 
 function EntryDialog({ entry: id, onClose, onSaved, onDeleted }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
+  const workersRef = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<WorkspaceEntryView | null>(null);
   const [title, setTitle] = useState("");
   const [kind, setKind] = useState<string>("research");
@@ -361,7 +363,10 @@ function EntryDialog({ entry: id, onClose, onSaved, onDeleted }: DialogProps) {
           </section>
         ) : null}
 
+        {view?.kind === "presentation" ? <Interview entry={view.id} onWorker={() => workersRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })} /> : null}
+
         {view ? (
+          <div ref={workersRef}>
           <Workers
             entry={view.id}
             notes={notes}
@@ -372,6 +377,7 @@ function EntryDialog({ entry: id, onClose, onSaved, onDeleted }: DialogProps) {
               onSaved(r.entry);
             }}
           />
+          </div>
         ) : null}
 
         {error ? (

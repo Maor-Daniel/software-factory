@@ -217,6 +217,7 @@ function NewWorkerDialog({ entry, onClose, onStarted }: { entry: string; onClose
             </button>
           ))}
         </div>
+        {form.preset === "presentation" ? <p className="text-xs opacity-70">Plan it first: use "Plan this presentation with me" in the entry, and the slides are written from your answers.</p> : null}
         <label className="form-control">
           <span className="mb-1 block text-sm font-medium">What should it do?</span>
           <textarea className="textarea h-36 w-full" value={form.prompt} onChange={(e) => set({ prompt: e.target.value })} maxLength={20000} required />

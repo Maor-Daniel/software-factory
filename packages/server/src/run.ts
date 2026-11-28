@@ -3,6 +3,7 @@ import {
   ActivityService,
   ClaudeLoginReader,
   WorkerService,
+  InterviewService,
   claudeConfigDir,
   type FactoryHome,
   FirstmateRunner,
@@ -86,6 +87,15 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
   });
   // A worker the last run left running has no process any more.
   await workers.reconcile();
+  // So is a turn the last run left thinking.
+  const interviews = new InterviewService({
+    home: opts.home,
+    account: { home: opts.home, configDir: claudeConfigDir() },
+    globalSkillsDir,
+    workers,
+    publish: (e) => hub.publish({ type: e.type, data: e.data }),
+  });
+  await interviews.reconcile();
 
   const firstMate = new FirstMateService({ home: opts.home, primary: runner.primary, scripts: runner.scripts, keeper, runner });
   const supervisor = new MissionSupervisor({
@@ -126,6 +136,7 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
     gateSetup: projectGate,
     activity,
     workers,
+    interviews,
     supervisorStatus: () => supervisor.status(),
     firstMate,
   });
@@ -147,6 +158,7 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
     hub,
     close: async () => {
       // Workers are Claude Code processes of their own, so they are ended with the server.
+      await interviews.shutdown();
       await workers.shutdown();
       await new Promise<void>((resolve) => {
         keeper.stop();
