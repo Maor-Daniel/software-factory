@@ -100,7 +100,7 @@ function checkContent(buf: Buffer): Omit<ItemFile, "buf"> {
   return { hash: sha256(buf), bytes: buf.length, text, problems };
 }
 
-function frontmatter(text: string): Record<string, unknown> | null {
+export function frontmatter(text: string): Record<string, unknown> | null {
   const m = /^---\n([\s\S]*?)\n---[ \t]*(?:\n|$)/.exec(text.replace(/\r\n/g, "\n"));
   if (!m) return null;
   try {

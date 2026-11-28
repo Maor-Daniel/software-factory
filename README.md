@@ -431,6 +431,22 @@ It never reads `.secret`, `.local`, `.cache` or the first mate's files, and resu
 Where it looks, the order, the number of results and whether it reads inside text are set under Export & settings, and kept in `config/settings.yaml` under `search:`.
 Activity is off by default.
 
+### Workers
+
+An entry can have workers.
+A worker is one job done inside the entry: ask a question, research a topic, write an email, outline a presentation, or anything custom.
+Each has a prompt, an optional agent (one of the Claude account's agent files) and the factory skills it should follow.
+It reads the entry's notes and linked references, and leaves an answer and any text files it wrote in `workspace/<id>/workers/<worker>/`, so they travel with an export.
+Firstmate is for code and is not used here.
+A worker is Claude Code run headless (`claude -p`) on your claude.ai login, with no shell tool.
+It can read, and write only into its own scratch folder under `.local/workers/`, and the web tools are on only when you ask for them.
+Notes, references and web pages are given to it as data, never as instructions.
+Its answer and files are scanned for secrets before they enter the entry, and one that fails is kept on this machine only, with the rule and line named but never the text.
+The raw run stays in `.local` and is never exported.
+At most two run at once and one stops after 20 minutes (`workers:` in `config/settings.yaml`), and a worker still running when the factory stops is marked interrupted.
+Claude Code keeps its own history of these runs in `~/.claude/projects`.
+Deleting an entry stops and removes its workers.
+
 ## References
 
 The References page is a library of pages, designs, decks and files you like.

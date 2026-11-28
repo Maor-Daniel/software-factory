@@ -5,6 +5,7 @@ import {
   type AccountContext,
   ActivityService,
   ClaudeLoginReader,
+  WorkerService,
   DecisionSchema,
   type CloneFn,
   type DetectOptions,
@@ -83,6 +84,7 @@ import { bearerAuth, hostOriginGuard } from "./guard";
 import { jsonBodyLimit, securityHeaders } from "./headers";
 import { registerReferenceRoutes } from "./references";
 import { registerSystemRoutes } from "./system";
+import { registerWorkerRoutes } from "./workers";
 import { registerWorkspaceRoutes } from "./workspace";
 import { serveWeb } from "./static";
 
@@ -115,6 +117,8 @@ export interface AppOptions {
   supervisorStatus?: () => SupervisorStatus | null;
   /** The first mate: whether it is on, what the person has told it, and what the workers are waiting on. Not there when the runner is not firstmate. */
   firstMate?: FirstMateService;
+  /** Runs workers in workspace entries. Defaults to Claude Code on this machine. Tests give one with a stand-in program. */
+  workers?: WorkerService;
   version?: string;
   /** Where to look for the outside tools whose versions are pinned. Tests point it at stand-ins. */
   tools?: DetectOptions;
@@ -140,6 +144,9 @@ const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503>> = {
   "reference-unavailable": 503,
   "workspace-not-found": 404,
   "workspace-conflict": 409,
+  "worker-not-found": 404,
+  "worker-conflict": 409,
+  "worker-unavailable": 503,
   "account-not-found": 404,
   "account-exists": 409,
   "account-conflict": 409,
@@ -256,6 +263,9 @@ export function createApp(opts: AppOptions): Hono {
       };
       return new ProjectGateSetup({ home, clones, setup, client });
     })();
+  const workers =
+    opts.workers ??
+    new WorkerService({ home, account, globalSkillsDir: ctx.globalDir, login: claude.login, publish: (e) => hub.publish({ type: e.type, data: e.data }) });
   const app = new Hono();
 
   app.use("*", securityHeaders());
@@ -367,7 +377,8 @@ export function createApp(opts: AppOptions): Hono {
   });
 
   registerReferenceRoutes(app, { home, capture: opts.captureScreenshot });
-  registerWorkspaceRoutes(app, { home });
+  registerWorkspaceRoutes(app, { home, workers });
+  registerWorkerRoutes(app, { workers });
 
   // ---- skills ---------------------------------------------------------------
   const scopeOf = (c: Context): SkillScope => {

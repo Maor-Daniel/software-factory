@@ -1,5 +1,6 @@
 import {
   type FactoryHome,
+  type WorkerService,
   SEARCH_SOURCES,
   changeWorkspaceLinks,
   createWorkspaceEntry,
@@ -44,7 +45,7 @@ const SearchParams = z
   .strict();
 
 /** The Workspace notebook, and the search that looks across the whole factory. Both sit behind the same token and host checks as every other route. */
-export function registerWorkspaceRoutes(app: Hono, opts: { home: FactoryHome }): void {
+export function registerWorkspaceRoutes(app: Hono, opts: { home: FactoryHome; workers?: WorkerService }): void {
   const { home } = opts;
 
   app.get("/api/workspace", async (c) => c.json({ entries: await listWorkspace(home) }));
@@ -52,6 +53,8 @@ export function registerWorkspaceRoutes(app: Hono, opts: { home: FactoryHome }):
   app.get("/api/workspace/:id", async (c) => c.json({ entry: await getWorkspaceEntry(home, c.req.param("id")) }));
   app.put("/api/workspace/:id", async (c) => c.json({ entry: await updateWorkspaceEntry(home, c.req.param("id"), await jsonBody(c, EntryBody)) }));
   app.delete("/api/workspace/:id", async (c) => {
+    // Its running workers are stopped first, so none of them is writing into the folder that is removed.
+    await opts.workers?.stopEntry(c.req.param("id"));
     await deleteWorkspaceEntry(home, c.req.param("id"));
     return c.json({ ok: true });
   });

@@ -227,9 +227,10 @@ describe("the browser process", () => {
     const pidFile = path.join(dir, "helper.pid");
     const script = path.join(dir, "chrome.sh");
     // A helper in the background, as a real browser has, and a main process that never finishes.
+    // The timeout is long enough for a busy machine to start the script and write the pid before it fires.
     await writeFile(script, `#!/bin/sh\nsleep 60 &\necho $! > "${pidFile}"\nsleep 60\n`);
     await chmod(script, 0o755);
-    await expect(captureScreenshot("https://example.com/", { lookup: PUBLIC, chrome: script, env: { PATH: "/usr/bin:/bin" }, timeoutMs: 700 })).rejects.toMatchObject({
+    await expect(captureScreenshot("https://example.com/", { lookup: PUBLIC, chrome: script, env: { PATH: "/usr/bin:/bin" }, timeoutMs: 3000 })).rejects.toMatchObject({
       code: "reference-unavailable",
       message: expect.stringContaining("too long"),
     });
