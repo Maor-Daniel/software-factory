@@ -90,9 +90,6 @@ export async function createNewProject(
   if (!PROJECT_NAME.test(req.name) || !REPO_NAME.test(req.name) || req.name.endsWith(".git")) {
     throw refused("A project name starts with a letter or digit and has only letters, digits, dots, dashes and underscores, up to 100 of them.");
   }
-  if (!PROJECT_NAME.test(req.name) || !REPO_NAME.test(req.name) || req.name.endsWith(".git")) {
-    throw refused("A project name starts with a letter or digit and has only letters, digits, dots, dashes and underscores, up to 100 of them.");
-  }
   checkIdea(req.idea);
 
   // A folder that is already there is only carried on with when it is a repository that an earlier call of this made.
@@ -107,6 +104,13 @@ export async function createNewProject(
     const origin = stripCredentials((await git(target, ["remote", "get-url", "origin"])).stdout.trim());
     if (origin !== "" && !new RegExp(`/${escapeRe(req.owner)}/${escapeRe(req.name)}(?:\\.git)?/?$`, "i").test(origin)) {
       throw refused(`${target} already exists, and its origin is ${origin}, not ${req.owner}/${req.name}. Pick another name, or another place.`);
+    }
+    const ref = `refs/heads/${NEW_PROJECT_BRANCH}`;
+    const count = (await git(target, ["rev-list", "--count", ref])).stdout.trim();
+    const subject = (await git(target, ["log", "-1", "--format=%s", ref])).stdout.trim();
+    const files = (await git(target, ["ls-tree", "-r", "--name-only", ref])).stdout.split("\n").filter(Boolean).sort().join(",");
+    if (count !== "1" || subject !== "First commit" || files !== ".gitignore,README.md") {
+      throw refused(`${target} already exists, and it is not a project this started. Pick another name, or another place.`);
     }
     folder = target;
     skipped.push("folder");
