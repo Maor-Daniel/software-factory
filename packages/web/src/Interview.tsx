@@ -53,9 +53,10 @@ export function Interview({ entry, onWorker }: { entry: string; onWorker: () => 
         const [f, i] = await Promise.all([withFiles ? api<{ files: MaterialFile[] }>(`/api/workspace/${entry}/files`) : null, api<{ interviews: InterviewView[] }>(`/api/workspace/${entry}/interviews`)]);
         if (f) setFiles(f.files);
         setIvs(i.interviews);
-        setLoaded(true);
       } catch (err) {
         setError(errorMessage(err));
+      } finally {
+        setLoaded(true);
       }
     },
     [entry],
