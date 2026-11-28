@@ -186,7 +186,11 @@ function Thread({ entry, id, directory, tick, onError }: { entry: string; id: st
   const end = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    api<{ chat: ChatView }>(`/api/workspace/${entry}/chats/${id}`).then((r) => setChat(r.chat), (err) => onError(errorMessage(err)));
+    let stale = false; // only the newest response may land, so an older GET cannot show an old state
+    api<{ chat: ChatView }>(`/api/workspace/${entry}/chats/${id}`).then((r) => !stale && setChat(r.chat), (err) => !stale && onError(errorMessage(err)));
+    return () => {
+      stale = true;
+    };
   }, [entry, id, tick, onError]);
   useEffect(() => end.current?.scrollIntoView?.({ block: "end" }), [chat?.messages.length, chat?.status]);
 
@@ -194,6 +198,7 @@ function Thread({ entry, id, directory, tick, onError }: { entry: string; id: st
 
   async function submit(e?: React.FormEvent) {
     e?.preventDefault();
+    e?.stopPropagation(); // never let a chat send bubble into another form
     if (text.trim() === "" || running || sending) return;
     setSending(true);
     onError(null);
