@@ -16,6 +16,15 @@ export const PRIMARY_WINDOW = "main";
 const PRIMARY_MODEL = "sonnet";
 const PRIMARY_EFFORT = "medium";
 
+/**
+ * firstmate's session start stops itself after 120 seconds and then never records that it finished, so a first mate that is slow to start sits
+ * there without ever being told its work. Measured on a home with seven tasks in flight: 149 seconds as shipped, 54 with the serial per-task
+ * liveness read cut from 10 seconds to 3. The hook that runs the script is itself killed at 180 seconds, so the bound stays under that.
+ * Both are firstmate's own documented settings.
+ */
+export const SESSION_START_BOUND_S = 170;
+export const SESSION_ENDPOINT_BOUND_S = 3;
+
 const POLICY_START = "<!-- factory:first-mate-policy:start -->";
 const POLICY_END = "<!-- factory:first-mate-policy:end -->";
 
@@ -202,6 +211,8 @@ export class FirstMatePrimary {
     const command = [
       ...env,
       "-e", "FM_BACKEND=tmux",
+      "-e", `FM_SESSION_START_TIMEOUT=${SESSION_START_BOUND_S}`,
+      "-e", `FM_SESSION_START_ENDPOINT_TIMEOUT=${SESSION_ENDPOINT_BOUND_S}`,
       "-e", "DISABLE_AUTOUPDATER=1",
       "-e", "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false",
       "-c", this.deps.root,

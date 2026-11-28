@@ -9,6 +9,8 @@ export interface KeeperOptions {
   /** How long the fleet must have been idle before the first mate is stopped, so it does not start and stop with every short job. */
   graceMs?: number;
   everyMs?: number;
+  /** How long the first mate may stay in "starting" before the keeper says so. */
+  startStuckMs?: number;
   now?: () => number;
   onError?(err: unknown): void;
 }
@@ -24,6 +26,8 @@ export interface KeeperStatus {
 }
 
 const DEFAULT_GRACE_MS = 10 * 60_000;
+/** A session start that has not finished after this long is not slow, it is stuck: firstmate stops it at three minutes at the latest. */
+const DEFAULT_START_STUCK_MS = 5 * 60_000;
 const BACKOFF_BASE_MS = 5000;
 const BACKOFF_MAX_MS = 5 * 60_000;
 
@@ -48,6 +52,8 @@ export class PrimaryKeeper {
   private state: PrimaryState | null = null;
   private lastError: string | null = null;
   private holdUntil = 0;
+  /** When the first mate was first seen starting, until it is running, stopped at a dialog or gone. */
+  private startingSince: number | null = null;
 
   constructor(private readonly opts: KeeperOptions) {}
 
@@ -94,7 +100,23 @@ export class PrimaryKeeper {
     this.timer = null;
   }
 
+  /**
+   * Starting is normal for a while: firstmate's session start reads the whole fleet. A first mate that is still starting after minutes is stuck,
+   * and nothing else says so, because the window is there and nothing has failed. Waiting for a person at a dialog is not starting.
+   */
+  private startStuck(state: PrimaryState): string | null {
+    if (state !== "starting") {
+      this.startingSince = null;
+      return null;
+    }
+    this.startingSince ??= this.now();
+    const waited = this.now() - this.startingSince;
+    if (waited < (this.opts.startStuckMs ?? DEFAULT_START_STUCK_MS)) return null;
+    return `The first mate has been starting for ${Math.round(waited / 60_000)} minutes. Its session start has not finished, so it has not been told about its work.`;
+  }
+
   private fail(err: unknown): void {
+    this.startingSince = null;
     this.failures++;
     this.lastError = err instanceof Error ? err.message : String(err);
     this.retryAt = this.now() + backoffMs(this.failures);
@@ -117,7 +139,7 @@ export class PrimaryKeeper {
         if (status.state === "off") this.fail(new Error("The first mate's window ended as soon as it started"));
         else {
           this.failures = 0;
-          this.lastError = null;
+          this.lastError = this.startStuck(status.state);
         }
         return;
       }
@@ -127,6 +149,7 @@ export class PrimaryKeeper {
         if (status.window) await this.opts.primary.stop();
         this.state = "off";
         this.failures = 0;
+        this.startingSince = null;
       }
     } catch (err) {
       this.fail(err);
@@ -141,6 +164,7 @@ export class PrimaryKeeper {
     this.retryAt = 0;
     this.failures = 0;
     this.lastError = null;
+    this.startingSince = null;
     const status = await this.opts.primary.status();
     if (status.window) await this.opts.primary.stop();
     this.state = null;

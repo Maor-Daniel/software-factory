@@ -4,7 +4,7 @@ import { FactoryError, PrimaryKeeper, type PrimaryState, type PrimaryStatus, bac
 const status = (state: PrimaryState): PrimaryStatus => ({ state, window: state !== "off", ready: null, dialog: null });
 
 /** A first mate that can be told what state it reaches, and that records what the keeper asked of it. */
-function setup(opts: { enabled?: boolean; wanted?: boolean; graceMs?: number } = {}) {
+function setup(opts: { enabled?: boolean; wanted?: boolean; graceMs?: number; startStuckMs?: number } = {}) {
   const t = { now: 1_000_000, enabled: opts.enabled ?? true, wanted: opts.wanted ?? true };
   const log: string[] = [];
   const fake = {
@@ -26,7 +26,7 @@ function setup(opts: { enabled?: boolean; wanted?: boolean; graceMs?: number } =
     },
   };
   const errors: unknown[] = [];
-  const keeper = new PrimaryKeeper({ primary: fake, enabled: async () => t.enabled, wanted: () => t.wanted, graceMs: opts.graceMs ?? 600_000, now: () => t.now, onError: (e) => errors.push(e) });
+  const keeper = new PrimaryKeeper({ primary: fake, enabled: async () => t.enabled, wanted: () => t.wanted, graceMs: opts.graceMs ?? 600_000, startStuckMs: opts.startStuckMs, now: () => t.now, onError: (e) => errors.push(e) });
   return { t, log, fake, keeper, errors };
 }
 
@@ -169,6 +169,91 @@ describe("PrimaryKeeper", () => {
       await keeper.tick();
       expect(keeper.status(), state).toMatchObject({ failures: 0, state });
     }
+  });
+
+  it("says so when the first mate is still starting after five minutes, and not before, without starting it again", async () => {
+    const { keeper, fake, t, log } = setup();
+    fake.reaches = "starting";
+    await keeper.tick();
+    t.now += 4 * 60_000;
+    await keeper.tick();
+    expect(keeper.status().lastError).toBeNull();
+    t.now += 60_000;
+    await keeper.tick();
+    expect(keeper.status()).toMatchObject({ failures: 0, state: "starting", lastError: "The first mate has been starting for 5 minutes. Its session start has not finished, so it has not been told about its work." });
+    // It is reported, not retried: the window is there and a restart would only repeat the wait.
+    expect(log).toEqual(["ensure", "ensure", "ensure"]);
+  });
+
+  it("stops saying so once the first mate is running", async () => {
+    const { keeper, fake, t } = setup({ startStuckMs: 60_000 });
+    fake.reaches = "starting";
+    await keeper.tick();
+    t.now += 60_000;
+    await keeper.tick();
+    expect(keeper.status().lastError).toMatch(/starting for 1 minutes/);
+    fake.reaches = "running";
+    await keeper.tick();
+    expect(keeper.status()).toMatchObject({ state: "running", lastError: null });
+  });
+
+  it("does not count the time a person takes to answer a question as time spent starting", async () => {
+    const { keeper, fake, t } = setup({ startStuckMs: 5 * 60_000 });
+    fake.reaches = "starting";
+    await keeper.tick();
+    t.now += 4 * 60_000;
+    fake.reaches = "needs-you";
+    await keeper.tick();
+    t.now += 30 * 60_000;
+    await keeper.tick();
+    expect(keeper.status().lastError).toBeNull();
+    fake.reaches = "starting";
+    t.now += 60_000;
+    await keeper.tick();
+    t.now += 2 * 60_000;
+    await keeper.tick();
+    expect(keeper.status().lastError).toBeNull();
+  });
+
+  it("starts counting again after a failure, after the idle stop and after it is switched off", async () => {
+    // Each of these would otherwise leave an old start time behind that makes a fresh start look stuck at once.
+    const failed = setup({ startStuckMs: 5 * 60_000 });
+    failed.fake.reaches = "starting";
+    await failed.keeper.tick();
+    failed.t.now += 4 * 60_000;
+    failed.fake.fail = new Error("boom");
+    await failed.keeper.tick();
+    failed.fake.fail = null;
+    failed.t.now += 10 * 60_000;
+    await failed.keeper.tick();
+    expect(failed.keeper.status().lastError).toBeNull();
+
+    const idle = setup({ startStuckMs: 5 * 60_000, graceMs: 60_000 });
+    idle.fake.reaches = "starting";
+    await idle.keeper.tick();
+    idle.t.now += 4 * 60_000;
+    idle.t.wanted = false;
+    await idle.keeper.tick();
+    idle.t.now += 60_000;
+    await idle.keeper.tick(); // stopped after the grace time
+    expect(idle.log).toContain("stop");
+    idle.t.wanted = true;
+    await idle.keeper.tick();
+    idle.t.now += 2 * 60_000;
+    await idle.keeper.tick();
+    expect(idle.keeper.status().lastError).toBeNull();
+
+    const off = setup({ startStuckMs: 5 * 60_000 });
+    off.fake.reaches = "starting";
+    await off.keeper.tick();
+    off.t.now += 4 * 60_000;
+    off.t.enabled = false;
+    await off.keeper.tick();
+    off.t.enabled = true;
+    await off.keeper.tick();
+    off.t.now += 2 * 60_000;
+    await off.keeper.tick();
+    expect(off.keeper.status().lastError).toBeNull();
   });
 
   it("forgets its failures and waits when the settings are switched off", async () => {
