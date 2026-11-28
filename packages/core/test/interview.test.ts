@@ -164,6 +164,15 @@ describe("InterviewService", () => {
     expect(calls[1]?.input).toContain("R-07\nand R-01".replace(/\n/g, "\n> "));
   });
 
+  it("gives a second start on the same entry the plan that is already there", async () => {
+    const { svc, entry, calls } = await setup({ stdout: envelope(ANSWER) });
+    const [a, b] = await Promise.all([svc.start(entry.id), svc.start(entry.id)]);
+    expect(b.id).toBe(a.id);
+    await settled(svc, a.id);
+    expect(await svc.list(entry.id)).toHaveLength(1);
+    expect(calls).toHaveLength(1);
+  });
+
   it("keeps the person's answer when a turn fails, and retries it", async () => {
     const { svc, entry } = await setup({ stdout: "not json" }, { stdout: "not json" }, { stdout: envelope(ANSWER) });
     const v = await svc.start(entry.id);
