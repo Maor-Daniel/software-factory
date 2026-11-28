@@ -130,7 +130,7 @@ describe("ensureRunning", () => {
     expect(status.state).toBe("running");
     const launch = tmux.of("new-session")[0] ?? [];
     expect(launch.slice(0, 6)).toEqual(["new-session", "-d", "-s", "firstmate", "-n", "main"]);
-    for (const pair of [["-e", "FM_HOME=" + (await primaryHome(primary))], ["-e", "TMUX_TMPDIR=/t"], ["-e", "NM_HOME=/nm"], ["-e", "FM_BACKEND=tmux"], ["-e", "FM_SESSION_START_TIMEOUT=170"], ["-e", "FM_SESSION_START_ENDPOINT_TIMEOUT=3"], ["-c", "/fm"]]) {
+    for (const pair of [["-e", "FM_HOME=" + (await primaryHome(primary))], ["-e", "TMUX_TMPDIR=/t"], ["-e", "NM_HOME=/nm"], ["-e", "FM_BACKEND=tmux"], ["-c", "/fm"]]) {
       expect(launch.join(" ")).toContain(pair.join(" "));
     }
     expect(launch.slice(-9)).toEqual(["claude", "--setting-sources", "project,local", "--model", "sonnet", "--effort", "medium", "--permission-mode", "auto"]);

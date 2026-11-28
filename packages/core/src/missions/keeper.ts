@@ -26,7 +26,10 @@ export interface KeeperStatus {
 }
 
 const DEFAULT_GRACE_MS = 10 * 60_000;
-/** A session start that has not finished after this long is not slow, it is stuck: firstmate stops it at three minutes at the latest. */
+/**
+ * A session start that has not finished after this long is not slow, it is stuck: firstmate ends its own after two minutes and then never records
+ * that it finished. It takes about 17 seconds on a machine at full speed, and far longer when the machine is throttled, as in Low Power Mode.
+ */
 const DEFAULT_START_STUCK_MS = 5 * 60_000;
 const BACKOFF_BASE_MS = 5000;
 const BACKOFF_MAX_MS = 5 * 60_000;
