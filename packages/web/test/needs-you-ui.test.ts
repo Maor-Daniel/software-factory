@@ -1,15 +1,23 @@
 import { describe, expect, it } from "vitest";
-import { countNeedsYou, titleWithCount } from "../src/pipeline-ui";
+import { attentionFirst, countNeedsYou, filterNeedsYou, titleWithCount } from "../src/pipeline-ui";
 
-const item = (statuses: string[], stopped = false) => ({
-  stopped,
-  stages: Object.fromEntries(statuses.map((status, i) => [`s${i}`, { status }])) as never,
-});
+const at = (level?: "action" | "problem", id = "x") => ({ id, attention: level ? { level, kind: "answer", stage: "build", label: "l" } : null }) as never;
 
 describe("needs you", () => {
-  it("counts items with a stage waiting for a person, and skips stopped and finished ones", () => {
+  it("counts only items whose attention is an action, not problems or quiet items", () => {
     expect(countNeedsYou([])).toBe(0);
-    expect(countNeedsYou([item(["done", "running"]), item(["done", "needs-human"]), item(["awaiting-approval", "pending"]), item(["needs-human"], true), item(["done", "failed"])])).toBe(2);
+    expect(countNeedsYou([at("action"), at("action"), at("problem"), at()])).toBe(2);
+  });
+
+  it("puts action first, then problems, keeping the order otherwise", () => {
+    const list = [at(undefined, "a"), at("problem", "b"), at("action", "c"), at(undefined, "d"), at("action", "e")] as { id: string }[];
+    expect(attentionFirst(list as never).map((i) => (i as unknown as { id: string }).id)).toEqual(["c", "e", "b", "a", "d"]);
+  });
+
+  it("filters to action items only when on", () => {
+    const list = [at("action"), at("problem"), at()];
+    expect(filterNeedsYou(list, true)).toHaveLength(1);
+    expect(filterNeedsYou(list, false)).toHaveLength(3);
   });
 
   it("puts the count in the tab title only when something waits", () => {

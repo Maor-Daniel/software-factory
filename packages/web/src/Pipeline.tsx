@@ -5,7 +5,7 @@ import { ItemDialog } from "./ItemDialog";
 import { NewItemDialog } from "./NewItemDialog";
 import { ProjectDialog } from "./ProjectDialog";
 import { SetupMissionsDialog } from "./SetupMissionsDialog";
-import { BOARD_STAGES, STAGE_TITLE, STATUS, onItemEvents, safePrUrl } from "./pipeline-ui";
+import { ATTENTION_STYLE, BOARD_STAGES, STAGE_TITLE, STATUS, attentionFirst, countNeedsYou, filterNeedsYou, onItemEvents, safePrUrl } from "./pipeline-ui";
 import { errorMessage } from "./skills-ui";
 
 interface MissionsInfo {
@@ -27,6 +27,7 @@ export function Pipeline() {
   const [addingProject, setAddingProject] = useState(false);
   const [settingUp, setSettingUp] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [onlyNeedsYou, setOnlyNeedsYou] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -69,8 +70,11 @@ export function Pipeline() {
 
   const blocking = missions?.checks.filter((c) => c.required && !c.ok && c.id !== "real-workers") ?? [];
   const needsConsent = missions?.checks.find((c) => c.id === "real-workers" && !c.ok);
-  const active = (items ?? []).filter((i) => i.current !== null);
-  const finished = (items ?? []).filter((i) => i.current === null);
+  const needsYouCount = countNeedsYou(items ?? []);
+  // Items only change on a load, so this order only moves when the board reloads, never under the pointer.
+  const shown = attentionFirst(filterNeedsYou(items ?? [], onlyNeedsYou));
+  const active = shown.filter((i) => i.current !== null);
+  const finished = shown.filter((i) => i.current === null);
 
   return (
     <div className="space-y-5">
@@ -80,6 +84,15 @@ export function Pipeline() {
           <p className="text-sm opacity-70">Work items move left to right. You approve the plan and the merge.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className={`btn btn-sm ${onlyNeedsYou ? "btn-warning" : "btn-outline"}`}
+            aria-pressed={onlyNeedsYou}
+            onClick={() => setOnlyNeedsYou((v) => !v)}
+          >
+            Needs you
+            <span className="badge badge-sm badge-neutral">{needsYouCount}</span>
+          </button>
           <select className="select select-sm" aria-label="Filter by project" value={project} onChange={(e) => setProject(e.target.value)}>
             <option value="">All projects</option>
             {projects.map((p) => (
@@ -234,17 +247,29 @@ function ItemCard({ item, onOpen }: { item: ItemSummary; onOpen(): void }) {
   const stage = item.current;
   const s = stage ? item.stages[stage] : null;
   const pr = safePrUrl(item.pr);
+  const attention = item.attention;
+  const style = attention ? ATTENTION_STYLE[attention.level] : null;
   return (
     <button
       type="button"
       onClick={onOpen}
-      className="block w-full rounded-box border border-base-300 bg-base-100 p-3 text-left shadow-sm transition hover:border-primary/60"
+      aria-label={attention ? `${attention.label}: ${item.title}` : undefined}
+      className={`block w-full rounded-box border border-base-300 bg-base-100 p-3 text-left shadow-sm transition hover:border-primary/60 ${style?.edge ?? ""}`}
     >
       <div className="line-clamp-2 text-sm font-semibold">{item.title}</div>
       <div className="mt-1 text-xs opacity-60">{item.project}</div>
       <div className="mt-2 flex flex-wrap items-center gap-1">
-        {s ? <span className={`badge badge-sm ${STATUS[s.status].cls}`}>{STATUS[s.status].text}</span> : <span className="badge badge-sm badge-soft badge-success">Merged</span>}
-        {item.stopped ? <span className="badge badge-sm badge-soft badge-error">Stopped</span> : null}
+        {attention && style ? (
+          <span className={`badge badge-sm font-semibold ${style.badge}`}>
+            <span aria-hidden="true">{style.icon}</span>
+            {attention.label}
+          </span>
+        ) : s ? (
+          <span className={`badge badge-sm ${STATUS[s.status].cls}`}>{STATUS[s.status].text}</span>
+        ) : (
+          <span className="badge badge-sm badge-soft badge-success">Merged</span>
+        )}
+        {item.stopped && attention?.kind !== "reopen" ? <span className="badge badge-sm badge-soft badge-error">Stopped</span> : null}
         {pr ? <span className="badge badge-sm badge-ghost">PR</span> : null}
       </div>
       {s?.detail ? <div className="mt-2 line-clamp-2 text-xs opacity-70">{s.detail}</div> : null}

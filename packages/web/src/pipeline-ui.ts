@@ -51,10 +51,26 @@ export function onItemEvents(onChange: (itemId: string) => void): () => void {
   return () => controller.abort();
 }
 
-/** How many items wait for a person: a stage that needs a human or an approval. A stopped item waits for a reopen, which is not counted. */
-export function countNeedsYou(items: Pick<ItemSummary, "stages" | "stopped">[]): number {
-  return items.filter((i) => !i.stopped && Object.values(i.stages).some((s) => s.status === "needs-human" || s.status === "awaiting-approval")).length;
+/** How many items wait for a person to act. Failed and stopped items show as problems but are not counted. */
+export function countNeedsYou(items: Pick<ItemSummary, "attention">[]): number {
+  return items.filter((i) => i.attention?.level === "action").length;
 }
+
+/** Items that need action first, otherwise in the given order. Stable, so it only reorders what must move up. */
+export function attentionFirst<T extends Pick<ItemSummary, "attention">>(items: T[]): T[] {
+  const rank = (i: T) => (i.attention?.level === "action" ? 0 : i.attention ? 1 : 2);
+  return items.map((item, n) => ({ item, n })).sort((a, b) => rank(a.item) - rank(b.item) || a.n - b.n).map((x) => x.item);
+}
+
+/** Keep only items that need action, when the "Needs you" filter is on. */
+export function filterNeedsYou<T extends Pick<ItemSummary, "attention">>(items: T[], on: boolean): T[] {
+  return on ? items.filter((i) => i.attention?.level === "action") : items;
+}
+
+export const ATTENTION_STYLE: Record<"action" | "problem", { badge: string; edge: string; icon: string }> = {
+  action: { badge: "badge-warning", edge: "border-l-4 border-l-warning bg-warning/10", icon: "\u25CF" },
+  problem: { badge: "badge-error badge-soft", edge: "border-l-4 border-l-error bg-error/5", icon: "\u25B2" },
+};
 
 export const APP_TITLE = "Software Factory";
 

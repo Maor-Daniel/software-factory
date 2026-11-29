@@ -430,6 +430,7 @@ describe("asks", () => {
     expect(view.ask).toMatchObject({ kind: "question", text: QUESTION });
     expect(JSON.stringify(view.events)).not.toContain(QUESTION);
     expect(JSON.stringify(await ctx.service.list())).not.toContain(QUESTION);
+    expect((await ctx.service.list())[0]?.attention).toMatchObject({ level: "action", kind: "answer", stage: "build" });
     expect(JSON.stringify(ctx.published)).not.toContain(QUESTION);
     expect(JSON.stringify(await readStageEvents(ctx.home, item))).not.toContain(QUESTION);
 

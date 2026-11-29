@@ -9,6 +9,7 @@ import { listReferences, referenceFilePath } from "../references";
 import type { Project, Reference } from "../schemas";
 import { storeDirFor, type SkillsContext } from "../skills/scope";
 import { readSkillMeta } from "../skills/inventory";
+import { type Attention, attentionFor } from "./attention";
 import { type BriefReference, buildBrief } from "./brief";
 import { type DeliveryMode, type Effect, type PendingAsk, deriveFromLedger } from "./derive";
 import { foldEvents } from "./engine";
@@ -40,6 +41,8 @@ export interface ItemSummary {
   stages: ItemState["stages"];
   pr: string | null;
   stopped: boolean;
+  /** What this item needs from a person, if anything. Factory-written labels only. */
+  attention: Attention | null;
 }
 
 export interface ItemView {
@@ -85,6 +88,7 @@ function summarize(item: WorkItem, state: ItemState): ItemSummary {
     stages: state.stages,
     pr: state.pr,
     stopped: state.stopped,
+    attention: attentionFor(state),
   };
 }
 
