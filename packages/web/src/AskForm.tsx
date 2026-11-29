@@ -8,10 +8,12 @@ interface Props {
   onAnswer(body: TurnBody, shown: string): void;
   /** Looks at the file this question points at, for example the brand book page. */
   onPreview?(path: string): void;
+  /** More buttons beside the answer button, such as "Not sure". */
+  actions?: React.ReactNode;
 }
 
 /** The worker's question as a form. Every answer goes back as the next turn, in the person's own words. */
-export function AskForm({ ask, busy, onAnswer, onPreview }: Props) {
+export function AskForm({ ask, busy, onAnswer, onPreview, actions }: Props) {
   const [picked, setPicked] = useState<string[]>([]);
   const [other, setOther] = useState("");
   const [text, setText] = useState("");
@@ -111,6 +113,7 @@ export function AskForm({ ask, busy, onAnswer, onPreview }: Props) {
             Answer
           </button>
         )}
+        {actions}
       </div>
     </form>
   );

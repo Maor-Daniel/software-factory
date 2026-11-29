@@ -240,7 +240,7 @@ export function Pipeline({ workspace }: { workspace?: string } = {}) {
           }}
         />
       ) : null}
-      {openId ? <ItemDialog key={openId} id={openId} onClose={() => setOpenId(null)} onChanged={() => void load()} /> : null}
+      {openId ? <ItemDialog key={openId} id={openId} onClose={() => (setOpenId(null), window.history.replaceState(null, "", window.location.hash.split("?")[0]))} onChanged={() => void load()} /> : null}
       {firstMateOpen ? <FirstMatePanel onClose={() => setFirstMateOpen(false)} onOpenItem={(id) => setOpenId(id)} onChanged={() => void load()} /> : null}
       {addingProject ? (
         <ProjectDialog

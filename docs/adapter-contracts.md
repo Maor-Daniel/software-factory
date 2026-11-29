@@ -1031,4 +1031,9 @@ Not checked, because the complete skill is not on this machine:
 - That `/mantis-client-deck <text>` in the first message loads the skill and runs its scripts end to end.
 - That the `Bash(...)` allow patterns cover every command the skill's workflow runs.
 
+A second worker, Dreamer, uses the same engine with `kind: "dreamer"`, the agent `dreamer`, `--tools WebSearch,WebFetch`, and no `--settings` and no `--add-dir`.
+A worker with no tool that reads, writes or runs needs no hook, so `settingsJson` and `addDirs` are optional in `ChatWorkerSpec` and `buildChatArgs` leaves the flags out when they are absent (tested in `packages/core/test/dreamer.test.ts`).
+It also ends a message with a `dream` block (JSON: `topic`, `coverage`, `brief`, `feasibility`, `ready`) before the `ask` block.
+That contract is read after the last word and checked by `applyDream`, and is not repaired when it is wrong.
+
 The `ask` block is the one contract the model keeps: a fenced block named `ask` at the end of a message, with one JSON object of type `single`, `multi`, `text` or `approve` (fixtures are in `packages/core/test/presentation.test.ts`).

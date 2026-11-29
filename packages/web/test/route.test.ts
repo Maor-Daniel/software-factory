@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { globalHref, parseRoute, redirectFor, workspaceHref } from "../src/route";
+import { dreamerHref, globalHref, itemFromHash, itemHref, parseRoute, redirectFor, workspaceHref } from "../src/route";
 
 describe("parseRoute", () => {
   it("names a deck inside presentations, and a conversation only inside chat", () => {
@@ -16,6 +16,27 @@ describe("parseRoute", () => {
     expect(parseRoute("#/skills")).toEqual({ scope: "global", page: "skills" });
     expect(parseRoute("#/chat")).toEqual({ scope: "global", page: "chat" });
     expect(parseRoute("#/pipeline")).toEqual({ scope: "global", page: "pipeline" });
+  });
+
+  it("finds Dreamer, and one dream inside it", () => {
+    expect(parseRoute("#/dreamer")).toEqual({ scope: "global", page: "dreamer" });
+    expect(parseRoute("#/dreamer/")).toEqual({ scope: "global", page: "dreamer" });
+    expect(parseRoute("#/dreamer/abc-1")).toEqual({ scope: "global", page: "dreamer", id: "abc-1" });
+    expect(parseRoute("#/dreamer/a%20b")).toEqual({ scope: "global", page: "dreamer", id: "a b" });
+    expect(parseRoute("#/dreamer/a/b")).toEqual({ scope: "unknown" });
+    expect(parseRoute("#/dreamer/%E0%A4%A")).toEqual({ scope: "unknown" });
+    // Pages that name nothing still take no id.
+    expect(parseRoute("#/skills/abc")).toEqual({ scope: "unknown" });
+    expect(globalHref("dreamer")).toBe("#/dreamer");
+    expect(dreamerHref()).toBe("#/dreamer");
+    expect(dreamerHref("a b")).toBe("#/dreamer/a%20b");
+  });
+
+  it("links to a work item in a project's pipeline, and reads the item back", () => {
+    expect(itemHref("acme", "w-0000abcd")).toBe("#/w/acme/pipeline?item=w-0000abcd");
+    expect(parseRoute(itemHref("acme", "w-0000abcd"))).toEqual({ scope: "workspace", project: "acme", page: "pipeline", id: null });
+    expect(itemFromHash(itemHref("acme", "w-0000abcd"))).toBe("w-0000abcd");
+    expect(itemFromHash("#/w/acme/pipeline")).toBeNull();
   });
 
   it("finds pages inside a workspace", () => {

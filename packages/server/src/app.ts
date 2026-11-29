@@ -37,6 +37,7 @@ import {
   type OrganizerApi,
   type PipelineEvent,
   PipelineService,
+  DreamerService,
   PresentationService,
   ProjectGateSetup,
   STAGE_IDS,
@@ -108,6 +109,7 @@ import { EventHub } from "./events";
 import { bearerAuth, hostOriginGuard } from "./guard";
 import { jsonBodyLimit, securityHeaders } from "./headers";
 import { registerChatRoutes as registerFactoryChatRoutes } from "./chat";
+import { registerDreamerRoutes } from "./dreamer";
 import { registerPresentationRoutes } from "./presentations";
 import { registerReferenceRoutes } from "./references";
 import { registerSystemRoutes } from "./system";
@@ -150,6 +152,8 @@ export interface AppOptions {
   chat?: FactoryChatService;
   /** The presentation worker. Defaults to one that runs on the same chat service. */
   presentations?: PresentationService;
+  /** Dreamer, which shapes ideas and can bring one to the pipeline. Defaults to one on the same chat service and pipeline. */
+  dreamer?: DreamerService;
   /** Reports the state of the background loop that follows firstmate. */
   supervisorStatus?: () => SupervisorStatus | null;
   /** The first mate: whether it is on, what the person has told it, and what the workers are waiting on. Not there when the runner is not firstmate. */
@@ -208,6 +212,8 @@ const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503 | 504>> = {
   "presentation-blocked": 409,
   "presentation-skill-missing": 503,
   "presentation-failed": 502,
+  "dream-not-found": 404,
+  "dream-blocked": 409,
   "chat-blocked": 409,
   "chat-failed": 502,
   "account-not-found": 404,
@@ -507,6 +513,7 @@ export function createApp(opts: AppOptions): Hono {
   const chatService = opts.chat ?? new FactoryChatService({ home, login: claude.login, skills: ctx });
   registerFactoryChatRoutes(app, { home, skills: ctx, chat: chatService });
   registerPresentationRoutes(app, { home, skills: ctx, presentations: opts.presentations ?? new PresentationService({ home, chat: chatService, skills: ctx }) });
+  registerDreamerRoutes(app, { home, dreamer: opts.dreamer ?? new DreamerService({ home, chat: chatService, pipeline }) });
 
   // ---- skills ---------------------------------------------------------------
   const scopeOf = (c: Context): SkillScope => {

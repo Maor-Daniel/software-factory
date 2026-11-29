@@ -17,8 +17,8 @@ export type ChatToolMode = (typeof CHAT_TOOL_MODES)[number];
 /** What `read-only` allows: look at files, search, and read the web. Nothing that writes or runs. */
 export const READ_ONLY_TOOLS = ["Read", "Grep", "Glob", "WebSearch", "WebFetch"] as const;
 
-/** What kind of conversation this is. A presentation worker's conversation is kept apart from the chats people start themselves. */
-export const CHAT_KINDS = ["chat", "presentation"] as const;
+/** What kind of conversation this is. A worker's conversation (a presentation, a dream) is kept apart from the chats people start themselves. */
+export const CHAT_KINDS = ["chat", "presentation", "dreamer"] as const;
 export type ChatKind = (typeof CHAT_KINDS)[number];
 
 /**
@@ -31,12 +31,12 @@ export interface ChatWorkerSpec {
   agent: string;
   agentsJson: string;
   cwd: string;
-  /** More folders the agent may read, such as the skill's own. */
-  addDirs: string[];
+  /** More folders the agent may read, such as the skill's own. None by default. */
+  addDirs?: string[];
   tools: string[];
   allowedTools: string[];
-  /** A settings JSON string, used for the hook that keeps the agent inside its folders. */
-  settingsJson: string;
+  /** A settings JSON string, used for the hook that keeps the agent inside its folders. A worker with no tool that writes or runs needs no hook. */
+  settingsJson?: string;
   /** Run without the chat instructions: they are written for a chat, not for this worker. */
   skipInstructions?: boolean;
 }

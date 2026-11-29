@@ -21,7 +21,7 @@ export interface ChatSendInput {
   tools?: ChatToolMode;
   /** A skill to run this message with, by name. It must be one `listChatSkills` offers for the conversation's project. */
   skill?: string;
-  /** Set only by factory code (the presentation worker): runs the turn as an agent with its own tools and folder. */
+  /** Set only by factory code (the presentation and dreamer workers): runs the turn as an agent with its own tools and folder. */
   worker?: ChatWorkerSpec;
 }
 
@@ -53,8 +53,9 @@ export function buildChatArgs(opts: { prompt: string; resume: string | null; too
   // -p cannot ask for approval, so what is not listed here is not available at all. `--` keeps a prompt that starts with a dash a prompt.
   if (opts.worker) {
     const w = opts.worker;
-    args.push("--agents", w.agentsJson, "--agent", w.agent, "--settings", w.settingsJson);
-    for (const dir of w.addDirs) args.push("--add-dir", dir);
+    args.push("--agents", w.agentsJson, "--agent", w.agent);
+    if (w.settingsJson !== undefined) args.push("--settings", w.settingsJson);
+    for (const dir of w.addDirs ?? []) args.push("--add-dir", dir);
     // What is not allowed here is refused rather than asked about, as -p cannot ask. The hook in the settings narrows Bash and writes further.
     args.push("--tools", w.tools.join(","), "--allowedTools", w.allowedTools.join(","));
   } else if (opts.tools === "none") args.push("--tools", "");

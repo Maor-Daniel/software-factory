@@ -5,6 +5,7 @@ import { Chat } from "./Chat";
 import { UNAUTHORIZED_EVENT, api, captureToken } from "./api";
 import { Claude } from "./Claude";
 import { Dashboard } from "./Dashboard";
+import { Dreamer } from "./Dreamer";
 import { Pipeline } from "./Pipeline";
 import { countNeedsYou, onItemEvents, titleWithCount } from "./pipeline-ui";
 import { Projects } from "./Projects";
@@ -29,6 +30,7 @@ const NAV: { heading: string | null; items: NavItem[] }[] = [
     heading: "Factory",
     items: [
       { label: "Chat", page: "chat" },
+      { label: "Dreamer", page: "dreamer" },
       { label: "Pipeline (all projects)", page: "pipeline" },
       { label: "Skills", page: "skills" },
       { label: "References", page: "references" },
@@ -55,7 +57,8 @@ const WORKSPACE_NAV: { label: string; page: WorkspacePage }[] = [
   { label: "Presentations", page: "presentations" },
 ];
 
-const SCREENS: Record<GlobalPage, () => React.JSX.Element> = {
+/** Every global page but Dreamer, which is told which dream the address names. */
+const SCREENS: Record<Exclude<GlobalPage, "dreamer">, () => React.JSX.Element> = {
   workspaces: Workspaces,
   status: Dashboard,
   chat: Chat,
@@ -79,6 +82,7 @@ function currentRoute(): Route {
 
 function Screen({ route }: { route: Route }) {
   if (route.scope === "global") {
+    if (route.page === "dreamer") return <Dreamer id={route.id ?? null} />;
     const Page = SCREENS[route.page];
     return <Page />;
   }
