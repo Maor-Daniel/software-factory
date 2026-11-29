@@ -6,7 +6,7 @@
 export const GLOBAL_PAGES = ["workspaces", "status", "chat", "projects", "pipeline", "skills", "claude", "activity", "workspace", "changes", "references", "settings"] as const;
 export type GlobalPage = (typeof GLOBAL_PAGES)[number];
 
-export const WORKSPACE_PAGES = ["overview", "chat", "pipeline", "presentations"] as const;
+export const WORKSPACE_PAGES = ["overview", "chat", "pipeline", "programs", "presentations"] as const;
 export type WorkspacePage = (typeof WORKSPACE_PAGES)[number];
 
 export type Route = { scope: "global"; page: GlobalPage } | { scope: "workspace"; project: string; page: WorkspacePage; id: string | null } | { scope: "unknown" };
@@ -53,7 +53,7 @@ export function parseRoute(hash: string): Route {
     const page = parts[2] ?? "overview";
     if (!(WORKSPACE_PAGES as readonly string[]).includes(page)) return { scope: "unknown" };
     const id = parts[3] === undefined ? null : decode(parts[3]);
-    if (parts.length > 4 || (parts[3] !== undefined && (id === null || (page !== "chat" && page !== "presentations")))) return { scope: "unknown" };
+    if (parts.length > 4 || (parts[3] !== undefined && (id === null || (page !== "chat" && page !== "presentations" && page !== "programs")))) return { scope: "unknown" };
     return { scope: "workspace", project, page: page as WorkspacePage, id };
   }
   const found = GLOBAL_PAGES.find((p) => p !== "workspaces" && parts.length === 1 && GLOBAL_HASH[p] === `#/${parts[0]}`);

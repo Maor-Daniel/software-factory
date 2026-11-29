@@ -230,6 +230,44 @@ Things to know:
 - The `harness` setting can be a raw launch command (it contains a space), which is how stand-in workers are used for testing.
   The worker finds its task id in `$FM_TASK_ID`.
 
+## Programs
+
+A program is for a change too big for one idea and one session, such as a new product.
+It lives in a project's workspace, under Programs.
+
+1. Write the goal and, if you like, a shared context (conventions, constraints).
+   A secret in either is refused, and the context is capped at 20,000 characters.
+2. Break it down.
+   A headless Claude Code run (read-only, no tools) proposes 3 to 12 chunks, each with a spec, acceptance checks and the chunks it waits for.
+   The code checks the result: unique ids, known dependencies, no cycles, at most 12 chunks.
+   One bad answer is retried once.
+3. Edit the chunks: change, add, split or remove them, and set what each waits for.
+   Nothing launches until you approve the plan, and saving an edit sets the program back to draft.
+4. Launch a chunk, or Launch all ready.
+   A chunk becomes an ordinary pipeline item whose idea holds the goal, the chunk's spec and checks, a line for each merged chunk it builds on, and the shared context.
+   A chunk waits until the chunks it depends on are merged, so there are no stacked PRs.
+5. Replan remaining rewrites only the chunks that were not launched, and says why in the program's history.
+
+Chunk status is never stored.
+It is worked out from the item's own events (not ready, ready, queued, running, needs you, done, or detached when the item was removed from the pipeline), so a lost session loses nothing.
+The only thing kept about a finished chunk is a one-line summary, which is passed to the chunks that depend on it.
+
+Limits, so one program cannot take the whole machine:
+
+- A program runs at most 3 chunks at once by default (`max_running`, 1 to 10).
+- A full worktree pool never fails a chunk.
+  The chunk stays ready, the page says so with the pool's own message (which names `max_trees` in `treehouse.toml`), and it launches when a worktree is free.
+- Launch all ready queues the ready chunks.
+  Each starts by itself, in order, when a slot and a worktree are free.
+  Nothing is queued unless you ask.
+  If a queued chunk cannot launch for another reason, the page shows "Launch failed" with the cause on that chunk until it launches or is edited.
+- A brief over the item's idea limit (60,000 characters) refuses with the number and never cuts anything.
+
+A program is stored under `projects/<project>/programs/pg-xxxxxxxx/` as `program.yaml`, `context.md`, `chunks.yaml` and `history.jsonl`.
+Each write bumps the program's `version`, and a save made from an older version is refused, so two tabs never overwrite each other.
+Deleting a program moves its folder to `.local/deleted-programs/`, and the items it launched stay.
+The API is under `/api/programs`.
+
 ## The first mate
 
 By default the factory supervises the workers itself, and nothing here is on.
@@ -777,7 +815,7 @@ The tests use recorded output of the real tools in `fixtures/` and stand-in prog
 ## Layout
 
 ```
-packages/core     FactoryHome (the folder layout), schemas, skills, pipeline, firstmate and no-mistakes adapters, export/import, secret scan, SQLite index, doctor
+packages/core     FactoryHome (the folder layout), schemas, skills, pipeline, programs, firstmate and no-mistakes adapters, export/import, secret scan, SQLite index, doctor
 packages/server   Hono API on 127.0.0.1: bearer token, Host/Origin guard, SSE, static UI
 packages/web      React + Vite + Tailwind/DaisyUI
 packages/cli      the `factory` command
