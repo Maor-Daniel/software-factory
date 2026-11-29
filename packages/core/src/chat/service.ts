@@ -3,6 +3,7 @@ import { ClaudeLoginReader, KEEP_API_ENV, withoutApiEnv } from "../claude/login"
 import { FactoryError } from "../errors";
 import type { FactoryHome } from "../home";
 import { getLocalPaths } from "../projects";
+import { type SkillsContext, listChatSkills } from "../skills";
 import { StreamParser } from "./stream";
 import { type ChatSpawn, spawnStreaming } from "./spawn-stream";
 import { appendMessage, createConversation, deriveTitle, getConversation, readInstructions, saveMeta } from "./store";
@@ -18,6 +19,8 @@ export interface ChatSendInput {
   /** A registered project to run in. Only for a new conversation: a conversation keeps its project. */
   project?: string | null;
   tools?: ChatToolMode;
+  /** A skill to run this message with, by name. It must be one `listChatSkills` offers for the conversation's project. */
+  skill?: string;
 }
 
 export interface ChatRun {
@@ -35,10 +38,12 @@ export interface ChatServiceOptions {
   env?: NodeJS.ProcessEnv;
   spawn?: ChatSpawn;
   timeoutMs?: number;
+  /** Where skills live. Without it no skill can be chosen. */
+  skills?: SkillsContext;
 }
 
 /** The arguments for one turn. Pure, so the choices that matter (resume, tools, instructions) can be tested without a process. */
-export function buildChatArgs(opts: { prompt: string; resume: string | null; tools: ChatToolMode; instructions: string }): string[] {
+export function buildChatArgs(opts: { prompt: string; resume: string | null; tools: ChatToolMode; instructions: string; skill?: string | null }): string[] {
   const args = ["-p", "--output-format", "stream-json", "--include-partial-messages", "--verbose"];
   if (opts.resume) args.push("--resume", opts.resume);
   // Appended, never replacing: Claude Code keeps its own behaviour and the user's CLAUDE.md, skills and agents load as they always do.
@@ -46,7 +51,9 @@ export function buildChatArgs(opts: { prompt: string; resume: string | null; too
   // -p cannot ask for approval, so what is not listed here is not available at all. `--` keeps a prompt that starts with a dash a prompt.
   if (opts.tools === "none") args.push("--tools", "");
   else args.push("--tools", READ_ONLY_TOOLS.join(","), "--allowedTools", READ_ONLY_TOOLS.join(","));
-  args.push("--permission-mode", "default", "--", opts.prompt);
+  // A chosen skill goes in as `/name text`, which Claude Code resolves itself, so supporting files and frontmatter behave as in the terminal.
+  const prompt = opts.skill ? `/${opts.skill} ${opts.prompt}` : opts.prompt;
+  args.push("--permission-mode", "default", "--", prompt);
   return args;
 }
 
@@ -85,6 +92,8 @@ export class ChatService {
     }
 
     const project = meta ? meta.project : (input.project ?? null);
+    const skill = input.skill ?? null;
+    if (skill !== null) await this.assertSkill(skill, project);
     const cwd = await this.workingDir(project);
     const conversation = meta ?? (await createConversation(home, { prompt, project, tools: input.tools ?? "read-only" }));
     // A conversation keeps the tools it started with: widening them mid-way would surprise whoever opened it.
@@ -93,7 +102,7 @@ export class ChatService {
 
     this.active.add(conversation.id);
     const controller = new AbortController();
-    const args = buildChatArgs({ prompt, resume: conversation.session_id, tools, instructions });
+    const args = buildChatArgs({ prompt, resume: conversation.session_id, tools, instructions, skill });
     const state = { started: false };
     return {
       conversation,
@@ -102,8 +111,15 @@ export class ChatService {
         // Events nobody ever started reading never reach the cleanup at the end of the run, so the place is given back here.
         if (!state.started) this.active.delete(conversation.id);
       },
-      events: this.run({ conversation, prompt, args, cwd, env: withoutApiEnv(env), signal: controller.signal, state }),
+      events: this.run({ conversation, prompt, skill, args, cwd, env: withoutApiEnv(env), signal: controller.signal, state }),
     };
+  }
+
+  /** A skill can only be run when the person could have picked it: it is in this project's folder or the global one, and installed. */
+  private async assertSkill(name: string, project: string | null): Promise<void> {
+    const { skills } = this.opts;
+    const offered = skills ? await listChatSkills(skills, project) : [];
+    if (!offered.some((s) => s.name === name)) throw new FactoryError("chat-invalid", `There is no skill called ${name} to use here`);
   }
 
   private async workingDir(project: string | null): Promise<string> {
@@ -120,7 +136,7 @@ export class ChatService {
     return checkout;
   }
 
-  private async *run(job: { conversation: ChatMeta; prompt: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv; signal: AbortSignal; state: { started: boolean } }): AsyncGenerator<ChatEvent> {
+  private async *run(job: { conversation: ChatMeta; prompt: string; skill: string | null; args: string[]; cwd: string; env: NodeJS.ProcessEnv; signal: AbortSignal; state: { started: boolean } }): AsyncGenerator<ChatEvent> {
     const { home } = this.opts;
     const { conversation: meta } = job;
     job.state.started = true;
@@ -140,7 +156,7 @@ export class ChatService {
     let finished = false;
 
     try {
-      await appendMessage(home, meta.id, { role: "user", text: job.prompt, at: new Date().toISOString() });
+      await appendMessage(home, meta.id, { role: "user", text: job.prompt, at: new Date().toISOString(), ...(job.skill ? { skill: job.skill } : {}) });
       yield { type: "session", conversation: meta.id, session_id: sessionId };
 
       const finish = this.spawn(this.bin, job.args, {

@@ -28,7 +28,7 @@ const MetaSchema = z.object({
   cost_usd: z.number(),
   turns: z.number().int(),
 });
-const MessageSchema = z.object({ role: z.enum(["user", "assistant"]), text: z.string(), at: z.string() });
+const MessageSchema = z.object({ role: z.enum(["user", "assistant"]), text: z.string(), at: z.string(), skill: z.string().optional() });
 
 export function isConversationId(id: string): boolean {
   return ID.test(id);

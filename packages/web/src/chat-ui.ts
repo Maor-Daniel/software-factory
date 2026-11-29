@@ -1,4 +1,4 @@
-import type { ChatEvent, ChatMessage } from "@factory/core";
+import type { ChatEvent, ChatMessage, ChatSkill } from "@factory/core";
 
 export interface UiTool {
   id: string;
@@ -10,6 +10,8 @@ export interface UiMessage {
   key: string;
   role: "user" | "assistant";
   text: string;
+  /** The skill the person ran this message with. */
+  skill: string | null;
   tools: UiTool[];
   /** Why the turn ended badly, shown under what was said. */
   error: string | null;
@@ -38,12 +40,12 @@ export function fromStored(conversation: string, stored: ChatMessage[]): ChatVie
   return {
     ...EMPTY_VIEW,
     conversation,
-    messages: stored.map((m) => ({ key: nextKey(), role: m.role, text: m.text, tools: [], error: null, streaming: false })),
+    messages: stored.map((m) => ({ key: nextKey(), role: m.role, text: m.text, skill: m.skill ?? null, tools: [], error: null, streaming: false })),
   };
 }
 
 /** The person sent a message: it shows at once, with an empty answer waiting under it. */
-export function startTurn(view: ChatView, prompt: string): ChatView {
+export function startTurn(view: ChatView, prompt: string, skill: string | null = null): ChatView {
   return {
     ...view,
     busy: true,
@@ -51,8 +53,8 @@ export function startTurn(view: ChatView, prompt: string): ChatView {
     cost_usd: null,
     messages: [
       ...view.messages,
-      { key: nextKey(), role: "user", text: prompt, tools: [], error: null, streaming: false },
-      { key: nextKey(), role: "assistant", text: "", tools: [], error: null, streaming: true },
+      { key: nextKey(), role: "user", text: prompt, skill, tools: [], error: null, streaming: false },
+      { key: nextKey(), role: "assistant", text: "", skill: null, tools: [], error: null, streaming: true },
     ],
   };
 }
@@ -124,3 +126,19 @@ export const TOOL_CHOICES: { id: ToolChoice; label: string; hint: string }[] = [
   { id: "read-only", label: "Read files and search the web", hint: "Cannot edit files or run commands" },
   { id: "none", label: "Answer only", hint: "No tools at all" },
 ];
+
+/** What follows a leading slash while the person is still typing a skill name, or null when the box is not asking for a skill. */
+export function slashQuery(draft: string): string | null {
+  const m = /^\/([A-Za-z0-9._-]*)$/.exec(draft);
+  return m ? (m[1] as string) : null;
+}
+
+/** The skills whose name or description matches, names that start with the query first. */
+export function matchSkills(skills: ChatSkill[], query: string): ChatSkill[] {
+  const q = query.trim().toLowerCase();
+  if (q === "") return skills;
+  const rank = (s: ChatSkill) => (s.name.toLowerCase().startsWith(q) ? 0 : s.name.toLowerCase().includes(q) ? 1 : s.description.toLowerCase().includes(q) ? 2 : 3);
+  return skills
+    .filter((s) => rank(s) < 3)
+    .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+}

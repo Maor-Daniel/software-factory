@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { ChatService, ClaudeLoginReader, FactoryHome } from "@factory/core";
@@ -21,8 +21,9 @@ beforeEach(async () => {
   const home = await FactoryHome.init(path.join(base, "home"));
   fake = await fakeClaude(base);
   const login = new ClaudeLoginReader({ env: {}, cacheMs: 0, exec: async () => ({ code: 0, stdout: signedIn, stderr: "" }) });
-  const chat = new ChatService({ home, login, bin: fake.bin, env: fake.env });
-  app = createApp({ home, token: TOKEN, allowedHosts: [HOST], claude: { configDir: path.join(base, "claude"), login }, chat, supervisorStatus: () => null });
+  const skills = { home, globalDir: path.join(base, "claude", "skills") };
+  const chat = new ChatService({ home, login, bin: fake.bin, env: fake.env, skills });
+  app = createApp({ home, token: TOKEN, allowedHosts: [HOST], claude: { configDir: path.join(base, "claude"), login }, globalSkillsDir: skills.globalDir, chat, supervisorStatus: () => null });
 });
 afterEach(async () => {
   await rm(base, { recursive: true, force: true });
@@ -139,6 +140,34 @@ describe("POST /api/chat", () => {
     };
     while (!gone() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
     expect(gone()).toBe(true);
+  });
+});
+
+describe("chat skills", () => {
+  async function addSkill(name: string) {
+    const dir = path.join(base, "claude", "skills", name);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: Does ${name}\n---\nBody\n`);
+  }
+
+  it("lists the installed skills for the picker", async () => {
+    await addSkill("review");
+    const res = await app.request("/api/chat/skills", { headers: headers() });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ skills: [{ name: "review", description: "Does review", scope: "global" }] });
+  });
+
+  it("runs a message with a skill as /name text", async () => {
+    await addSkill("review");
+    await events(await post({ prompt: "check this", skill: "review" }));
+    expect((await fake.calls())[0]?.args.at(-1)).toBe("/review check this");
+  });
+
+  it("answers 400 for a skill that is not there, before starting anything", async () => {
+    const res = await post({ prompt: "x", skill: "ghost" });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ code: "chat-invalid" });
+    expect(await fake.calls()).toEqual([]);
   });
 });
 

@@ -21,6 +21,8 @@ export interface ChatMessage {
   role: "user" | "assistant";
   text: string;
   at: string;
+  /** The skill the person picked for this message. `text` stays what they typed: the skill is only a prefix Claude Code resolves. */
+  skill?: string;
 }
 
 export interface ChatMeta {

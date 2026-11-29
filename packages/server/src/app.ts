@@ -398,7 +398,7 @@ export function createApp(opts: AppOptions): Hono {
   });
 
   registerReferenceRoutes(app, { home, capture: opts.captureScreenshot });
-  registerChatRoutes(app, { home, chat: opts.chat ?? new ChatService({ home, login: claude.login }) });
+  registerChatRoutes(app, { home, skills: ctx, chat: opts.chat ?? new ChatService({ home, login: claude.login, skills: ctx }) });
 
   // ---- skills ---------------------------------------------------------------
   const scopeOf = (c: Context): SkillScope => {

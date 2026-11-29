@@ -408,6 +408,12 @@ The factory-wide Chat, Pipeline and Status pages stay available from the menu.
   `Answer only` allows no tools at all.
   A chat keeps the choice it started with.
   `claude -p` cannot ask for approval, so anything not allowed is simply not available, and the factory never passes `--dangerously-skip-permissions`.
+- **Skill**: the Skill button beside the tools (or typing `/` in the box) lists the installed skills Claude Code can see from the chat's project: the project's `.claude/skills` first, then the global folder, with a project skill winning a name clash.
+  A picked skill shows as a chip and applies to the next message only.
+  It is sent as `/skill-name your text`, which Claude Code resolves itself, so supporting files and frontmatter behave as in the terminal.
+  The message is stored as what you typed, with the skill beside it.
+  Skills only in the factory's store (not installed) and skills marked `user-invocable: false` are not offered.
+  With read-only tools, a skill that needs to run commands or edit files cannot get approval under `claude -p`.
 - **Follow-ups** resume Claude Code's own session (`--resume`), so Claude Code keeps the context.
   If Claude Code no longer has the session, the chat says so and the messages here are kept.
 - **Stop** closes the connection, and the server ends the whole process group behind it.
@@ -422,8 +428,8 @@ Where it lives:
   They stay on this machine and are never exported, because people paste secrets into chats and an export refuses secrets.
 - Claude Code also keeps its own transcript of each session in its own folder (`~/.claude/projects`).
   Deleting a conversation here does not delete that copy.
-- `POST /api/chat` takes `{ conversation?, prompt, project?, tools? }` and answers with Server-Sent Events: `session`, `status`, `text`, `tool`, `limit`, `done` or `error`.
-  `GET /api/chat/conversations`, `GET` and `DELETE /api/chat/conversations/:id`, and `GET` and `PUT /api/chat/instructions` are the rest.
+- `POST /api/chat` takes `{ conversation?, prompt, project?, tools?, skill? }` and answers with Server-Sent Events: `session`, `status`, `text`, `tool`, `limit`, `done` or `error`.
+  `GET /api/chat/skills?project=` (the picker's list), `GET /api/chat/conversations`, `GET` and `DELETE /api/chat/conversations/:id`, and `GET` and `PUT /api/chat/instructions` are the rest.
 - The format of Claude Code's `stream-json` output is read in one place (`packages/core/src/chat/stream.ts`) and is described in `docs/adapter-contracts.md`.
 
 ## Export and settings

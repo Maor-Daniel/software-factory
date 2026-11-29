@@ -5,6 +5,8 @@ export interface SkillMeta {
   description: string | null;
   /** Empty when SKILL.md is usable as a skill. */
   problems: string[];
+  /** False when the frontmatter says `user-invocable: false`: Claude may use it, but a person cannot call it with a slash. */
+  userInvocable?: boolean;
 }
 
 export const MAX_SKILL_MD_BYTES = 256 * 1024;
@@ -42,5 +44,5 @@ export function parseSkillMd(text: string, expectedName?: string): SkillMeta {
   if (name && expectedName !== undefined && name !== expectedName) {
     problems.push(`frontmatter name "${name}" does not match the folder name "${expectedName}"`);
   }
-  return { name, description, problems };
+  return { name, description, problems, userInvocable: fields["user-invocable"] !== false };
 }
