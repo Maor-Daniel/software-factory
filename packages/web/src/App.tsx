@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { Activity } from "./Activity";
-import { UNAUTHORIZED_EVENT, captureToken } from "./api";
+import { UNAUTHORIZED_EVENT, api, captureToken } from "./api";
 import { Claude } from "./Claude";
 import { Dashboard } from "./Dashboard";
 import { Pipeline } from "./Pipeline";
+import { countNeedsYou, onItemEvents, titleWithCount } from "./pipeline-ui";
 import { Projects } from "./Projects";
 import { References } from "./References";
 import { Settings } from "./Settings";
@@ -51,6 +52,28 @@ export function App() {
   const [turnedDown, setTurnedDown] = useState(false);
   const [page, setPage] = useState<PageId>(pageFromHash);
   const Screen = SCREENS[page];
+  const [needsYou, setNeedsYou] = useState(0);
+
+  // Items waiting for a person, kept fresh from the item events so the nav and the tab title show it from any screen.
+  useEffect(() => {
+    if (!token) return;
+    let stopped = false;
+    const load = () =>
+      api<{ items: Parameters<typeof countNeedsYou>[0] }>("/api/items").then(
+        (r) => !stopped && setNeedsYou(countNeedsYou(r.items)),
+        () => undefined,
+      );
+    void load();
+    const off = onItemEvents(() => void load());
+    return () => {
+      stopped = true;
+      off();
+    };
+  }, [token]);
+
+  useEffect(() => {
+    document.title = titleWithCount(needsYou);
+  }, [needsYou]);
 
   useEffect(() => {
     setToken(captureToken());
@@ -94,6 +117,11 @@ export function App() {
                 <li key={item.label}>
                   <a href={href} className={item.page === page ? "menu-active" : undefined} aria-current={item.page === page ? "page" : undefined}>
                     {item.label}
+                    {item.page === "pipeline" && needsYou > 0 ? (
+                      <span className="badge badge-sm badge-warning ml-auto" role="img" aria-label={`${needsYou} waiting for you`}>
+                        {needsYou}
+                      </span>
+                    ) : null}
                   </a>
                 </li>
               );

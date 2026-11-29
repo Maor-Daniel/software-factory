@@ -26,7 +26,14 @@ async function setup(opts: { identity?: boolean; gh?: boolean | "signed-out"; ho
     text += `[core]\n\thooksPath = ${hooks}\n`;
   }
   await writeFile(gitconfig, text);
-  const env = { PATH: opts.gh === false ? SYSTEM_PATH : `${gh.bin}:${SYSTEM_PATH}`, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: "1", GH_FAKE: gh.dir, HOME: base };
+  // A machine without the CLI: put a `gh` that cannot run first, so one installed in /usr/bin (as on CI runners) is not found.
+  const noGh = path.join(base, "no-gh");
+  if (opts.gh === false) {
+    await mkdir(noGh);
+    await writeFile(path.join(noGh, "gh"), "#!/bin/sh\nexit 127\n");
+    await chmod(path.join(noGh, "gh"), 0o755);
+  }
+  const env = { PATH: opts.gh === false ? `${noGh}:${SYSTEM_PATH}` : `${gh.bin}:${SYSTEM_PATH}`, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: "1", GH_FAKE: gh.dir, HOME: base };
   const seen: { bin: string; args: string[] }[] = [];
   const run: Run = (bin, args, o) =>
     new Promise((resolve) => {
@@ -399,7 +406,7 @@ describe("push", () => {
     const { actions, folder, origin, env } = await withOrigin();
     const res = await actions.push(folder, "main");
     expect(res).toEqual({ remote: origin, branch: "main", commits: 2 });
-    expect((await sh("git", ["-C", origin, "rev-list", "--count", "main"], { env })).stdout.trim()).toBe("2");
+    expect((await sh("git", ["--git-dir", origin, "rev-list", "--count", "main"], { env })).stdout.trim()).toBe("2");
     expect((await git(folder, "config", "branch.main.remote")).stdout.trim()).toBe("origin");
   });
 
@@ -411,7 +418,7 @@ describe("push", () => {
     await sh("git", ["-C", folder, "commit", "--quiet", "-m", "three, on the other branch"], { env });
     // The commits are counted on the branch that was pushed, not on the one that is checked out.
     expect((await actions.push(folder, "main")).commits).toBe(2);
-    expect((await sh("git", ["-C", origin, "branch", "--format=%(refname:short)"], { env })).stdout.trim()).toBe("main");
+    expect((await sh("git", ["--git-dir", origin, "branch", "--format=%(refname:short)"], { env })).stdout.trim()).toBe("main");
     expect((await git(folder, "branch", "--show-current")).stdout.trim()).toBe("feature");
   });
 
@@ -784,7 +791,7 @@ describe("what the review found", () => {
         code: "git-refused",
         message: expect.stringMatching(new RegExp(`origin of this checkout is ${other.replace(/[.*+?^${"$"}{}()|[\]\\]/g, "\\$&")}.*added with ${origin.replace(/[.*+?^${"$"}{}()|[\]\\]/g, "\\$&")}`)),
       });
-      expect((await sh("git", ["-C", other, "branch", "--format=%(refname:short)"], { env: e })).stdout.trim()).toBe("");
+      expect((await sh("git", ["--git-dir", other, "branch", "--format=%(refname:short)"], { env: e })).stdout.trim()).toBe("");
     });
 
     it("goes ahead when origin is still that address", async () => {

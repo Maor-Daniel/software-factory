@@ -167,7 +167,7 @@ const NewItemBody = z
 const ApproveBody = z.object({ stage: Stage }).strict();
 const RejectBody = z.object({ stage: Stage, reason: z.string().max(500).optional() }).strict();
 const ReopenBody = z.object({ stage: Stage }).strict();
-const SteerBody = z.object({ text: z.string().min(1).max(4000), answers_gate: z.boolean().optional() }).strict();
+const SteerBody = z.object({ text: z.string().min(1).max(4000), answers_gate: z.boolean().optional(), answers_ask: z.boolean().optional() }).strict();
 const ControlBody = z.object({ action: z.enum(["interrupt", "exit", "relaunch"]) }).strict();
 const ActivityQuery = z.object({
   project: z.string().min(1).max(100).optional(),
@@ -469,8 +469,8 @@ export function createApp(opts: AppOptions): Hono {
   });
 
   app.post("/api/items/:id/steer", async (c) => {
-    const { text, answers_gate } = await body(c, SteerBody);
-    await pipeline.steer(c.req.param("id"), text, { answersGate: answers_gate });
+    const { text, answers_gate, answers_ask } = await body(c, SteerBody);
+    await pipeline.steer(c.req.param("id"), text, { answersGate: answers_gate, answersAsk: answers_ask });
     return c.json({ ok: true });
   });
 

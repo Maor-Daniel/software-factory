@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ASK_TEXT_LIMIT,
   DEFAULT_STAGES,
   type DeliveryMode,
   type Effect,
@@ -246,6 +247,43 @@ describe("build worker", () => {
     sim.feed("build", status(BUILD, "done", ` ${secret} PR ${PR}`));
     expect(JSON.stringify(sim.written)).not.toContain(secret);
     expect(sim.state.pr).toBe(PR);
+  });
+});
+
+describe("asks", () => {
+  function readyToBuild() {
+    const sim = new Sim();
+    sim.feed("plan", dispatched(PLAN, "scout"));
+    sim.feed("plan", status(PLAN, "done"));
+    sim.approve("build");
+    return sim;
+  }
+
+  it("carries a question as an ask without changing the events, with ANSI and control characters removed and the text clipped", () => {
+    const sim = readyToBuild();
+    sim.feed("build", dispatched(BUILD));
+    const d = sim.feed("build", status(BUILD, "needs-decision", ` \u001b[31mshould I use sqlite\u001b[0m\u0007 or postgres?\u0000`, "q-1"));
+    expect(d.events).toHaveLength(1);
+    expect(d.ask).toEqual({ action: "set", ask: { kind: "question", text: "should I use sqlite or postgres?", key: "q-1", at: expect.any(Number) } });
+
+    const long = sim.feed("build", status(BUILD, "blocked", ` ${"x".repeat(5000)}`));
+    expect(long.ask?.action === "set" && long.ask.ask.text.length).toBe(ASK_TEXT_LIMIT + 3);
+    expect(long.ask?.action === "set" && long.ask.ask.kind).toBe("blocked");
+  });
+
+  it("gives no ask for a gate decision, and clears it on resolved, working, done and failed", () => {
+    const sim = readyToBuild();
+    sim.feed("build", dispatched(BUILD));
+    expect(sim.feed("build", status(BUILD, "needs-decision", " ask-user findings=a", "nm-RUN1-review")).ask).toEqual({ action: "clear" });
+    for (const state of ["resolved", "working", "paused", "done", "failed"]) expect(sim.feed("build", status(BUILD, state, " x")).ask, state).toEqual({ action: "clear" });
+    expect(sim.feed("build", dispatched(BUILD)).ask).toBeNull();
+  });
+
+  it("covers the plan scout too", () => {
+    const sim = new Sim();
+    sim.feed("plan", dispatched(PLAN, "scout"));
+    expect(sim.feed("plan", status(PLAN, "needs-decision", " which database?")).ask).toMatchObject({ action: "set", ask: { kind: "question", text: "which database?" } });
+    expect(sim.feed("plan", status(PLAN, "working")).ask).toEqual({ action: "clear" });
   });
 });
 

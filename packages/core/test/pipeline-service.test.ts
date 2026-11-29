@@ -415,6 +415,82 @@ describe("steering", () => {
   });
 });
 
+describe("asks", () => {
+  const QUESTION = "should I use sqlite or postgres?";
+
+  it("shows the question on the item view only while a stage waits, and never stores it", async () => {
+    const ctx = await setup();
+    const item = await toBuild(ctx);
+    await ctx.service.approve(item.id, "build");
+    const task = `${item.id}-build`;
+    expect((await ctx.service.get(item.id)).ask).toBeNull();
+
+    await ctx.service.handleRecords([status(task, "needs-decision", ` ${QUESTION}`, "q-9")]);
+    const view = await ctx.service.get(item.id);
+    expect(view.ask).toMatchObject({ kind: "question", text: QUESTION });
+    expect(JSON.stringify(view.events)).not.toContain(QUESTION);
+    expect(JSON.stringify(await ctx.service.list())).not.toContain(QUESTION);
+    expect(JSON.stringify(ctx.published)).not.toContain(QUESTION);
+    expect(JSON.stringify(await readStageEvents(ctx.home, item))).not.toContain(QUESTION);
+
+    await ctx.service.handleRecords([status(task, "resolved", " ok", "q-9")]);
+    expect((await ctx.service.get(item.id)).ask).toBeNull();
+  });
+
+  it("answers the question with the ledger key and wraps the text", async () => {
+    const ctx = await setup();
+    const item = await toBuild(ctx);
+    await ctx.service.approve(item.id, "build");
+    const task = `${item.id}-build`;
+    await expect(ctx.service.steer(item.id, "sqlite", { answersAsk: true })).rejects.toMatchObject({ code: "pipeline-invalid" });
+
+    await ctx.service.handleRecords([status(task, "needs-decision", ` ${QUESTION}`, "q-9")]);
+    await ctx.service.steer(item.id, "sqlite", { answersAsk: true });
+    expect(ctx.runner.of("steer").at(-1)?.args).toEqual([task, "Answer from the captain to your question: sqlite", "q-9"]);
+    await expect(ctx.service.steer(item.id, "x", { answersAsk: true, answersGate: true })).rejects.toMatchObject({ code: "pipeline-invalid" });
+  });
+
+  it("clears the ask once answered, so a keyless ask cannot be answered twice", async () => {
+    const ctx = await setup();
+    const item = await toBuild(ctx);
+    await ctx.service.approve(item.id, "build");
+    const task = `${item.id}-build`;
+    await ctx.service.handleRecords([status(task, "blocked", ` ${QUESTION}`)]);
+    expect((await ctx.service.get(item.id)).ask).not.toBeNull();
+
+    await ctx.service.steer(item.id, "sqlite", { answersAsk: true });
+    expect((await ctx.service.get(item.id)).ask).toBeNull();
+    await expect(ctx.service.steer(item.id, "sqlite", { answersAsk: true })).rejects.toMatchObject({ code: "pipeline-invalid" });
+    expect(ctx.runner.of("steer").filter((c) => String(c.args[1]).startsWith("Answer from the captain"))).toHaveLength(1);
+
+    ctx.runner.snapshotRows = [{ id: task, kind: "ship", paths: { status_log: { last_event: { state: "blocked", note: QUESTION } } } } as never];
+    await ctx.service.reconcile();
+    expect((await ctx.service.get(item.id)).ask).toBeNull();
+
+    await ctx.service.handleRecords([status(task, "resolved", " ok")]);
+    await ctx.service.handleRecords([status(task, "blocked", ` ${QUESTION}`)]);
+    expect((await ctx.service.get(item.id)).ask).not.toBeNull();
+  });
+
+  it("is rebuilt from the snapshot after a restart, and a replay keeps the original key", async () => {
+    const ctx = await setup();
+    const item = await toBuild(ctx);
+    await ctx.service.approve(item.id, "build");
+    const task = `${item.id}-build`;
+    await ctx.service.handleRecords([status(task, "needs-decision", ` ${QUESTION}`, "q-9")]);
+    ctx.runner.snapshotRows = [{ id: task, kind: "ship", paths: { status_log: { last_event: { state: "needs-decision", note: QUESTION } } } } as never];
+
+    await ctx.service.reconcile();
+    await ctx.service.steer(item.id, "sqlite", { answersAsk: true });
+    expect(ctx.runner.of("steer").at(-1)?.args[2]).toBe("q-9");
+
+    const restarted = new PipelineService({ home: ctx.home, runner: ctx.runner, globalSkillsDir: path.join(ctx.base, "skills") });
+    expect((await restarted.get(item.id)).ask).toBeNull();
+    await restarted.reconcile();
+    expect((await restarted.get(item.id)).ask).toMatchObject({ kind: "question", text: QUESTION });
+  });
+});
+
 describe("reconcile", () => {
   it("heals records the ledger dropped, from the snapshot", async () => {
     const ctx = await setup();

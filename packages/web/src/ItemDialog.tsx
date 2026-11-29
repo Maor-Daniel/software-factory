@@ -7,6 +7,13 @@ import { errorMessage } from "./skills-ui";
 
 type Tab = "pipeline" | "plan" | "gate" | "activity";
 
+const QUICK_REPLIES = ["Yes", "No", "Continue"];
+
+function askedAgo(at: number): string {
+  const minutes = Math.max(0, Math.round((Date.now() / 1000 - at) / 60));
+  return minutes < 1 ? "just now" : minutes < 60 ? `${minutes} min ago` : `${Math.round(minutes / 60)} h ago`;
+}
+
 interface Props {
   id: string;
   onClose(): void;
@@ -24,6 +31,7 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
   const [rejecting, setRejecting] = useState<StageId | null>(null);
   const [reason, setReason] = useState("");
   const [message, setMessage] = useState("");
+  const [answer, setAnswer] = useState("");
   const [peek, setPeek] = useState<string | null>(null);
   const [peeking, setPeeking] = useState(false);
 
@@ -230,6 +238,35 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
                       <p className="mt-1 text-sm opacity-80">The findings and the choices are in the Gate tab. You can also answer in your own words below.</p>
                       <button type="button" className="btn btn-sm btn-primary mt-3" onClick={() => setTab("gate")}>
                         Review and decide
+                      </button>
+                    </div>
+                  ) : null}
+
+                  {view.ask && !gateOpen ? (
+                    <div role="group" aria-labelledby="ask-title" className="rounded-box border border-warning/50 bg-warning/10 p-4">
+                      <h3 id="ask-title" className="font-semibold">
+                        {view.ask.kind === "blocked" ? "The worker is blocked and waiting for you" : "The worker is waiting for your answer"}
+                      </h3>
+                      <p className="mt-1 text-xs opacity-60">Worker said, {askedAgo(view.ask.at)}. Shown as plain text, so check it before you agree to anything.</p>
+                      <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-box bg-base-100 p-3 text-sm">{view.ask.text || "(no text)"}</pre>
+                      <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Quick replies">
+                        {QUICK_REPLIES.map((reply) => (
+                          <button key={reply} type="button" className="btn btn-sm" disabled={busy} onClick={() => void act("Answer sent", () => send("POST", `${base}/steer`, { text: reply, answers_ask: true }))}>
+                            {reply}
+                          </button>
+                        ))}
+                      </div>
+                      <label className="mt-3 block text-sm">
+                        <span className="opacity-70">Or answer in your own words</span>
+                        <textarea className="textarea mt-1 h-20 w-full text-sm" value={answer} maxLength={3900} onChange={(e) => setAnswer(e.target.value)} />
+                      </label>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary mt-2"
+                        disabled={busy || answer.trim() === ""}
+                        onClick={() => void act("Answer sent", async () => { await send("POST", `${base}/steer`, { text: answer, answers_ask: true }); setAnswer(""); })}
+                      >
+                        Send answer
                       </button>
                     </div>
                   ) : null}

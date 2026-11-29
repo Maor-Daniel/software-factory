@@ -99,6 +99,12 @@ When firstmate is not installed it has a Set up firstmate button.
 
 Things to know:
 
+- A worker that asks a question or reports it is blocked shows a "waiting for your answer" card in the item, with the question as plain text, quick replies (Yes, No, Continue) and a box for your own words.
+  The answer is delivered to the worker's inbox, wrapped as the captain's answer, and closes the worker's decision key when it opened one.
+  The question is worker text, so it is kept in memory only, clipped to 2 KB, and never written to events, exports or the live event stream.
+  After a restart it is read again from the firstmate snapshot.
+  The nav shows how many items wait for you, and the browser tab title carries the same count.
+  A permission prompt inside the worker's own terminal is not covered by this: it still needs the terminal.
 - `missions setup` is a deliberate step, because firstmate is third-party code that the factory will run.
   The button asks first, and shows where it downloads from, which commit and into which folder.
   It only downloads after you tick that you understand, and two clicks at once start one download.

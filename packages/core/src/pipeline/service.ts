@@ -10,7 +10,7 @@ import type { Project, Reference } from "../schemas";
 import { storeDirFor, type SkillsContext } from "../skills/scope";
 import { readSkillMeta } from "../skills/inventory";
 import { type BriefReference, buildBrief } from "./brief";
-import { type DeliveryMode, type Effect, deriveFromLedger } from "./derive";
+import { type DeliveryMode, type Effect, type PendingAsk, deriveFromLedger } from "./derive";
 import { foldEvents } from "./engine";
 import {
   type NewItem,
@@ -48,6 +48,18 @@ export interface ItemView {
   /** Facts the factory recorded. Never contains a worker's verbatim text. */
   events: StageEvent[];
   plan: string | null;
+  /**
+   * What the worker is waiting to be told, while a stage needs a human. Verbatim worker text (clipped and cleaned), kept in memory only:
+   * it rides this response and nothing else, never an event, summary, export or log.
+   */
+  ask: AskView | null;
+}
+
+export interface AskView {
+  kind: PendingAsk["kind"];
+  text: string;
+  /** Unix seconds when the worker asked. */
+  at: number;
 }
 
 export interface PipelineEvent {
@@ -82,6 +94,10 @@ function summarize(item: WorkItem, state: ItemState): ItemSummary {
  */
 export class PipelineService {
   private readonly items = new Map<string, WorkItem>();
+  /** One open ask per item (one worker, one stage). Memory only, rebuilt from the snapshot after a restart. */
+  private readonly asks = new Map<string, PendingAsk>();
+  /** The ask the user already answered. A snapshot replay of the same ask must not bring it back until the worker moves on. */
+  private readonly answered = new Map<string, Pick<PendingAsk, "kind" | "text">>();
 
   constructor(private readonly deps: PipelineDeps) {}
 
@@ -110,7 +126,21 @@ export class PipelineService {
   private async view(item: WorkItem): Promise<ItemView> {
     const config = await readStagesConfig(this.home);
     const events = await readStageEvents(this.home, item);
-    return { item, state: foldEvents(config, events), events, plan: await readItemFile(this.home, item, "plan.md") };
+    const state = foldEvents(config, events);
+    return { item, state, events, plan: await readItemFile(this.home, item, "plan.md"), ask: this.askFor(item.id, state) };
+  }
+
+  /** The held ask, only while a stage is waiting for a human without a gate decision. Anything older is stale. */
+  private askFor(id: string, state: ItemState): AskView | null {
+    const waiting = Object.values(state.stages).some((s) => s.status === "needs-human" && !s.gate_key);
+    if (!waiting) {
+      this.asks.delete(id);
+      this.answered.delete(id);
+      return null;
+    }
+    const ask = this.asks.get(id);
+    if (!ask) return null;
+    return { kind: ask.kind, text: ask.text, at: ask.at };
   }
 
   async preflight(): Promise<PreflightCheck[]> {
@@ -208,12 +238,28 @@ export class PipelineService {
     this.publish(item);
   }
 
-  /** Send the worker a message. With `answersGate`, it is delivered as the answer to the open gate decision. */
-  async steer(id: string, text: string, opts: { answersGate?: boolean } = {}): Promise<void> {
+  /**
+   * Send the worker a message. With `answersGate`, it is delivered as the answer to the open gate decision.
+   * With `answersAsk`, it is delivered as the answer to the question the worker asked, closing its ledger key when it opened one.
+   */
+  async steer(id: string, text: string, opts: { answersGate?: boolean; answersAsk?: boolean } = {}): Promise<void> {
+    if (opts.answersGate && opts.answersAsk) throw new FactoryError("pipeline-invalid", "A message answers either the gate or the worker's question, not both");
     const { task, state } = await this.activeTask(id);
-    const resolveKey = opts.answersGate ? (state.stages.gate.gate_key ?? undefined) : undefined;
+    let resolveKey = opts.answersGate ? (state.stages.gate.gate_key ?? undefined) : undefined;
     if (opts.answersGate && !resolveKey) throw new FactoryError("pipeline-invalid", "No gate decision is waiting for an answer");
+    if (opts.answersAsk) {
+      const ask = this.askFor(id, state);
+      if (!ask) throw new FactoryError("pipeline-invalid", "The worker is not waiting for an answer");
+      resolveKey = this.asks.get(id)?.key ?? undefined;
+      text = `Answer from the captain to your question: ${text}`;
+    }
     await this.deps.runner.steer(task, text, { resolveKey });
+    if (opts.answersAsk) {
+      const held = this.asks.get(id);
+      if (held) this.answered.set(id, { kind: held.kind, text: held.text });
+      this.asks.delete(id);
+      this.publish(await this.load(id));
+    }
   }
 
   async peek(id: string, lines?: number): Promise<string> {
@@ -352,6 +398,18 @@ export class PipelineService {
         const config = await readStagesConfig(this.home);
         const state = foldEvents(config, await readStageEvents(this.home, item));
         const derived = deriveFromLedger({ config, mode: mode as DeliveryMode }, state, ref.role, rec);
+        if (derived.ask?.action === "set") {
+          // A snapshot replay has no key and a new timestamp. When it says what is already held, keep the original key and time.
+          const held = this.asks.get(item.id);
+          const same = held && held.kind === derived.ask.ask.kind && held.text === derived.ask.ask.text;
+          const done = this.answered.get(item.id);
+          const replayOfAnswered = done && done.kind === derived.ask.ask.kind && done.text === derived.ask.ask.text;
+          if (!replayOfAnswered) this.asks.set(item.id, same ? held : derived.ask.ask);
+        }
+        else if (derived.ask?.action === "clear") {
+          this.asks.delete(item.id);
+          this.answered.delete(item.id);
+        }
         const { written } = await appendStageEvents(this.home, item, derived.events);
         return written.length > 0 ? derived.effects : [];
       });

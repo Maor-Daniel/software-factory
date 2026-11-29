@@ -11,9 +11,36 @@ export type Effect =
   | { type: "nudge-gate"; task: string }
   | { type: "pr-check"; task: string; pr: string };
 
+/** What a worker is waiting to be told. Held in memory only: it is verbatim worker text and must never reach an event, export or log. */
+export interface PendingAsk {
+  kind: "question" | "blocked";
+  text: string;
+  /** The ledger key the worker opened the decision with, passed back as the resolve key when answering. */
+  key: string | null;
+  /** Unix seconds of the ledger record. */
+  at: number;
+}
+
+export type AskChange = { action: "set"; ask: PendingAsk } | { action: "clear" };
+
 export interface Derived {
   events: StageEventInput[];
   effects: Effect[];
+  /** Not an event: the service keeps it in memory next to the item. Null leaves what is held as it is. */
+  ask: AskChange | null;
+}
+
+export const ASK_TEXT_LIMIT = 2048;
+
+// eslint-disable-next-line no-control-regex
+const ANSI = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/g;
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g;
+
+/** Worker text made safe to show: escape sequences and control characters removed, whitespace trimmed, at most 2 KB. */
+export function cleanAskText(text: string | undefined): string {
+  const clean = (text ?? "").replace(ANSI, "").replace(CONTROL, "").trim();
+  return clean.length > ASK_TEXT_LIMIT ? `${clean.slice(0, ASK_TEXT_LIMIT)}...` : clean;
 }
 
 type Move = Omit<Extract<StageEventInput, { type: "stage.status" }>, "type">;
@@ -71,7 +98,12 @@ export interface DeriveContext {
 export function deriveFromLedger(ctx: DeriveContext, state: ItemState, role: "plan" | "build", rec: LedgerRecord): Derived {
   const w = new Working(ctx.config, state);
   const effects: Effect[] = [];
+  let ask: AskChange | null = null;
   const task = rec.task;
+  const askFrom = (kind: PendingAsk["kind"]): AskChange => ({
+    action: "set",
+    ask: { kind, text: cleanAskText(rec.event === "task.status" ? rec.text : undefined), key: rec.event === "task.status" ? (rec.key ?? null) : null, at: rec.ts },
+  });
 
   if (role === "plan") {
     if (rec.event === "task.dispatched") {
@@ -79,6 +111,7 @@ export function deriveFromLedger(ctx: DeriveContext, state: ItemState, role: "pl
     } else if (rec.event === "task.status") {
       switch (rec.state) {
         case "done":
+          ask = { action: "clear" };
           if (w.finish("plan", task, "Plan written")) {
             effects.push({ type: "save-plan", task });
             w.move({ stage: "build", status: "awaiting-approval", detail: "Approve the plan to start building" });
@@ -86,19 +119,23 @@ export function deriveFromLedger(ctx: DeriveContext, state: ItemState, role: "pl
           break;
         case "needs-decision":
           w.move({ stage: "plan", status: "needs-human", task, detail: "Scout needs a decision" });
+          ask = askFrom("question");
           break;
         case "blocked":
           w.move({ stage: "plan", status: "needs-human", task, detail: "Scout reports it is blocked" });
+          ask = askFrom("blocked");
           break;
         case "failed":
           w.move({ stage: "plan", status: "failed", task, detail: "Scout reported a failure" });
+          ask = { action: "clear" };
           break;
-        default: // working, paused, resolved
+        default: // working, paused, resolved, done, failed
+          ask = { action: "clear" };
           if (w.status("plan") === "needs-human") w.move({ stage: "plan", status: "running", task, detail: "Scout is writing the plan" });
           else w.start("plan", task, "Scout is writing the plan");
       }
     }
-    return { events: w.events, effects };
+    return { events: w.events, effects, ask };
   }
 
   // ---- build worker: Build, Gate, PR and CI, Merge ----------------------------------------------------------------
@@ -117,19 +154,23 @@ export function deriveFromLedger(ctx: DeriveContext, state: ItemState, role: "pl
             w.finish("build", task, "Worker finished building");
             w.start("gate", task, "Running the no-mistakes gate");
             w.move({ stage: "gate", status: "needs-human", task, gate_key: gateKey, detail: "The review gate needs a decision" });
+            ask = { action: "clear" }; // gate decisions have their own tab
           } else if (w.status(w.active()) !== "needs-human") {
             // A snapshot replay of the same decision has no key; it must not overwrite a stage that is already flagged.
             w.move({ stage: w.active(), status: "needs-human", task, detail: "Worker needs a decision" });
           }
+          if (!gateKey) ask = askFrom("question");
           break;
 
         case "blocked":
           if (w.status(w.active()) !== "needs-human") {
             w.move({ stage: w.active(), status: "needs-human", task, detail: "Worker reports it is blocked" });
           }
+          ask = askFrom("blocked");
           break;
 
         case "resolved":
+          ask = { action: "clear" };
           if (gateKey || w.status("gate") === "needs-human") {
             w.move({ stage: "gate", status: "running", task, detail: "Gate decision recorded, the gate continues" });
           } else if (w.status(w.active()) === "needs-human") {
@@ -138,10 +179,12 @@ export function deriveFromLedger(ctx: DeriveContext, state: ItemState, role: "pl
           break;
 
         case "failed":
+          ask = { action: "clear" };
           w.move({ stage: w.active(), status: "failed", task, detail: "Worker reported a failure" });
           break;
 
         case "done": {
+          ask = { action: "clear" };
           const pr = extractPrUrl(rec.text);
           if (pr) {
             // "done: PR <url> checks green" is the worker's handoff after the gate and CI went through.
@@ -164,6 +207,7 @@ export function deriveFromLedger(ctx: DeriveContext, state: ItemState, role: "pl
         }
 
         default: // working, paused
+          ask = { action: "clear" };
           if (w.status(w.active()) === "needs-human") {
             w.move({ stage: w.active(), status: "running", task, detail: "Worker is continuing" });
           } else if (w.status("build") === "awaiting-approval" || w.status("build") === "pending") {
@@ -190,5 +234,5 @@ export function deriveFromLedger(ctx: DeriveContext, state: ItemState, role: "pl
 
     default: // task.cleaned_up changes no stage
   }
-  return { events: w.events, effects };
+  return { events: w.events, effects, ask };
 }

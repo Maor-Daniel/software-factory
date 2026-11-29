@@ -1,4 +1,4 @@
-import type { StageId, StageStatus } from "@factory/core";
+import type { ItemSummary, StageId, StageStatus } from "@factory/core";
 import { subscribe } from "./api";
 
 export const STAGE_TITLE: Record<StageId, string> = {
@@ -49,4 +49,15 @@ export function onItemEvents(onChange: (itemId: string) => void): () => void {
     controller.signal,
   );
   return () => controller.abort();
+}
+
+/** How many items wait for a person: a stage that needs a human or an approval. A stopped item waits for a reopen, which is not counted. */
+export function countNeedsYou(items: Pick<ItemSummary, "stages" | "stopped">[]): number {
+  return items.filter((i) => !i.stopped && Object.values(i.stages).some((s) => s.status === "needs-human" || s.status === "awaiting-approval")).length;
+}
+
+export const APP_TITLE = "Software Factory";
+
+export function titleWithCount(count: number): string {
+  return count > 0 ? `(${count}) ${APP_TITLE}` : APP_TITLE;
 }
