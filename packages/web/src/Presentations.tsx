@@ -323,7 +323,7 @@ function DeckView({ project, id }: { project: string; id: string }) {
               </dl>
             </div>
           </section>
-          <DeckPreview deckId={deck.id} state={state} focus={focus} />
+          <DeckPreview deck={deck} state={state} focus={focus} busy={view.busy} onApplied={(r) => setData({ deck: r.deck, state: r.state })} />
         </aside>
       </div>
 

@@ -1,6 +1,6 @@
-import type { Ask, DeckFile, DeckMeta, DeckState } from "@factory/core";
+import type { Ask, BrandState, DeckFile, DeckMeta, DeckState } from "@factory/core";
 import { describe, expect, it } from "vitest";
-import { answerFor, backupLabel, deckFacts, filePath, lineDiff, optionsOf, previewsFor, stepsFor, visibleText } from "../src/presentation-ui";
+import { EMPTY_DRAFT, answerFor, applyState, candidatePath, contrastNote, contrastRatio, draftIsEmpty, effectiveRoles, fontLabel, hexProblem, normalizeHex, readableOn, selectionFor, backupLabel, deckFacts, filePath, lineDiff, optionsOf, previewsFor, stepsFor, visibleText } from "../src/presentation-ui";
 
 const single: Ask = { type: "single", question: "Scene?", options: ["landscape", { label: "city", description: "Dense" }] };
 const multi: Ask = { type: "multi", question: "Which slides?", options: ["team", "timeline"] };
@@ -98,5 +98,92 @@ describe("backupLabel", () => {
   it("reads the time from the file name", () => {
     expect(backupLabel("SKILL-20260102T030405123Z.md")).toBe("2026-01-02 03:04:05 UTC");
     expect(backupLabel("odd.md")).toBe("odd.md");
+  });
+});
+
+const BRAND: BrandState = {
+  roles: { primary: "#0b6e99", secondary: "#f28c28", accent: null, ink: "#12303f", paper: "#ffffff", muted: "#5d7280" },
+  fonts: { heading: { family: "Heebo", hasFile: true }, body: { family: "Arial", hasFile: false } },
+  logos: { client: "assets/client-logo.svg", client_on_dark: null, mantis: "assets/mantis-logo.png" },
+  hero: null,
+  tagline: "Old",
+  contrast: 13,
+  candidates: { colours: [], logos: [], heroes: [], fonts: [] },
+};
+
+describe("brand colours", () => {
+  it("normalizes and checks hex colours", () => {
+    expect(normalizeHex("#ABC")).toBe("#aabbcc");
+    expect(normalizeHex("abc")).toBeNull();
+    expect(hexProblem("primary", "blue")).toMatch(/#1a2b3c/);
+    expect(hexProblem("primary", "")).toMatch(/needs a colour/);
+    expect(hexProblem("accent", "")).toBeNull();
+    expect(hexProblem("ink", "#000")).toBeNull();
+  });
+  it("measures contrast and picks a readable text colour", () => {
+    expect(contrastRatio("#000", "#fff")).toBe(21);
+    expect(contrastRatio("#000", "nope")).toBeNull();
+    expect(readableOn("#ffffff")).toBe("#000000");
+    expect(readableOn("#0b1f2a")).toBe("#ffffff");
+  });
+  it("says whether ink reads on paper, as it would be after Apply", () => {
+    expect(contrastNote(BRAND.roles).level).toBe("ok");
+    const weak = effectiveRoles(BRAND, { roles: { ink: "#aaaaaa" } });
+    expect(contrastNote(weak)).toMatchObject({ level: "warn" });
+    expect(contrastNote(weak).text).toMatch(/4\.5:1/);
+    // A half-typed colour does not change the sketch: the saved one stays.
+    expect(effectiveRoles(BRAND, { roles: { ink: "#12" } }).ink).toBe("#12303f");
+    expect(effectiveRoles(BRAND, { roles: { accent: "" } }).accent).toBeNull();
+    expect(contrastNote({ ...BRAND.roles, paper: null }).level).toBe("unknown");
+  });
+});
+
+describe("selectionFor", () => {
+  it("sends only what differs from the saved brand", () => {
+    expect(selectionFor(BRAND, EMPTY_DRAFT)).toBeNull();
+    expect(selectionFor(BRAND, { roles: { primary: "#0B6E99" }, tagline: "Old " })).toBeNull();
+    expect(selectionFor(BRAND, { roles: { primary: "#ABC", ink: "#12303f" }, hero: "hero-candidate-1.jpg", fontBody: "fonts/Rubik-700.woff2" })).toEqual({
+      roles: { primary: "#aabbcc" },
+      hero: "hero-candidate-1.jpg",
+      fontBody: "fonts/Rubik-700.woff2",
+    });
+  });
+  it("sends the tagline, the cleared tagline and the cleared accent", () => {
+    expect(selectionFor(BRAND, { roles: {}, tagline: " New " })).toEqual({ tagline: "New" });
+    expect(selectionFor(BRAND, { roles: {}, tagline: "  " })).toEqual({ tagline: null });
+    expect(selectionFor({ ...BRAND, roles: { ...BRAND.roles, accent: "#112233" } }, { roles: { accent: "" } })).toEqual({ roles: { accent: null } });
+  });
+  it("does not send a role that was emptied or half typed", () => {
+    expect(selectionFor(BRAND, { roles: { primary: "", ink: "#12" } })).toBeNull();
+  });
+  it("sends the logos by candidate id", () => {
+    expect(selectionFor(BRAND, { roles: {}, logoClient: "logo-candidates/01-a.svg", logoClientOnDark: "logo-candidates/02-b.png" })).toEqual({ logoClient: "logo-candidates/01-a.svg", logoClientOnDark: "logo-candidates/02-b.png" });
+  });
+});
+
+describe("applyState", () => {
+  it("allows Apply only for a change that is well formed, and low contrast is only a warning", () => {
+    expect(applyState(BRAND, EMPTY_DRAFT)).toEqual({ changed: false, problems: [], canApply: false });
+    expect(applyState(BRAND, { roles: { primary: "#112233" } }).canApply).toBe(true);
+    expect(applyState(BRAND, { roles: { ink: "#eeeeee" } }).canApply).toBe(true);
+    const bad = applyState(BRAND, { roles: { primary: "#112233", secondary: "red" } });
+    expect(bad).toMatchObject({ changed: true, canApply: false });
+    expect(bad.problems).toHaveLength(1);
+    expect(applyState(BRAND, { roles: {}, tagline: "Fast \u2014 safe" }).canApply).toBe(false);
+  });
+  it("knows an untouched draft, also after a choice was put back", () => {
+    expect(draftIsEmpty(EMPTY_DRAFT)).toBe(true);
+    expect(draftIsEmpty({ roles: {}, hero: undefined })).toBe(true);
+    expect(draftIsEmpty({ roles: {}, hero: "hero-candidate-1.jpg" })).toBe(false);
+    expect(draftIsEmpty({ roles: { ink: "" } })).toBe(false);
+  });
+});
+
+describe("brand paths and labels", () => {
+  it("builds the address of a candidate and labels a font that has no file", () => {
+    expect(candidatePath("abc", "logo-candidates/01 a.svg")).toBe("/api/presentations/abc/brand/candidates/logo-candidates/01%20a.svg");
+    expect(fontLabel("Heebo", true)).toBe("Heebo");
+    expect(fontLabel("Georgia", false)).toBe("Georgia (no file - fallback)");
+    expect(fontLabel(null, false)).toBe("None set");
   });
 });

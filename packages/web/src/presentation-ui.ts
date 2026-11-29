@@ -1,4 +1,4 @@
-import type { Ask, AskOption, DeckFile, DeckMeta, DeckStage, DeckState, Gate } from "@factory/core";
+import type { Ask, AskOption, BrandRole, BrandState, DeckFile, DeckMeta, DeckStage, DeckState, Gate } from "@factory/core";
 
 export const STAGES: { id: DeckStage; label: string; hint: string }[] = [
   { id: "company", label: "Company", hint: "Who the deck is for" },
@@ -123,4 +123,152 @@ export function lineDiff(before: string, after: string): DiffLine[] {
 export function backupLabel(id: string): string {
   const m = /^SKILL-(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})/.exec(id);
   return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]} UTC` : id;
+}
+
+// ---- The brand editor ----
+
+export const BRAND_ROLES: { id: BrandRole; label: string; hint: string }[] = [
+  { id: "primary", label: "Primary", hint: "Bars, table headers, the closing slide" },
+  { id: "secondary", label: "Secondary", hint: "Markers and the current station" },
+  { id: "accent", label: "Accent", hint: "Optional: the secondary colour is used when empty" },
+  { id: "ink", label: "Ink", hint: "Text. It must read on the paper" },
+  { id: "paper", label: "Paper", hint: "The slide background" },
+  { id: "muted", label: "Muted", hint: "Quiet text and lines" },
+];
+
+/** What the person has changed and not applied yet. A key that is missing is a value they left alone. */
+export interface BrandDraft {
+  /** The colour as typed, so a half-typed value stays on screen while the field says what is wrong with it. */
+  roles: Partial<Record<BrandRole, string>>;
+  logoClient?: string;
+  logoClientOnDark?: string;
+  hero?: string;
+  fontHeading?: string;
+  fontBody?: string;
+  tagline?: string;
+}
+export const EMPTY_DRAFT: BrandDraft = { roles: {} };
+
+/** `#abc` and `#AABBCC` both become `#aabbcc`. Null for anything that is not a hex colour. */
+export function normalizeHex(value: string): string | null {
+  const v = value.trim();
+  if (!/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(v)) return null;
+  const h = v.slice(1).toLowerCase();
+  return `#${h.length === 3 ? [...h].map((c) => c + c).join("") : h}`;
+}
+
+/** What is wrong with a typed colour, in words, or null when it is fine. Only the accent may be empty. */
+export function hexProblem(role: BrandRole, value: string): string | null {
+  if (value.trim() === "") return role === "accent" ? null : `${role[0]?.toUpperCase()}${role.slice(1)} needs a colour`;
+  return normalizeHex(value) === null ? "Use a colour like #1a2b3c" : null;
+}
+
+function luminance(hex: string): number {
+  const lin = [1, 3, 5].map((i) => {
+    const c = Number.parseInt(hex.slice(i, i + 2), 16) / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * (lin[0] as number) + 0.7152 * (lin[1] as number) + 0.0722 * (lin[2] as number);
+}
+
+export function contrastRatio(a: string, b: string): number | null {
+  const x = normalizeHex(a);
+  const y = normalizeHex(b);
+  if (x === null || y === null) return null;
+  const [hi, lo] = [luminance(x), luminance(y)].sort((p, q) => q - p) as [number, number];
+  return Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100;
+}
+
+export const MIN_CONTRAST = 4.5;
+
+/** The colours as they would be after Apply: the typed value where it is a colour, and what is saved where it is not. */
+export function effectiveRoles(brand: BrandState, draft: BrandDraft): Record<BrandRole, string | null> {
+  const out = { ...brand.roles };
+  for (const r of Object.keys(draft.roles) as BrandRole[]) {
+    const typed = draft.roles[r] ?? "";
+    if (typed.trim() === "" && r === "accent") out.accent = null;
+    else out[r] = normalizeHex(typed) ?? brand.roles[r];
+  }
+  return out;
+}
+
+export interface ContrastNote {
+  level: "ok" | "warn" | "unknown";
+  text: string;
+}
+
+export function contrastNote(roles: Record<BrandRole, string | null>): ContrastNote {
+  const ratio = roles.ink !== null && roles.paper !== null ? contrastRatio(roles.ink, roles.paper) : null;
+  if (ratio === null) return { level: "unknown", text: "Contrast is measured once ink and paper are both colours" };
+  if (ratio < MIN_CONTRAST) return { level: "warn", text: `Ink on paper has a contrast of ${ratio}:1. Under ${MIN_CONTRAST}:1 the text is hard to read, but you can still apply it` };
+  return { level: "ok", text: `Ink on paper has a contrast of ${ratio}:1. That reads well` };
+}
+
+/** Every reason Apply must stay off. Low contrast is not one of them: that is a warning. */
+export function draftProblems(draft: BrandDraft): string[] {
+  const out: string[] = [];
+  for (const r of Object.keys(draft.roles) as BrandRole[]) {
+    const p = hexProblem(r, draft.roles[r] ?? "");
+    if (p !== null) out.push(p);
+  }
+  if (draft.tagline !== undefined && /[–—]/.test(draft.tagline)) out.push("The tagline cannot have a long dash. Use a plain dash");
+  return out;
+}
+
+export interface BrandBody {
+  roles?: Partial<Record<BrandRole, string | null>>;
+  logoClient?: string;
+  logoClientOnDark?: string;
+  hero?: string;
+  fontHeading?: string;
+  fontBody?: string;
+  tagline?: string | null;
+  resetTemplate?: boolean;
+}
+
+/** What to send for a draft: only what differs from the saved brand, so a value put back as it was is not sent as a change. Null when nothing changed. */
+export function selectionFor(brand: BrandState, draft: BrandDraft): BrandBody | null {
+  const body: BrandBody = {};
+  const roles: Partial<Record<BrandRole, string | null>> = {};
+  for (const r of Object.keys(draft.roles) as BrandRole[]) {
+    const typed = draft.roles[r] ?? "";
+    const next = typed.trim() === "" ? null : normalizeHex(typed);
+    if (next !== brand.roles[r] && (next !== null || r === "accent")) roles[r] = next;
+  }
+  if (Object.keys(roles).length > 0) body.roles = roles;
+  for (const key of ["logoClient", "logoClientOnDark", "hero", "fontHeading", "fontBody"] as const) if (draft[key] !== undefined) body[key] = draft[key];
+  if (draft.tagline !== undefined) {
+    const next = draft.tagline.trim() === "" ? null : draft.tagline.trim();
+    if (next !== brand.tagline) body.tagline = next;
+  }
+  return Object.keys(body).length === 0 ? null : body;
+}
+
+/** Whether the person has touched anything at all, so leaving the page can ask first. */
+export function draftIsEmpty(draft: BrandDraft): boolean {
+  const { roles, ...rest } = draft;
+  return Object.keys(roles).length === 0 && Object.values(rest).every((v) => v === undefined);
+}
+
+/** Whether Apply has anything to do, and whether it may. */
+export function applyState(brand: BrandState, draft: BrandDraft): { changed: boolean; problems: string[]; canApply: boolean } {
+  const problems = draftProblems(draft);
+  const changed = selectionFor(brand, draft) !== null;
+  return { changed, problems, canApply: changed && problems.length === 0 };
+}
+
+export function candidatePath(deckId: string, id: string): string {
+  return `/api/presentations/${encodeURIComponent(deckId)}/brand/candidates/${id.split("/").map(encodeURIComponent).join("/")}`;
+}
+
+/** The label of a font option. A family with no file on the machine falls back to a common font for the letters, and the label says so. */
+export function fontLabel(family: string | null, hasFile: boolean): string {
+  if (family === null) return "None set";
+  return hasFile ? family : `${family} (no file - fallback)`;
+}
+
+/** A readable colour for text on a swatch, so the label on a chip never disappears into it. */
+export function readableOn(hex: string): "#000000" | "#ffffff" {
+  const h = normalizeHex(hex) ?? "#ffffff";
+  return (contrastRatio(h, "#000000") ?? 0) >= (contrastRatio(h, "#ffffff") ?? 0) ? "#000000" : "#ffffff";
 }

@@ -207,6 +207,7 @@ const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503 | 504>> = {
   "presentation-not-found": 404,
   "presentation-blocked": 409,
   "presentation-skill-missing": 503,
+  "presentation-failed": 502,
   "chat-blocked": 409,
   "chat-failed": 502,
   "account-not-found": 404,
