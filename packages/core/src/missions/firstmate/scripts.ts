@@ -9,6 +9,8 @@ export interface ExecResult {
   code: number;
   stdout: string;
   stderr: string;
+  /** Set when the program was stopped for running past its time limit, which is told apart from a program that exited with 124 on its own. */
+  timedOut?: true;
 }
 
 export interface ExecOptions {
@@ -23,6 +25,17 @@ export interface ExecOptions {
 
 export type ExecFn = (file: string, args: string[], opts: ExecOptions) => Promise<ExecResult>;
 
+/**
+ * What a program that did not finish cleanly comes to: its own exit code, 124 when it was stopped, or 127 when it never ran.
+ * Only a program stopped for running past its time limit is marked `timedOut`. Output past maxBuffer stops a program too, and that is not a timeout.
+ */
+export function execFailure(err: { code?: string | number | null; killed?: boolean; message: string }, stdout: string, stderr: string): ExecResult {
+  if (typeof err.code === "number") return { code: err.code, stdout, stderr };
+  // The process never ran (for example ENOENT) or was stopped.
+  const timedOut = err.killed === true && err.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
+  return { code: err.killed ? 124 : 127, stdout: stdout ?? "", stderr: `${stderr ?? ""}\n${err.killed ? "timed out" : err.message}`, ...(timedOut ? { timedOut } : {}) };
+}
+
 /** execFile that never throws on a non-zero exit. Arguments are always an array, never a shell string. */
 export const nodeExec: ExecFn = (file, args, opts) =>
   new Promise((resolve) => {
@@ -30,13 +43,7 @@ export const nodeExec: ExecFn = (file, args, opts) =>
       file,
       args,
       { env: opts.env, cwd: opts.cwd, timeout: opts.timeoutMs, maxBuffer: 8 * 1024 * 1024, windowsHide: true },
-      (err, stdout, stderr) => {
-        if (!err) return resolve({ code: 0, stdout, stderr });
-        const e = err as NodeJS.ErrnoException & { killed?: boolean };
-        if (typeof e.code === "number") return resolve({ code: e.code, stdout, stderr });
-        // The process never ran (for example ENOENT) or was killed on timeout.
-        resolve({ code: e.killed ? 124 : 127, stdout: stdout ?? "", stderr: `${stderr ?? ""}\n${e.killed ? "timed out" : e.message}` });
-      },
+      (err, stdout, stderr) => resolve(err ? execFailure(err, stdout, stderr) : { code: 0, stdout, stderr }),
     );
     if (opts.input !== undefined) {
       // A program that exits without reading its input closes the pipe, which is not an error here.
@@ -66,6 +73,25 @@ export function cleanOutput(text: string, maxLines = 3, maxChars = 400): string 
 export interface SpawnResult {
   window: string | null;
   worktree: string | null;
+}
+
+/**
+ * How long fm-spawn.sh, fm-fleet-snapshot.sh and fm-teardown.sh may run before they are stopped. They start thousands of small programs between them, so how
+ * long they take depends on how fast the machine starts one. A spawn took about half a minute while programs started quickly, and over five minutes on the same
+ * machine once starting any program took 0.27 seconds (endpoint security software was running, the likely cause), when the snapshot took 69 seconds
+ * and, while the machine was busy with other work, more than three minutes, and a teardown did not finish in one.
+ * Stopping a spawn part way undoes it, so limits set for a fast machine fail every try on a slow one in the same way. They only have to catch a script that is stuck.
+ */
+export const SPAWN_TIMEOUT_MS = 15 * 60_000;
+export const SNAPSHOT_TIMEOUT_MS = 5 * 60_000;
+export const TEARDOWN_TIMEOUT_MS = 5 * 60_000;
+
+/** What is said when a script that does a lot of work was stopped for running past its limit. Written by the factory, with nothing from the script in it. */
+function ranTooLong(what: string, ms: number, undone: string): FactoryError {
+  return new FactoryError(
+    "mission-timeout",
+    `${what} took longer than ${ms / 60_000} minutes, so it was stopped. ${undone} If this keeps happening, programs start very slowly on this machine, which security software that checks each one can cause`,
+  );
 }
 
 const LOCKED = /task set is locked by another spawn/i;
@@ -109,7 +135,8 @@ export class FirstmateScripts {
   spawn(args: string[]): Promise<SpawnResult> {
     const attempt = async (): Promise<SpawnResult> => {
       for (let n = 1; n <= 6; n++) {
-        const res = await this.run("fm-spawn.sh", args, 180_000);
+        const res = await this.run("fm-spawn.sh", args, SPAWN_TIMEOUT_MS);
+        if (res.timedOut) throw ranTooLong("Starting the worker", SPAWN_TIMEOUT_MS, "Nothing was left running, so starting it again is safe.");
         if (res.code === 0) {
           const line = res.stdout.split("\n").find((l) => l.startsWith("spawned "));
           return {
@@ -199,7 +226,8 @@ export class FirstmateScripts {
 
   async teardown(task: string, force = false): Promise<void> {
     // Its stdout ends with an instruction aimed at an LLM supervisor. Only the exit code matters here.
-    const res = await this.run("fm-teardown.sh", force ? [task, "--force"] : [task]);
+    const res = await this.run("fm-teardown.sh", force ? [task, "--force"] : [task], TEARDOWN_TIMEOUT_MS);
+    if (res.timedOut) throw ranTooLong("Tearing the worker down", TEARDOWN_TIMEOUT_MS, "It may be only partly torn down, so ask again.");
     if (res.code !== 0) throw this.fail("fm-teardown.sh", res);
   }
 
@@ -236,7 +264,8 @@ export class FirstmateScripts {
   }
 
   async snapshot(): Promise<FleetSnapshot> {
-    const res = await this.run("fm-fleet-snapshot.sh", ["--json"], 30_000);
+    const res = await this.run("fm-fleet-snapshot.sh", ["--json"], SNAPSHOT_TIMEOUT_MS);
+    if (res.timedOut) throw ranTooLong("Reading what the workers are doing", SNAPSHOT_TIMEOUT_MS, "Nothing was changed, so trying again is safe.");
     if (res.code !== 0) throw this.fail("fm-fleet-snapshot.sh", res);
     return parseSnapshot(res.stdout);
   }

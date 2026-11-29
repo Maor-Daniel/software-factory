@@ -34,8 +34,11 @@ class FakeRunner implements MissionRunner {
   async preflight() {
     return this.ready ? [] : [{ id: "tmux", ok: false, required: true, detail: "tmux not found. Install it, for example `brew install tmux`" }];
   }
+  /** An error for starting a worker, so a start can be made to fail. */
+  dispatchError: Error | null = null;
   async dispatch(req: DispatchRequest) {
     this.calls.push({ op: "dispatch", args: [req] });
+    if (this.dispatchError) throw this.dispatchError;
     return { task: req.task, window: "w", worktree: "/tmp/w" };
   }
   async steer(task: string, text: string, opts?: { resolveKey?: string }) {
@@ -202,6 +205,18 @@ describe("items API", () => {
     const res = await call("DELETE", `/api/items/${id}`);
     expect(res.status).toBe(502);
     expect((await call("GET", `/api/items/${id}`)).status).toBe(200);
+  });
+
+  it("answers with a gateway timeout, and keeps the item startable, when the scout took too long to start", async () => {
+    const id = (await call("POST", "/api/items", NEW)).json.item.id as string;
+    runner.dispatchError = new FactoryError("mission-timeout", "Starting the worker took longer than 15 minutes, so it was stopped.");
+    const res = await call("POST", `/api/items/${id}/start`);
+    expect(res.status).toBe(504);
+    expect(res.json).toMatchObject({ code: "mission-timeout", error: expect.stringContaining("took longer than 15 minutes") });
+    expect((await call("GET", `/api/items/${id}`)).json.state.stages.plan.status).toBe("pending");
+
+    runner.dispatchError = null;
+    expect((await call("POST", `/api/items/${id}/start`)).status).toBe(200);
   });
 
   it("starts the plan, then refuses to start it again", async () => {

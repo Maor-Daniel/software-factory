@@ -29,6 +29,7 @@ export type ErrorCode =
   | "missions-not-confirmed"
   | "mission-failed"
   | "mission-deferred"
+  | "mission-timeout"
   | "gate-unavailable"
   | "gate-failed"
   | "account-not-found"

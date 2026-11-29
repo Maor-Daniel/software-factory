@@ -204,9 +204,9 @@ Things to know:
   You say yes on the Pipeline page with Review and enable, which shows the warning and needs a ticked box, or with `factory missions enable-real-workers --yes`.
   The Settings screen can only turn them off again.
   When a job is refused because they are off, the job dialog says so and has a Review and enable real workers button, and once you have said yes it goes ahead with what you had asked for.
-- By default Claude Code keeps its permission prompts on for build workers.
-- A plan scout only reads, so it never gets those prompts.
+- By default every worker, plan scouts and build workers alike, starts in Claude Code's `auto` permission mode.
 - Set `permission_mode: skip-permissions` under `missions` in `config/settings.yaml` only if you want `--dangerously-skip-permissions`.
+  Claude Code asks you to accept that mode once, in the worker's terminal, before the first worker that uses it can go on.
 - Workers branch from a clone kept in `.local/fm-home/projects`, never from your own checkout.
 - firstmate gets its own tmux server and its own home (`.local/fm-home`), which holds verbatim worker output and is never exported.
 - Rejecting a stage stops the item until you reopen it.

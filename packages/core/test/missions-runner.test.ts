@@ -9,6 +9,10 @@ import {
   FactoryHome,
   FirstmateRunner,
   FirstmateScripts,
+  SNAPSHOT_TIMEOUT_MS,
+  SPAWN_TIMEOUT_MS,
+  TEARDOWN_TIMEOUT_MS,
+  execFailure,
   type ExecFn,
   type GatePrep,
   type PreflightCheck,
@@ -335,18 +339,22 @@ describe("dispatch", () => {
     expect((await stat(path.join(base, "tmux"))).mode & 0o777).toBe(0o700);
   });
 
-  it("turns Claude's permission prompts on for a build by default, off for a scout, and off for a build only when the user chose that", async () => {
+  it("starts a build and a scout in auto mode by default, and either in bypass mode only when the user chose that", async () => {
     const { home, runner, project } = await setup();
     await runner.dispatch(req(project));
     const modeFile = path.join(runner.fmHome, "config", "claude-permission-mode");
     expect(await readFile(modeFile, "utf8")).toBe("auto\n");
     expect((await stat(path.join(runner.fmHome, "config", "fleet-ledger"))).isFile()).toBe(true); // ledger switch
 
+    // With no file firstmate starts Claude in Bypass Permissions mode, which waits for a person to accept it the first time, so a scout is not left without one.
+    await rm(modeFile);
     await runner.dispatch(req(project, { task: "w-0a1b2c3d-plan", role: "plan" }));
-    await expect(stat(modeFile)).rejects.toThrow(); // a scout only reads
+    expect(await readFile(modeFile, "utf8")).toBe("auto\n");
 
     await updateMissionsSettings(home, { permission_mode: "skip-permissions" });
     await runner.dispatch(req(project, { task: "w-0a1b2c3d-build2", role: "build" }));
+    await expect(stat(modeFile)).rejects.toThrow();
+    await runner.dispatch(req(project, { task: "w-0a1b2c3d-plan2", role: "plan" }));
     await expect(stat(modeFile)).rejects.toThrow();
   });
 
@@ -494,7 +502,19 @@ describe("retiring a task", () => {
     for (const bad of ["../x", "w-0a1b2c3d-plan/../../x", "", "UPPER", "-x"]) {
       await expect(runner.retire(bad), bad).rejects.toMatchObject({ code: "mission-failed" });
     }
-    expect((await fake.calls(runner.fmHome)).filter((c) => c[0] === "fm-teardown.sh")).toHaveLength(1);
+    expect((await fake.calls(runner.fmHome)).filter((c) => c[0] === "fm-teardown.sh")).toHaveLength(0); // it has no record either, so there is nothing to tear down
+  });
+
+  it("does not ask firstmate to tear down a task whose record is gone, which it refuses, and still sets the task's folder aside so it can be started again", async () => {
+    const { runner, project, fake, home } = await setup();
+    await runner.dispatch(req(project, { task: PLAN, role: "plan" }));
+    await rm(path.join(runner.fmHome, "state", `${PLAN}.meta`)); // torn down by an earlier try that was cut short
+    await writeFile(path.join(fake.root, "bin", "fm-teardown.sh"), '#!/bin/bash\necho "error: teardown refused: task record is not a regular file" >&2\nexit 1\n');
+
+    await expect(runner.retire(PLAN)).resolves.toBeUndefined();
+    await expect(stat(path.join(runner.fmHome, "data", PLAN))).rejects.toThrow();
+    expect(await readdir(home.resolve(".local", "replaced-tasks"))).toHaveLength(1);
+    await expect(runner.dispatch(req(project, { task: PLAN, role: "plan" }))).resolves.toMatchObject({ window: expect.any(String) });
   });
 });
 
@@ -625,6 +645,134 @@ describe("running a program with input", () => {
     const res = await nodeExec("/bin/echo", ["done"], { ...opts, input: "x".repeat(2_000_000) });
     expect(res.code).toBe(0);
     expect(res.stdout).toBe("done\n");
+  });
+});
+
+describe("a machine that is slow to start programs", () => {
+  const stopped = { code: 124, stdout: "", stderr: "\ntimed out", timedOut: true as const };
+  const SNAPSHOT = JSON.stringify({ schema: "fm-fleet-snapshot.v1", generated: "t", tasks: [] });
+  const scriptsWith = (answer: (file: string) => { code: number; stdout?: string; stderr?: string; timedOut?: true }) => {
+    const seen: { file: string; timeoutMs: number }[] = [];
+    const exec: ExecFn = async (file, _args, opts) => {
+      seen.push({ file: path.basename(file), timeoutMs: opts.timeoutMs });
+      const r = answer(path.basename(file));
+      return { code: r.code, stdout: r.stdout ?? "", stderr: r.stderr ?? "", ...(r.timedOut ? { timedOut: r.timedOut } : {}) };
+    };
+    return { scripts: new FirstmateScripts("/fm", {}, exec), seen };
+  };
+
+  it("gives a spawn and the fleet snapshot the time they take where every program starts in a quarter of a second", async () => {
+    const { scripts, seen } = scriptsWith((file) => (file === "fm-spawn.sh" ? { code: 0, stdout: "spawned t window=firstmate:fm-t worktree=/w\n" } : { code: 0, stdout: SNAPSHOT }));
+    await scripts.spawn(["t"]);
+    await scripts.snapshot();
+    expect(seen).toEqual([
+      { file: "fm-spawn.sh", timeoutMs: SPAWN_TIMEOUT_MS },
+      { file: "fm-fleet-snapshot.sh", timeoutMs: SNAPSHOT_TIMEOUT_MS },
+    ]);
+    // Measured on such a machine: a spawn took over five minutes, and the snapshot 69 seconds when it was quiet and more than three minutes when it was not.
+    expect(SPAWN_TIMEOUT_MS).toBeGreaterThanOrEqual(10 * 60_000);
+    expect(SNAPSHOT_TIMEOUT_MS).toBeGreaterThanOrEqual(4 * 60_000);
+  });
+
+  it("says a spawn that ran out of time was stopped and can be started again, and does not try it again by itself", async () => {
+    const { scripts, seen } = scriptsWith(() => stopped);
+    const err = await scripts.spawn(["t"]).catch((e: Error) => e);
+    expect(err).toMatchObject({ code: "mission-timeout", message: expect.stringContaining("took longer than 15 minutes") });
+    expect((err as Error).message).toContain("starting it again is safe");
+    expect(seen).toHaveLength(1);
+  });
+
+  it("does not take a spawn that exited with 124 on its own for one that ran out of time", async () => {
+    const { scripts } = scriptsWith(() => ({ code: 124, stderr: "error: a step of its own timed out" }));
+    await expect(scripts.spawn(["t"])).rejects.toMatchObject({ code: "mission-failed", message: expect.stringContaining("a step of its own timed out") });
+  });
+
+  it("says a snapshot that ran out of time was stopped, and keeps the plain failure for one that failed", async () => {
+    await expect(scriptsWith(() => stopped).scripts.snapshot()).rejects.toMatchObject({ code: "mission-timeout", message: expect.stringContaining("took longer than 5 minutes") });
+    await expect(scriptsWith(() => ({ code: 1, stderr: "boom" })).scripts.snapshot()).rejects.toMatchObject({ code: "mission-failed", message: "fm-fleet-snapshot.sh failed: boom" });
+  });
+
+  it("gives a teardown the time it takes there, says one that ran out of time may be only partly done, and keeps the plain failure for one that failed", async () => {
+    const { scripts, seen } = scriptsWith(() => ({ code: 0 }));
+    await scripts.teardown("t", true);
+    expect(seen).toEqual([{ file: "fm-teardown.sh", timeoutMs: TEARDOWN_TIMEOUT_MS }]);
+    expect(TEARDOWN_TIMEOUT_MS).toBeGreaterThanOrEqual(4 * 60_000); // it did not finish in one minute there
+    await expect(scriptsWith(() => stopped).scripts.teardown("t")).rejects.toMatchObject({
+      code: "mission-timeout",
+      message: expect.stringContaining("only partly torn down"),
+    });
+    await expect(scriptsWith(() => ({ code: 1, stderr: "refused" })).scripts.teardown("t")).rejects.toMatchObject({ code: "mission-failed", message: "fm-teardown.sh failed: refused" });
+  });
+
+  it("does not start a second fleet snapshot while one is going, however many ask, and still answers each one from a run that began after it asked", async () => {
+    const { base, home, fake } = await setup();
+    let going = 0;
+    let mostAtOnce = 0;
+    let started = 0;
+    const slow = new FirstmateRunner({
+      home,
+      root: fake.root,
+      env: { PATH: testPath(fake.bin), HOME: base },
+      tmuxDir: path.join(base, "tmux"),
+      sleep: noSleep,
+      exec: async (file, args, opts) => {
+        if (path.basename(file) !== "fm-fleet-snapshot.sh") return nodeExec(file, args, opts);
+        started++;
+        mostAtOnce = Math.max(mostAtOnce, ++going);
+        await new Promise((r) => setTimeout(r, 60));
+        going--;
+        return { code: 0, stdout: SNAPSHOT, stderr: "" };
+      },
+    });
+    await mkdir(slow.fmHome, { recursive: true }); // before the first mission, firstmate's home is not there and the fleet is empty without asking
+    const answers = await Promise.all(Array.from({ length: 8 }, () => slow.snapshot()));
+    expect(answers.every((a) => a.tasks.length === 0)).toBe(true);
+    expect(mostAtOnce).toBe(1);
+    expect(started).toBe(2); // the one that was going, and one for all the others that came after it
+  });
+
+  it("clears what a spawn that ran out of time began, like any other spawn that failed", async () => {
+    const { base, home, fake, project } = await setup();
+    const slow = new FirstmateRunner({
+      home,
+      root: fake.root,
+      env: { PATH: testPath(fake.bin), HOME: base },
+      tmuxDir: path.join(base, "tmux"),
+      sleep: noSleep,
+      exec: (file, args, opts) => (path.basename(file) === "fm-spawn.sh" ? Promise.resolve(stopped) : nodeExec(file, args, opts)),
+    });
+    await expect(slow.dispatch(req(project))).rejects.toMatchObject({ code: "mission-timeout" });
+    await expect(stat(path.join(slow.fmHome, "data", "w-0a1b2c3d-build"))).rejects.toThrow();
+  });
+
+  describe("telling a program that ran out of time from one that did not", () => {
+    const opts = { env: { PATH: "/usr/bin:/bin" } };
+
+    it("marks a program that was stopped for running too long", async () => {
+      expect(await nodeExec("/bin/sleep", ["30"], { ...opts, timeoutMs: 200 })).toMatchObject({ code: 124, timedOut: true });
+    });
+
+    it("does not mark a program that exited with 124 itself, or one that never ran", async () => {
+      const own = await nodeExec("/bin/sh", ["-c", "exit 124"], { ...opts, timeoutMs: 20_000 });
+      expect(own).toEqual({ code: 124, stdout: "", stderr: "" });
+      expect(await nodeExec("/no/such/program", [], { ...opts, timeoutMs: 20_000 })).toMatchObject({ code: 127 });
+      expect(await nodeExec("/no/such/program", [], { ...opts, timeoutMs: 20_000 })).not.toHaveProperty("timedOut");
+    });
+
+    it("does not mark a program that was stopped for printing too much", async () => {
+      const res = await nodeExec("/bin/sh", ["-c", "head -c 9000000 /dev/zero"], { ...opts, timeoutMs: 60_000 });
+      expect(res.code).not.toBe(0);
+      expect(res).not.toHaveProperty("timedOut");
+    });
+
+    it("reads the error the same way whatever the version of Node reports for a program that was stopped", () => {
+      const err = (code: string | number | null, killed: boolean | undefined) => ({ code, killed, message: "failed" });
+      expect(execFailure(err(null, true), "o", "e")).toEqual({ code: 124, stdout: "o", stderr: "e\ntimed out", timedOut: true });
+      // Output past the buffer stops a program with `killed` set, and it is not a timeout.
+      expect(execFailure(err("ERR_CHILD_PROCESS_STDIO_MAXBUFFER", true), "o", "e")).toEqual({ code: 124, stdout: "o", stderr: "e\ntimed out" });
+      expect(execFailure(err("ENOENT", undefined), "", "")).toEqual({ code: 127, stdout: "", stderr: "\nfailed" });
+      expect(execFailure(err(3, false), "o", "e")).toEqual({ code: 3, stdout: "o", stderr: "e" });
+    });
   });
 });
 

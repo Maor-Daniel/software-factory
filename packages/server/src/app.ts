@@ -165,7 +165,7 @@ export interface AppOptions {
   installFirstmate?: () => Promise<FirstmateInstallResult>;
 }
 
-const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503>> = {
+const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503 | 504>> = {
   "folder-not-found": 404,
   "folder-unreadable": 403,
   "git-refused": 409,
@@ -202,6 +202,7 @@ const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503>> = {
   "missions-unavailable": 503,
   "gate-unavailable": 503,
   "mission-failed": 502,
+  "mission-timeout": 504,
   "gate-failed": 502,
 };
 

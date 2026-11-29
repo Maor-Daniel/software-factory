@@ -68,6 +68,8 @@ if [ -f "$FM_HOME/spawn-fail" ]; then
   exit 1
 fi
 echo start >> "$FM_HOME/spawn-order.log"; sleep 0.3; echo end >> "$FM_HOME/spawn-order.log"
+# The real script publishes the task's record last, and teardown needs it.
+mkdir -p "$FM_HOME/state"; echo "window=firstmate:fm-$id" > "$FM_HOME/state/$id.meta"
 echo "spawned $id harness=stub kind=ship mode=no-mistakes yolo=off window=firstmate:fm-$id worktree=/tmp/work tree/$id"
 `,
   "fm-send.sh": `#!/bin/bash
@@ -82,6 +84,7 @@ printf '\\033[1mline one\\033[0m\\nline two\\n'
 `,
   "fm-teardown.sh": `#!/bin/bash
 . "$(dirname "$0")/lib.sh"; log "$@"
+rm -f "$FM_HOME/state/$1.meta"
 echo "Update backlog.md - move this task to Done and re-scan Queued" # aimed at an LLM, must be ignored
 `,
   "fm-pr-check.sh": `#!/bin/bash

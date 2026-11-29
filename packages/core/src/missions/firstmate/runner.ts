@@ -8,7 +8,7 @@ import { findOnPath } from "../../doctor";
 import { FactoryError } from "../../errors";
 import type { FactoryHome } from "../../home";
 import { getLocalPaths } from "../../projects";
-import { serial } from "../../queue";
+import { coalesced, serial } from "../../queue";
 import type { Project } from "../../schemas";
 import { readSettings } from "../../settings";
 import { gateEnv } from "../../nomistakes/client";
@@ -279,12 +279,13 @@ export class FirstmateRunner implements MissionRunner {
   }
 
   /**
-   * firstmate reads this file once per spawn. A scout only reads, so it never gets Claude's prompts (bypass = no file); a build worker gets the configured mode.
+   * firstmate reads this file once per spawn, and every worker, scout or build, gets the configured mode (bypass = no file).
+   * A scout is not left out of "auto": with no file it starts in Bypass Permissions mode, which stops at a one-time acceptance prompt that nobody is there to answer.
    * Callers hold the spawn lock, so another dispatch cannot change the file between this write and the spawn that reads it.
    */
-  private async setPermissionMode(role: DispatchRequest["role"], mode: "auto" | "skip-permissions"): Promise<void> {
+  private async setPermissionMode(mode: "auto" | "skip-permissions"): Promise<void> {
     const modeFile = path.join(this.fmHome, "config", "claude-permission-mode");
-    if (role === "build" && mode === "auto") await writeFile(modeFile, "auto\n");
+    if (mode === "auto") await writeFile(modeFile, "auto\n");
     else await rm(modeFile, { force: true });
   }
 
@@ -379,7 +380,7 @@ export class FirstmateRunner implements MissionRunner {
           ? [req.task, projectDir, "--scout", "--harness", harness, ...base]
           : [req.task, projectDir, "--mode", MODE_ARG[req.project.delivery_mode], "--yolo", "off", "--harness", harness, ...base];
       const spawned = await serial(`${this.fmHome}\0spawn`, async () => {
-        await this.setPermissionMode(req.role, settings.missions.permission_mode);
+        await this.setPermissionMode(settings.missions.permission_mode);
         return this.scripts.spawn(spawnArgs);
       });
       return { task: req.task, ...spawned };
@@ -433,8 +434,12 @@ export class FirstmateRunner implements MissionRunner {
     if (!TASK_ID.test(task)) throw new FactoryError("mission-failed", `Invalid task id: ${task}`);
     // A question the first mate holds for this task no longer applies. Left open, it would outlive the task and be reported again for the new one.
     await this.settleHold(task, "done", "The person started this task over in the web app, so the question no longer applies");
+    // A task whose record is gone has nothing left for firstmate to tear down, and it refuses with "task record is not a regular file". An earlier try that
+    // was cut short, or a worker that was torn down some other way, leaves it so, and it must not keep the person from starting the task over.
+    const hasRecord = await stat(path.join(this.fmHome, "state", `${task}.meta`)).then(() => true, () => false);
     // Forced, because what the worker did is being thrown away on purpose, and a scout's gate would otherwise ask for its report to be filed first.
-    await this.scripts.teardown(task, true);
+    if (hasRecord) await this.scripts.teardown(task, true);
+    else await this.clearStrayWindow(task);
     // firstmate keeps the task's folder and refuses to write a brief over the one in it, so the worker's own files are set aside, not deleted.
     const dir = path.join(this.fmHome, "data", task);
     if (!(await stat(dir).then(() => true, () => false))) return;
@@ -460,13 +465,17 @@ export class FirstmateRunner implements MissionRunner {
     if ((await this.scripts.captainHeld(task)) !== true) return;
     await this.scripts.captainAnswer(task, text, mode);
   }
-  /** An empty fleet before the first mission has ever been dispatched, when firstmate's home does not exist yet. */
-  async snapshot(): Promise<FleetSnapshot> {
+  /**
+   * An empty fleet before the first mission has ever been dispatched, when firstmate's home does not exist yet.
+   * The pipeline, the gate and the first mate each ask for it, and the screens ask again every few seconds. It starts many programs, so on a machine that is slow
+   * to start them each one takes a minute or more and the asks pile up, which makes every one slower. At most one runs, with one more waiting for it to end.
+   */
+  snapshot = coalesced(async (): Promise<FleetSnapshot> => {
     if (!(await stat(this.fmHome).then(() => true, () => false))) {
       return { schema: "fm-fleet-snapshot.v1", generated: new Date().toISOString(), tasks: [] };
     }
     return this.scripts.snapshot();
-  }
+  });
 
   board(task: string): Promise<Board | null> {
     return findBoard({ fmHome: this.fmHome, task, env: this.baseEnv });
