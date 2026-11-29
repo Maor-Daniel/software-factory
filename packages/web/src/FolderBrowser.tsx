@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { CodeText } from "./CodeText";
+import { canOrganizeFolder } from "./organize-ui";
 import { FILTER_FROM, type Listing, childPath, crumbs, filterFolders, folderName, foldersUrl, footerFor, summary } from "./folders-ui";
 import { errorMessage } from "./skills-ui";
 
@@ -11,6 +12,8 @@ interface Props {
   onSelect(path: string): void;
   /** The person asked to put the open folder under git. */
   onMakeRepo(path: string): void;
+  /** The person asked to sort the files of the open folder into sub-folders. Without it, the browser offers nothing of the kind. */
+  onOrganize?(path: string): void;
 }
 
 function FolderIcon() {
@@ -21,7 +24,7 @@ function FolderIcon() {
   );
 }
 
-function FooterBar({ listing, onSelect, onMakeRepo, go }: { listing: Listing; onSelect(path: string): void; onMakeRepo(path: string): void; go(path: string): void }) {
+function FooterBar({ listing, onSelect, onMakeRepo, onOrganize, go }: { listing: Listing; onSelect(path: string): void; onMakeRepo(path: string): void; onOrganize?(path: string): void; go(path: string): void }) {
   const foot = footerFor(listing);
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-base-300 pt-2">
@@ -39,6 +42,11 @@ function FooterBar({ listing, onSelect, onMakeRepo, go }: { listing: Listing; on
             Make it a git repository
           </button>
         ) : null}
+        {onOrganize && canOrganizeFolder(listing) ? (
+          <button type="button" className="btn btn-sm" onClick={() => onOrganize(listing.path)}>
+            Organize this folder
+          </button>
+        ) : null}
         <button type="button" className="btn btn-primary btn-sm" disabled={!foot.useIt} onClick={() => onSelect(listing.path)}>
           Use this folder
         </button>
@@ -51,7 +59,7 @@ function FooterBar({ listing, onSelect, onMakeRepo, go }: { listing: Listing; on
  * Find a git checkout by going through the folders of this machine, instead of typing where it is.
  * Only folders are shown, and picking one only fills in its path: nothing is registered until the form is sent.
  */
-export function FolderBrowser({ start, onSelect, onMakeRepo }: Props) {
+export function FolderBrowser({ start, onSelect, onMakeRepo, onOrganize }: Props) {
   const [target, setTarget] = useState(start.trim());
   const [showHidden, setShowHidden] = useState(false);
   const [listing, setListing] = useState<Listing | null>(null);
@@ -181,7 +189,7 @@ export function FolderBrowser({ start, onSelect, onMakeRepo }: Props) {
           <p ref={statusRef} tabIndex={-1} role="status" className="text-xs opacity-70 outline-none">
             {summary(shown.length, listing, filter)}
           </p>
-          <FooterBar listing={listing} onSelect={onSelect} onMakeRepo={onMakeRepo} go={go} />
+          <FooterBar listing={listing} onSelect={onSelect} onMakeRepo={onMakeRepo} onOrganize={onOrganize} go={go} />
         </>
       ) : loading ? (
         <div className="flex items-center gap-2 py-4 text-sm opacity-70" role="status">

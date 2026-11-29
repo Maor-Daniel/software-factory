@@ -364,6 +364,29 @@ Where it lives and how it is served:
   It sends `nosniff`, a `sandbox` content security policy and a same-origin resource policy.
   Anything that is not a known type is offered as a download and never shown in the page.
 
+## Organize a folder
+
+A folder full of mixed files can be sorted into sub-folders by what each file is.
+The factory never does this by itself, and never inside a pipeline run: it is a step you ask for, and you are shown the list first.
+
+- **Presentations** for slide decks, **Documents** for text documents and PDFs, **Spreadsheets**, **Chats** for exported conversations with an assistant, **Code**, **Images**, **Media**, **Archives**, **Data**, and **Other** for what is not recognised.
+- In the web UI, press **Organize folder** on a project's card on the Projects page.
+  Any other folder can be organized from the folder browser in **Add project**, with **Organize this folder**.
+- The dialog lists the folders the files would go into, with examples, and what stays where it is.
+  Nothing moves until you tick that you understand and press **Move the files**.
+  Afterwards it says what was moved and has an **Undo** button.
+- From a terminal: `factory organize <folder>` shows the list, `--yes` moves the files, `--dry-run` only shows.
+  `factory organize undo <folder>` puts the last run back.
+- Only the top of the folder is organized.
+  Hidden files, links, files that git tracks, very large files, and files whose name or first lines look like a secret are left alone.
+  The home folder, system folders and bare repositories, are never touched.
+- A file is never overwritten: if the name is taken, the new one is called `name (2).ext`.
+- The record of each run is kept in a hidden `.factory-organize` folder inside the folder you organized, and is what undo reads.
+  Undo leaves a file where it is if it was changed or removed since, or if something else took its old place.
+- A conversation is recognised only when it is an exported chat file (Markdown, text, JSON or HTML) in which both sides speak.
+  Claude Code's own transcripts are not touched.
+- See [the organizer note](docs/organize.md).
+
 ## Export and settings
 
 The Export & settings page does three things.

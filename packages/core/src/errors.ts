@@ -23,6 +23,8 @@ export type ErrorCode =
   | "git-failed"
   | "folder-not-found"
   | "folder-unreadable"
+  | "organize-refused"
+  | "organize-failed"
   | "item-not-found"
   | "pipeline-invalid"
   | "missions-unavailable"

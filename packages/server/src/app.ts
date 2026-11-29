@@ -23,6 +23,8 @@ import {
   GithubClient,
   type MissionRunner,
   NoMistakesClient,
+  Organizer,
+  type OrganizerApi,
   type PipelineEvent,
   PipelineService,
   ProjectGateSetup,
@@ -103,6 +105,8 @@ export interface AppOptions {
   gateSetup?: GateProjectSetup;
   /** The git and GitHub steps a person can ask for from the screen. Defaults to ones that use the git and gh on the PATH. */
   gitActions?: GitActionsApi;
+  /** Sorts a folder's files into sub-folders, and undoes it. */
+  organizer?: OrganizerApi;
   /** Takes a screenshot of a web address for a reference. Defaults to the Chrome on this machine. */
   captureScreenshot?: (url: string) => Promise<Buffer>;
   /** The merged timeline of GitHub Actions runs and factory events. Defaults to one that uses the gh on the PATH. */
@@ -126,6 +130,8 @@ const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503>> = {
   "folder-not-found": 404,
   "folder-unreadable": 403,
   "git-refused": 409,
+  "organize-refused": 409,
+  "organize-failed": 502,
   "git-failed": 502,
   "skill-not-found": 404,
   "item-not-found": 404,
@@ -196,6 +202,10 @@ const CreateRepoBody = z
   .strict();
 const PushBody = z.object({ acknowledge: z.literal(true) }).strict();
 const IdentityBody = z.object({ name: z.string().max(300), email: z.string().max(400), acknowledge: z.literal(true) }).strict();
+const OrganizeBody = z
+  .object({ path: z.string().min(1).max(4096), fingerprint: z.string().max(100).optional(), acknowledge: z.literal(true) })
+  .strict();
+const OrganizeUndoBody = z.object({ path: z.string().min(1).max(4096), id: z.string().min(1).max(100).optional(), acknowledge: z.literal(true) }).strict();
 const AcknowledgeBody = z.object({ acknowledge: z.literal(true) }).strict();
 const PathQuery = z.object({ path: z.string().min(1).max(4096) }).strict();
 const SetupMissionsBody = z.object({ acknowledge: z.literal(true) }).strict();
@@ -235,6 +245,7 @@ export function createApp(opts: AppOptions): Hono {
   const account: AccountContext = { home, configDir: claude.configDir };
   const gate = opts.gate ?? new GateService({ home, client: new NoMistakesClient({ home }), pipeline, runner });
   const gitActions = opts.gitActions ?? new GitActions();
+  const organizer = opts.organizer ?? new Organizer();
   const gateSetup =
     opts.gateSetup ??
     (() => {
@@ -325,6 +336,26 @@ export function createApp(opts: AppOptions): Hono {
   app.post("/api/git/init", async (c) => {
     const { path: given } = await body(c, GitInitBody);
     return c.json(await gitActions.init(localPath(given, "folder")), 201);
+  });
+
+  // ---- organize a folder --------------------------------------------------------------------------------------------------------
+  // Sorting a folder's files into sub-folders by kind. The preview changes nothing. Moving needs the person's `acknowledge: true`, goes only to the files the preview
+  // listed (the fingerprint says which list that was), never overwrites, and keeps a record in the folder that undo reads.
+  app.get("/api/organize/preview", async (c) => {
+    const { path: given } = PathQuery.parse(c.req.query());
+    return c.json(await organizer.preview(localPath(given, "folder")));
+  });
+  app.post("/api/organize", async (c) => {
+    const { path: given, fingerprint } = await body(c, OrganizeBody);
+    return c.json(await organizer.apply(localPath(given, "folder"), { fingerprint }), 201);
+  });
+  app.get("/api/organize/history", async (c) => {
+    const { path: given } = PathQuery.parse(c.req.query());
+    return c.json({ runs: await organizer.history(localPath(given, "folder")) });
+  });
+  app.post("/api/organize/undo", async (c) => {
+    const { path: given, id } = await body(c, OrganizeUndoBody);
+    return c.json(await organizer.undo(localPath(given, "folder"), id));
   });
 
   // Which GitHub account and organisations a repository can be created under, and why not when it cannot be.

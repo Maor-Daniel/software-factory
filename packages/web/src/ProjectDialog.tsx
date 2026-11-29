@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { ApiError, send } from "./api";
 import { CodeText } from "./CodeText";
 import { FolderBrowser } from "./FolderBrowser";
+import { OrganizeDialog } from "./OrganizeDialog";
 import { CreateRepoDialog, InitRepoDialog } from "./GitActionDialogs";
 import { errorMessage } from "./skills-ui";
 
@@ -21,6 +22,7 @@ export function ProjectDialog({ onClose, onAdded }: Props) {
   const [errorCode, setErrorCode] = useState<string | null>(null);
   // A step offered under the error or in the folder browser. `retry` adds the project again once it is done.
   const [step, setStep] = useState<{ kind: "init" | "repo"; path: string; retry: boolean } | null>(null);
+  const [organizing, setOrganizing] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -102,6 +104,7 @@ export function ProjectDialog({ onClose, onAdded }: Props) {
                   setBrowsing(false);
                 }}
                 onMakeRepo={(folder) => setStep({ kind: "init", path: folder, retry: false })}
+                onOrganize={setOrganizing}
               />
             </div>
           ) : null}
@@ -151,6 +154,7 @@ export function ProjectDialog({ onClose, onAdded }: Props) {
         </form>
       </dialog>
 
+      {organizing !== null ? <OrganizeDialog path={organizing} onClose={() => setOrganizing(null)} /> : null}
       {step?.kind === "init" ? (
         <InitRepoDialog
           path={step.path}

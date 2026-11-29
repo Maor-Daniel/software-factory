@@ -387,6 +387,7 @@ describe("createRepo", () => {
 describe("push", () => {
   async function withOrigin(opts: { pushed?: boolean } = {}) {
     const s = await setup();
+    // Reading a bare repository directly is refused on a machine whose git settings say safe.bareRepository=explicit, so the reads below say it is fine.
     const origin = path.join(s.base, "origin.git");
     await sh("git", ["init", "--quiet", "--bare", "-b", "main", origin]);
     await put(s.folder, "a.txt");
