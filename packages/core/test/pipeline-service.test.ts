@@ -1388,8 +1388,8 @@ describe("listening to the plan page", () => {
     );
     return { bin, timeoutMs: 5000 };
   }
-  const until = async (ok: () => boolean) => {
-    for (let i = 0; i < 100 && !ok(); i++) await new Promise((r) => setTimeout(r, 50));
+  const until = async (ok: () => boolean | Promise<boolean>) => {
+    for (let i = 0; i < 100 && !(await ok()); i++) await new Promise((r) => setTimeout(r, 50));
   };
 
   async function withPage(opts: Parameters<typeof lavish>[0]) {
@@ -1416,6 +1416,8 @@ describe("listening to the plan page", () => {
     const req = ctx.runner.of("dispatch").at(-1)?.args[0] as DispatchRequest;
     expect(req).toMatchObject({ task: `${item.id}-plan`, role: "plan" });
     expect(req.specText).toContain("Please also cover rollback");
+    // The scout is asked first and the item says it is running after, so the dispatch being seen is not yet the item showing it. On a busy machine the gap is long.
+    await until(async () => statuses(await ctx.service.get(item.id)).plan === "running");
     expect(statuses(await ctx.service.get(item.id))).toMatchObject({ plan: "running", build: "awaiting-approval" });
     await ctx.service.remove(item.id); // stops the listener
   });
