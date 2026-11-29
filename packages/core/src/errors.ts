@@ -54,7 +54,8 @@ export type ErrorCode =
   | "presentation-not-found"
   | "presentation-invalid"
   | "presentation-blocked"
-  | "presentation-skill-missing";
+  | "presentation-skill-missing"
+  | "presentation-failed";
 
 /** Every error the core raises on purpose carries a stable code so the CLI and API can map it. */
 export class FactoryError extends Error {

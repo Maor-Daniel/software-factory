@@ -18,6 +18,8 @@ export const DeckMetaSchema = z.object({
   conversation: z.string().nullable(),
   brand_approved: z.boolean(),
   template_approved: z.boolean(),
+  /** The person changed the brand in the factory, and the worker has not been told yet. */
+  brand_edited: z.boolean().optional(),
   created_at: z.string(),
   updated_at: z.string(),
 });

@@ -1,12 +1,13 @@
-import { stat } from "node:fs/promises";
 import type { ChatRun, ChatService } from "../chat/service";
 import { deleteConversation, readMessages } from "../chat/store";
 import type { ChatWorkerSpec } from "../chat/types";
 import { FactoryError } from "../errors";
 import type { FactoryHome } from "../home";
+import type { Run } from "../run-command";
 import type { SkillsContext } from "../skills";
 import { agentsJson, seedAgentPrompt } from "./agent";
 import { parseAsk } from "./ask";
+import { type BrandResult, type BrandSelection, type BrandState, applyBrandSelection, readBrand } from "./brand";
 import { hookSettings, writeConfineScript } from "./confine";
 import { scanDeck, versionsOf } from "./scan";
 import { deckSkillDir, skillHealth } from "./skill";
@@ -32,6 +33,8 @@ export interface PresentationServiceOptions {
   home: FactoryHome;
   chat: ChatService;
   skills: SkillsContext;
+  /** Runs the skill's scripts. Tests put a fake here. */
+  run?: Run;
 }
 
 const LANGUAGE_NAME = { he: "Hebrew", en: "English" } as const;
@@ -58,6 +61,9 @@ export function openingPrompt(deck: DeckMeta, note: string): string {
   ];
   return note.trim() === "" ? lines.join("\n") : `${lines.join("\n")}\n\n${note.trim()}`;
 }
+
+/** Said once, in the first turn after the person edited the brand themselves, so the worker reads their choices instead of writing over them. */
+export const BRAND_EDITED_NOTE = "Note: the person changed the brand in the factory since your last message (brand.json and brand-book.json, and the brand book page was made again). Read them again before you go on, and keep their choices.";
 
 function answerPrompt(input: DeckTurnInput): string {
   const text = (input.prompt ?? "").trim();
@@ -107,6 +113,43 @@ export class PresentationService {
     });
   }
 
+  /** The brand of a deck, for the editor. Null until the worker has made `brand.json`. */
+  async brand(id: string): Promise<BrandState | null> {
+    const deck = await getDeck(this.opts.home, id);
+    return readBrand(deckDir(this.opts.home, deck.slug));
+  }
+
+  /**
+   * The person's brand choices, applied. The deck counts as busy while this runs, so a turn cannot start in the middle and the worker never
+   * writes into the files at the same moment. A template that was approved is only reset when the person said so.
+   */
+  async applyBrand(id: string, selection: BrandSelection): Promise<{ deck: DeckMeta; state: DeckState } & BrandResult> {
+    const { home, skills } = this.opts;
+    let deck = await getDeck(home, id);
+    if (deck.conversation === null) throw new FactoryError("presentation-invalid", "The worker has not made the brand yet");
+    if (this.starting.has(id)) throw new FactoryError("chat-busy", "This presentation is still working");
+    if (deck.template_approved && selection.resetTemplate !== true) throw new FactoryError("presentation-blocked", "The template is approved. Changing the brand means the template is built again: confirm that first");
+    this.starting.add(id);
+    try {
+      await this.requireSkill();
+      const markEdited = async () => {
+        deck = { ...deck, brand_edited: true, template_approved: false, updated_at: new Date().toISOString() };
+        await saveDeck(home, deck);
+      };
+      let result: BrandResult;
+      try {
+        result = await applyBrandSelection({ dir: deckDir(home, deck.slug), skillDir: deckSkillDir(skills), language: deck.language, ...(this.opts.run ? { run: this.opts.run } : {}) }, selection);
+      } catch (err) {
+        if (!(err instanceof FactoryError && err.code === "presentation-invalid")) await markEdited();
+        throw err;
+      }
+      await markEdited();
+      return { ...result, deck, state: await this.state(deck) };
+    } finally {
+      this.starting.delete(id);
+    }
+  }
+
   async remove(id: string): Promise<void> {
     const deck = await getDeck(this.opts.home, id);
     if (this.starting.has(id)) throw new FactoryError("chat-busy", "This presentation is still working");
@@ -143,8 +186,9 @@ export class PresentationService {
       const first = deck.conversation === null;
       if ((input.approve || input.changes) && first) throw new FactoryError("presentation-invalid", "There is nothing to approve yet");
       if (input.approve === "template" && !deck.brand_approved) throw new FactoryError("presentation-invalid", "Approve the brand book before the template");
-      const text = answerPrompt(input);
-      if (!first && text === "") throw new FactoryError("chat-invalid", "Type something to answer");
+      const answer = answerPrompt(input);
+      if (!first && answer === "") throw new FactoryError("chat-invalid", "Type something to answer");
+      const text = !first && deck.brand_edited ? `${BRAND_EDITED_NOTE}\n\n${answer}` : answer;
       if (input.changes && (input.prompt ?? "").trim() === "") throw new FactoryError("chat-invalid", "Say what should change");
 
       const worker = await this.worker(deck);
@@ -155,6 +199,7 @@ export class PresentationService {
       deck = {
         ...deck,
         conversation: run.conversation.id,
+        brand_edited: false,
         brand_approved: deck.brand_approved || input.approve === "brand",
         template_approved: deck.template_approved || input.approve === "template",
         updated_at: new Date().toISOString(),

@@ -1,5 +1,6 @@
 export * from "./agent";
 export * from "./ask";
+export * from "./brand";
 export * from "./confine";
 export * from "./scan";
 export * from "./service";

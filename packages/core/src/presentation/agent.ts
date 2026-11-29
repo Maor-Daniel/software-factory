@@ -42,6 +42,7 @@ Rules that never bend
 - Every number comes from a source the person gave you.
 - No em dashes and no en dashes in anything that reaches the deck.
 - In a round, change nothing beyond what was asked, and prove it with the skill's diff tool.
+- The person may change the brand themselves in the factory. When your next message says so, read brand.json and brand-book.json again and keep their choices: never put the old values back.
 - Run only the skill's own scripts, python3 -I and node. Do not install anything and do not reach outside the project folder.
 `;
 

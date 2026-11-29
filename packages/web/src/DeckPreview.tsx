@@ -1,6 +1,7 @@
-import type { DeckState } from "@factory/core";
+import type { DeckMeta, DeckState } from "@factory/core";
 import { useEffect, useState } from "react";
-import { extOf, filePath, previewsFor } from "./presentation-ui";
+import { type Applied, BrandEditor } from "./BrandEditor";
+import { type BrandDraft, EMPTY_DRAFT, draftIsEmpty, extOf, filePath, previewsFor } from "./presentation-ui";
 import { useBlobUrl } from "./useBlobUrl";
 
 type Tab = "deck" | "brand" | "sheet" | "versions";
@@ -9,8 +10,25 @@ type Tab = "deck" | "brand" | "sheet" | "versions";
  * What the worker has made so far. The deck is the worker's own output and is not trusted: it is fetched with the token and shown from a
  * local copy inside a frame with no permissions at all, so nothing in it can run or reach the page.
  */
-export function DeckPreview({ deckId, state, focus }: { deckId: string; state: DeckState; focus: string | null }) {
+export function DeckPreview({ deck, state, focus, busy = false, onApplied }: { deck: DeckMeta; state: DeckState; focus: string | null; busy?: boolean; onApplied?(result: Applied): void }) {
+  const deckId = deck.id;
   const previews = previewsFor(state);
+  // How the brand tab shows the brand: the page the worker made, or the editor. A draft outlives a switch between them and a visit to another tab.
+  const [brandView, setBrandView] = useState<"page" | "edit">("page");
+  const [draft, setDraft] = useState<BrandDraft>(EMPTY_DRAFT);
+  const [toast, setToast] = useState<{ text: string; warn: boolean } | null>(null);
+  const dirty = !draftIsEmpty(draft);
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+  useEffect(() => {
+    if (toast === null) return;
+    const t = setTimeout(() => setToast(null), toast.warn ? 9000 : 4000);
+    return () => clearTimeout(t);
+  }, [toast]);
   const [chosen, setChosen] = useState<Tab | null>(null);
   const setTab = setChosen;
   const [version, setVersion] = useState<string | null>(null);
@@ -49,7 +67,29 @@ export function DeckPreview({ deckId, state, focus }: { deckId: string; state: D
         ))}
       </div>
       {!Object.values(available).some(Boolean) ? <p className="rounded-box border border-dashed border-base-300 p-6 text-center text-sm opacity-60">Nothing to look at yet. The brand book appears here once the worker has built it.</p> : null}
-      {shown === "versions" ? (
+      {shown === "brand" ? (
+        <div role="group" aria-label="Brand book view" className="join">
+          <button type="button" className={`btn btn-sm join-item ${brandView === "edit" ? "btn-primary" : ""}`} aria-pressed={brandView === "edit"} onClick={() => setBrandView("edit")}>
+            Edit{dirty ? " *" : ""}
+          </button>
+          <button type="button" className={`btn btn-sm join-item ${brandView === "page" ? "btn-primary" : ""}`} aria-pressed={brandView === "page"} onClick={() => setBrandView("page")}>
+            Brand book page
+          </button>
+        </div>
+      ) : null}
+      {shown === "brand" && brandView === "edit" ? (
+        <BrandEditor
+          deck={deck}
+          draft={draft}
+          onDraft={setDraft}
+          busy={busy}
+          onApplied={(result) => {
+            setBrandView("page");
+            setToast({ text: result.warnings.length > 0 ? `Brand updated. ${result.warnings.join(" ")}` : "Brand updated", warn: result.warnings.length > 0 });
+            onApplied?.(result);
+          }}
+        />
+      ) : shown === "versions" ? (
         <div className="space-y-2">
           <ul className="flex flex-wrap gap-1">
             {previews.versions.map((v) => (
@@ -63,7 +103,14 @@ export function DeckPreview({ deckId, state, focus }: { deckId: string; state: D
           {versionPath ? <PreviewFile deckId={deckId} rel={versionPath} /> : null}
         </div>
       ) : file ? (
-        <PreviewFile deckId={deckId} rel={file.path} />
+        <PreviewFile key={`${file.path}:${file.modified}`} deckId={deckId} rel={file.path} />
+      ) : null}
+      {toast ? (
+        <div className="toast toast-end z-50">
+          <div role="status" className={`alert max-w-md text-sm ${toast.warn ? "alert-warning" : "alert-success"}`}>
+            {toast.text}
+          </div>
+        </div>
       ) : null}
     </section>
   );

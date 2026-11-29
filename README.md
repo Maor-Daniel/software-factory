@@ -415,6 +415,11 @@ The Presentations page lists them under "Skill setup" in the worker settings.
   A block that is not valid is shown as plain text and you answer in the box.
 - **The page** shows the stepper (Company, Brand book, Template, Content rounds), the facts about the deck, and the previews: the brand book, the contact sheet, the deck and every draft version.
   The deck is the worker's own output and is not trusted: it is shown in a frame with no permissions.
+- **The brand book is editable.**
+  You pick the colours, the logo and the tagline from what the worker found on the site, and the page is regenerated from your choices.
+  The worker is told once, on its next turn, that the brand changed.
+  An approved template goes back to unapproved after an edit, and you confirm the reset first.
+  Editing is refused while the worker is running.
 - **Worker settings** has two tabs.
   *Agent prompt* is the worker's own prompt.
   It is seeded once and never overwritten, can be reset, shows the changes from the default, and has a Prompt check that warns when the ask rules are removed.

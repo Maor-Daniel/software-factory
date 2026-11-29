@@ -1,12 +1,14 @@
 import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import {
+  BrandSelectionSchema,
   FactoryError,
   type FactoryHome,
   GATES,
   NewDeckSchema,
   type PresentationService,
   type SkillsContext,
+  candidateFile,
   checkPrompt,
   deckDir,
   getDeck,
@@ -53,15 +55,11 @@ const MIME: Record<string, string> = {
 };
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 
-/** A file from a deck folder, and nothing else: no `..`, no link that leads out, no type the worker's folder could use to run something. */
-async function serveDeckFile(home: FactoryHome, slug: string, rel: string): Promise<Response> {
+/** Sends one file the caller has already confined to the deck. The deck is the worker's output and not trusted, so the file can do nothing in the browser. */
+async function sendDeckFile(abs: string, rel: string): Promise<Response> {
   const notFound = () => new FactoryError("presentation-not-found", "There is no such file in this presentation");
-  if (rel === "" || rel.includes("\0") || path.isAbsolute(rel) || rel.split("/").some((p) => p === ".." || p.startsWith("."))) throw notFound();
   const type = MIME[path.extname(rel).toLowerCase()];
   if (!type) throw notFound();
-  const root = await realpath(deckDir(home, slug)).catch(() => null);
-  const abs = root === null ? null : await realpath(path.join(root, rel)).catch(() => null);
-  if (root === null || abs === null || !abs.startsWith(root + path.sep)) throw notFound();
   const info = await lstat(abs);
   if (!info.isFile() || info.size > MAX_FILE_BYTES) throw notFound();
   const headers = new Headers({
@@ -74,6 +72,17 @@ async function serveDeckFile(home: FactoryHome, slug: string, rel: string): Prom
     "Content-Disposition": `inline; filename="${path.basename(rel).replace(/[^A-Za-z0-9._-]/g, "_")}"`,
   });
   return new Response(new Uint8Array(await readFile(abs)), { headers });
+}
+
+/** A file from a deck folder, and nothing else: no `..`, no link that leads out, no type the worker's folder could use to run something. */
+async function serveDeckFile(home: FactoryHome, slug: string, rel: string): Promise<Response> {
+  const notFound = () => new FactoryError("presentation-not-found", "There is no such file in this presentation");
+  if (rel === "" || rel.includes("\0") || path.isAbsolute(rel) || rel.split("/").some((p) => p === ".." || p.startsWith("."))) throw notFound();
+  if (!MIME[path.extname(rel).toLowerCase()]) throw notFound();
+  const root = await realpath(deckDir(home, slug)).catch(() => null);
+  const abs = root === null ? null : await realpath(path.join(root, rel)).catch(() => null);
+  if (root === null || abs === null || !abs.startsWith(root + path.sep)) throw notFound();
+  return sendDeckFile(abs, rel);
 }
 
 /**
@@ -114,6 +123,22 @@ export function registerPresentationRoutes(app: Hono, opts: PresentationRoutesOp
   app.delete("/api/presentations/:id", async (c) => {
     await presentations.remove(c.req.param("id"));
     return c.json({ ok: true });
+  });
+
+  // The brand the person edits: what it is now plus what the worker found on the site, and the choices that go back.
+  app.get("/api/presentations/:id/brand", async (c) => c.json({ brand: await presentations.brand(c.req.param("id")) }));
+  app.put("/api/presentations/:id/brand", async (c) => c.json(await presentations.applyBrand(c.req.param("id"), await jsonBody(c, BrandSelectionSchema))));
+  // A picture the worker found on the site, by the id the brand gives it. The files live in a hidden folder, so they only come out this way.
+  app.get("/api/presentations/:id/brand/candidates/*", async (c) => {
+    const deck = await getDeck(home, c.req.param("id"));
+    const prefix = `/api/presentations/${c.req.param("id")}/brand/candidates/`;
+    let id: string;
+    try {
+      id = decodeURIComponent(c.req.path.slice(prefix.length));
+    } catch {
+      throw new FactoryError("presentation-not-found", "There is no such candidate in this presentation");
+    }
+    return sendDeckFile(await candidateFile(deckDir(home, deck.slug), id), id);
   });
 
   app.post("/api/presentations/:id/turn", async (c) => {
