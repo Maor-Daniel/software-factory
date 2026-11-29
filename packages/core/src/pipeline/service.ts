@@ -74,6 +74,8 @@ export interface ItemSummary {
   round: number;
   /** What this item needs from a person, if anything. Factory-written labels only. */
   attention: Attention | null;
+  /** The program chunk this item was launched for, if any. */
+  program: WorkItem["program"] | null;
 }
 
 export interface ItemView {
@@ -143,6 +145,7 @@ function summarize(item: WorkItem, state: ItemState): ItemSummary {
     stopped: state.stopped,
     round: state.round,
     attention: attentionFor(state),
+    program: item.program ?? null,
   };
 }
 

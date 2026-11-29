@@ -84,6 +84,7 @@ const PAGES = [
   { page: "overview", label: "Overview" },
   { page: "chat", label: "Chat" },
   { page: "pipeline", label: "Pipeline" },
+  { page: "programs", label: "Programs" },
   { page: "presentations", label: "Presentations" },
 ] as const;
 

@@ -4,6 +4,10 @@ import { PROJECT_NAME, STAGE_IDS } from "../schemas";
 export type StageId = (typeof STAGE_IDS)[number];
 
 export const ITEM_ID = /^w-[0-9a-f]{8}$/;
+export const PROGRAM_ID = /^pg-[0-9a-f]{8}$/;
+
+/** The most characters an item's idea can hold. Nothing technical forces it: the brief goes to firstmate as a file. A named constant so it can be raised again. */
+export const MAX_ITEM_IDEA_CHARS = 60_000;
 
 /** A unit of work that moves through the pipeline stages. */
 export const WorkItemSchema = z.object({
@@ -11,11 +15,13 @@ export const WorkItemSchema = z.object({
   project: z.string().regex(PROJECT_NAME),
   title: z.string().trim().min(1).max(200),
   /** The user's own ask, passed to the worker as the captain's intent. */
-  idea: z.string().trim().min(1).max(20_000),
+  idea: z.string().trim().min(1).max(MAX_ITEM_IDEA_CHARS),
   /** Reference ids from the references library. */
   references: z.array(z.string()).default([]),
   /** Names of skills the worker should follow. */
   skills: z.array(z.string()).default([]),
+  /** Set when a chunk of a program launched this item. */
+  program: z.object({ id: z.string().regex(PROGRAM_ID), chunk: z.string().min(1).max(40) }).optional(),
   created_at: z.string().min(1),
 });
 export type WorkItem = z.infer<typeof WorkItemSchema>;
