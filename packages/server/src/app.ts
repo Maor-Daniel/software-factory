@@ -68,6 +68,7 @@ import {
   fixSkillSecurity,
   getAccountItemSecurity,
   getSkillSecurity,
+  reviewAllAgentsSecurity,
   reviewAllSkillsSecurity,
   reviewAccountItemSecurity,
   reviewSkillSecurity,
@@ -771,6 +772,7 @@ export function createApp(opts: AppOptions): Hono {
     const { id } = await body(c, AccountIdBody);
     return c.json(await reviewOnce(async () => reviewAccountItemSecurity(account, id, await securityDeps(c))));
   });
+  app.post("/api/claude/security-review-all", async (c) => c.json({ results: await reviewOnce(async () => reviewAllAgentsSecurity(account, await securityDeps(c))) }));
   app.post("/api/claude/item/security-fix", async (c) => {
     const { id } = await body(c, AccountIdBody);
     return c.json(await reviewOnce(async () => fixAccountItemSecurity(account, id, await securityDeps(c))));
