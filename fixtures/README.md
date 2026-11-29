@@ -60,6 +60,8 @@ invoked by hand (not by a live worker). `derived` = trimmed or reformatted from 
 | `fm-task.meta` | real | `state/<id>.meta` (`key=value`) written by spawn |
 | `fm-fleet-ledger.live-stub.jsonl` | real (stand-in worker) | 12 ledger records from three concurrent tasks: real `dispatched`, `status` via the worker hook, `cleaned_up` from teardown. **Worker was a stand-in script, not `claude`**; no `pr_ready`/`merged` |
 | `fm-fleet-snapshot.one-task.json`, `fm-fleet-snapshot.three-tasks.json` | real (stand-in worker) | snapshots with live `tasks[]` rows |
+| `claude-stream.ok.jsonl` | derived | `claude -p --output-format stream-json --include-partial-messages --verbose` for a trivial prompt (Claude Code 2.1.332, 2026-11-26), cut down to the fields the chat parser reads, with the machine, folder and account details removed |
+| `claude-stream.error-resume.jsonl` | derived | the same command with `--resume` of a session that does not exist: an error `result` line whose reason is in `errors`. Cut down the same way |
 | `fm-home-summary.json` | real | `state/home-summary.json` written during spawn |
 | `fm-inbox-record.msg` | real | `state/<id>.inbox/001.msg` from `fm-send.sh` (`schema=fm-task-inbox.v1`) |
 | `fm-peek.txt`, `fm-crew-state.txt` | real | `fm-peek.sh` pane tail (includes the WATCHER DOWN banner) and `fm-crew-state.sh` line |

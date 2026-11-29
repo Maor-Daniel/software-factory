@@ -881,3 +881,44 @@ exit 2
     expect(r.err).toContain("factory init");
   });
 });
+
+describe("factory organize", () => {
+  const messy = async () => {
+    const folder = path.join(base, "messy");
+    await mkdir(folder);
+    await writeFile(path.join(folder, "deck.pptx"), "d");
+    await writeFile(path.join(folder, "a.pdf"), "a");
+    return folder;
+  };
+  const home = () => path.join(base, "home");
+
+  it("lists what would move and moves nothing without --yes", async () => {
+    const folder = await messy();
+    const res = await cli(["organize", folder, "--home", home()]);
+    expect(res.code).toBe(0);
+    expect(res.out).toContain("deck.pptx  ->  Presentations/deck.pptx");
+    expect(res.out).toContain("Nothing was moved");
+    expect((await readdir(folder)).sort()).toEqual(["a.pdf", "deck.pptx"]);
+    expect((await cli(["organize", folder, "--dry-run", "--yes", "--home", home()])).out).not.toContain("Moved ");
+    expect((await readdir(folder)).sort()).toEqual(["a.pdf", "deck.pptx"]);
+  });
+
+  it("moves with --yes, and undo puts it back", async () => {
+    const folder = await messy();
+    const res = await cli(["organize", folder, "--yes", "--home", home()]);
+    expect(res.code).toBe(0);
+    expect(res.out).toContain("Moved 2 of 2 files");
+    expect(await readFile(path.join(folder, "Documents", "a.pdf"), "utf8")).toBe("a");
+    const undo = await cli(["organize", "undo", folder, "--home", home()]);
+    expect(undo).toMatchObject({ code: 0, out: "Put back 2 files" });
+    expect((await readdir(folder)).filter((n) => !n.startsWith(".")).sort()).toEqual(["a.pdf", "deck.pptx"]);
+  });
+
+  it("says what is wrong when it cannot", async () => {
+    expect((await cli(["organize"])).code).toBe(2);
+    const missing = await cli(["organize", path.join(base, "nope"), "--home", home()]);
+    expect(missing).toMatchObject({ code: 1 });
+    expect(missing.err).toContain("Not a folder");
+    expect((await cli(["organize", "undo", await messy(), "--home", home()])).err).toContain("nothing here to undo");
+  });
+});

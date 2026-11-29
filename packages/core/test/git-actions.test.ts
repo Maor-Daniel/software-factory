@@ -382,6 +382,7 @@ describe("createRepo", () => {
 describe("push", () => {
   async function withOrigin(opts: { pushed?: boolean } = {}) {
     const s = await setup();
+    // Reading a bare repository directly is refused on a machine whose git settings say safe.bareRepository=explicit, so the reads below say it is fine.
     const origin = path.join(s.base, "origin.git");
     await sh("git", ["init", "--quiet", "--bare", "-b", "main", origin]);
     await put(s.folder, "a.txt");
@@ -401,7 +402,7 @@ describe("push", () => {
     const { actions, folder, origin, env } = await withOrigin();
     const res = await actions.push(folder, "main");
     expect(res).toEqual({ remote: origin, branch: "main", commits: 2 });
-    expect((await sh("git", ["-C", origin, "rev-list", "--count", "main"], { env })).stdout.trim()).toBe("2");
+    expect((await sh("git", ["--git-dir", origin, "rev-list", "--count", "main"], { env })).stdout.trim()).toBe("2");
     expect((await git(folder, "config", "branch.main.remote")).stdout.trim()).toBe("origin");
   });
 
@@ -413,7 +414,7 @@ describe("push", () => {
     await sh("git", ["-C", folder, "commit", "--quiet", "-m", "three, on the other branch"], { env });
     // The commits are counted on the branch that was pushed, not on the one that is checked out.
     expect((await actions.push(folder, "main")).commits).toBe(2);
-    expect((await sh("git", ["-C", origin, "branch", "--format=%(refname:short)"], { env })).stdout.trim()).toBe("main");
+    expect((await sh("git", ["--git-dir", origin, "branch", "--format=%(refname:short)"], { env })).stdout.trim()).toBe("main");
     expect((await git(folder, "branch", "--show-current")).stdout.trim()).toBe("feature");
   });
 
@@ -802,7 +803,7 @@ describe("what the review found", () => {
         code: "git-refused",
         message: expect.stringMatching(new RegExp(`origin of this checkout is ${other.replace(/[.*+?^${"$"}{}()|[\]\\]/g, "\\$&")}.*added with ${origin.replace(/[.*+?^${"$"}{}()|[\]\\]/g, "\\$&")}`)),
       });
-      expect((await sh("git", ["-C", other, "branch", "--format=%(refname:short)"], { env: e })).stdout.trim()).toBe("");
+      expect((await sh("git", ["--git-dir", other, "branch", "--format=%(refname:short)"], { env: e })).stdout.trim()).toBe("");
     });
 
     it("goes ahead when origin is still that address", async () => {

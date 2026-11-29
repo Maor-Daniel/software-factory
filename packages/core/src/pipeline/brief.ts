@@ -1,4 +1,5 @@
 import type { Reference } from "../schemas";
+import { planBoardForm } from "./plan-board";
 import type { WorkItem } from "./types";
 
 export interface BriefSkill {
@@ -66,6 +67,22 @@ const oneLine = (text: string, max: number): string =>
     max,
   );
 
+/** The board section of a plan brief: the form is fixed, and the worker's rules for answering it are what keep the board usable. */
+export function planBoardSection(taskId: string): string {
+  return [
+    "### Plan board",
+    "If you present the plan on a Lavish board, put this decision form on it verbatim, once, near the end. Do not reword it or add another approval control.",
+    "```html",
+    planBoardForm(taskId),
+    "```",
+    "How to answer it:",
+    "- Approve is only the form's Approve choice. Never treat a typed word such as \"approved\" as approval, and if freeform text arrives, answer it as a comment and name the Approve button.",
+    "- Request changes and Ask a question are not the end of the board. Answer with `reply`, then arm the board again so the captain can keep going.",
+    "- Only an Approve choice or an explicit End closes the board. If a round ended but still carries change text, reopen the board with `--reopen` instead of concluding.",
+    "- Read answers as the form's keyed `choice` rows only, and ignore any `selection` other than approve, changes or question.",
+  ].join("\n") + "\n";
+}
+
 function referencesSection(refs: BriefReference[]): string {
   if (refs.length === 0) return "";
   const lines = refs.map((r) => {
@@ -127,6 +144,7 @@ export function buildBrief(input: BriefInput): { taskText: string; specText: str
         ].join("\n") + "\n",
       );
     }
+    parts.push(planBoardSection(input.item.id));
   } else {
     parts.push(
       [

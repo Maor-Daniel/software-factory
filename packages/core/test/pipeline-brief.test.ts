@@ -183,7 +183,8 @@ describe("a Lavish board in a plan scout's brief", () => {
   it("says nothing about a board unless the lavish skill was asked for", () => {
     for (const skills of [[], [other]]) {
       const { specText } = buildBrief({ item: item(), role: "plan", references: [], skills, plan: null });
-      expect(specText).not.toContain("Lavish board");
+      // The decision form section ("If you present the plan on a Lavish board ...") rides every plan brief. What is only given when asked is the instruction to present one.
+      expect(specText).not.toContain("Showing the plan on a Lavish board");
       expect(specText).not.toContain("lavish-axi");
     }
   });

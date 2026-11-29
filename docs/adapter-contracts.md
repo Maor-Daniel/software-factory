@@ -966,3 +966,41 @@ Decisions this led to:
 - The home's backlog is set to `manual` before the first mate or any worker starts, and the policy forbids creating one.
 
 Not tested: a live first mate acting on these notes, a real held question under a live first mate, and a real merge that lifted a hold.
+## 11. Claude Code chat stream (`claude -p`)
+
+Captured on 2026-11-26 with Claude Code 2.1.332.
+The fixture is `fixtures/claude-stream.ok.jsonl`.
+It is a real run of a trivial prompt, cut down to the fields the factory reads and with the machine and account details removed.
+
+Command:
+
+```
+claude -p --output-format stream-json --include-partial-messages --verbose [--resume <session_id>] [--append-system-prompt <text>]
+       --tools "Read,Grep,Glob,WebSearch,WebFetch" --allowedTools "Read,Grep,Glob,WebSearch,WebFetch" --permission-mode default -- <prompt>
+```
+
+- `--bare` is not used. It reads only `ANTHROPIC_API_KEY` or an `apiKeyHelper` and never the OAuth login, and it skips CLAUDE.md, skills, plugins and hooks.
+- `--` before the prompt keeps a prompt that starts with a dash from being read as a flag, and keeps the variadic tool flags from taking it.
+- The stdin is closed and there is no terminal, so Claude Code cannot ask for approval. It also takes its own session id from the first `system/init` line of every turn, including a resumed one.
+- The user's own skills, agents and commands load by default in this mode (they are listed in `system/init` and `system/commands_changed`).
+
+Lines, one JSON object each (anything else is ignored):
+
+| `type` | What the factory takes from it |
+| --- | --- |
+| `system`, `subtype: init` | `session_id` |
+| `system`, `subtype: status` | `status` (for example `requesting`), shown while nothing has been written yet |
+| `stream_event` with `event.type: content_block_delta` and `delta.type: text_delta` | `delta.text`, the answer as it is written |
+| `stream_event` with `content_block_start` of a `tool_use` block, and `assistant` messages with a `tool_use` block | the tool's `id` and `name`, never its input |
+| `user` messages with a `tool_result` block | the `tool_use_id` and `is_error`, never the content |
+| `assistant` | its `text` blocks, only when no `text_delta` came before it (older CLI, or partial output off) |
+| `rate_limit_event` | `rate_limit_info.status`, `rateLimitType`, `resetsAt` |
+| `result` | `is_error`, and `result` or the `errors` list (the error text), `total_cost_usd`, `usage.input_tokens`, `usage.output_tokens`, `stop_reason`. With no text before it, `result` is the answer |
+
+Lines with a `parent_tool_use_id` (a subagent talking) are left out.
+A fallback if a future version changes this stream is `--output-format json`, which prints one object with `result`, `session_id` and `total_cost_usd`.
+The version is pinned by `factory tools pin`, so a change shows up in `factory doctor`.
+
+`--resume` was exercised for real: a second call with the first call's `session_id` remembered what the first one said.
+A session that Claude Code no longer has prints `No conversation found with session ID: ...` on stderr, and ends with an error `result` line that carries it in `errors` (`fixtures/claude-stream.error-resume.jsonl`).
+The factory turns that into a plain explanation.

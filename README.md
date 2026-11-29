@@ -152,6 +152,12 @@ Things to know:
   Before the merge the same worker updates the same PR.
   After the merge a new worker starts from the updated main branch, and is given the plan, the merged PR and your request, but does not remember the first round.
   It is not offered on a rejected item.
+- A worker that asks a question or reports it is blocked shows a "waiting for your answer" card in the item, with the question as plain text, quick replies (Yes, No, Continue) and a box for your own words.
+  The answer is delivered to the worker's inbox, wrapped as the captain's answer, and closes the worker's decision key when it opened one.
+  The question is worker text, so it is kept in memory only, clipped to 2 KB, and never written to events, exports or the live event stream.
+  After a restart it is read again from the firstmate snapshot.
+  The nav shows how many items wait for you, and the browser tab title carries the same count.
+  A permission prompt inside the worker's own terminal is not covered by this: it still needs the terminal.
 - `missions setup` is a deliberate step, because firstmate is third-party code that the factory will run.
   The button asks first, and shows where it downloads from, which commit and into which folder.
   It only downloads after you tick that you understand, and two clicks at once start one download.
@@ -574,6 +580,68 @@ Where it lives and how it is served:
 - The server hands a file out only to a request with the token, and checks its content again each time.
   It sends `nosniff`, a `sandbox` content security policy and a same-origin resource policy.
   Anything that is not a known type is offered as a download and never shown in the page.
+
+## Organize a folder
+
+A folder full of mixed files can be sorted into sub-folders by what each file is.
+The factory never does this by itself, and never inside a pipeline run: it is a step you ask for, and you are shown the list first.
+
+- **Presentations** for slide decks, **Documents** for text documents and PDFs, **Spreadsheets**, **Chats** for exported conversations with an assistant, **Code**, **Images**, **Media**, **Archives**, **Data**, and **Other** for what is not recognised.
+- In the web UI, press **Organize folder** on a project's card on the Projects page.
+  Any other folder can be organized from the folder browser in **Add project**, with **Organize this folder**.
+- The dialog lists the folders the files would go into, with examples, and what stays where it is.
+  Nothing moves until you tick that you understand and press **Move the files**.
+  Afterwards it says what was moved and has an **Undo** button.
+- From a terminal: `factory organize <folder>` shows the list, `--yes` moves the files, `--dry-run` only shows.
+  `factory organize undo <folder>` puts the last run back.
+- Only the top of the folder is organized.
+  Hidden files, links, files that git tracks, very large files, and files whose name or first lines look like a secret are left alone.
+  The home folder, system folders and bare repositories, are never touched.
+- A file is never overwritten: if the name is taken, the new one is called `name (2).ext`.
+- The record of each run is kept in a hidden `.factory-organize` folder inside the folder you organized, and is what undo reads.
+  Undo leaves a file where it is if it was changed or removed since, or if something else took its old place.
+- A conversation is recognised only when it is an exported chat file (Markdown, text, JSON or HTML) in which both sides speak.
+  Claude Code's own transcripts are not touched.
+- See [the organizer note](docs/organize.md).
+
+## Chat
+
+The Chat page is a normal conversation with Claude, like the Claude app, with your own setup behind it.
+It runs your own Claude Code (`claude -p`) from the factory server, so the answer comes from the signed-in claude.ai subscription.
+It loads the same global `CLAUDE.md`, skills, agents, commands and plugins that Claude Code does, including the ones the Skills and Claude account screens manage.
+No API key is used, and none is needed: a Claude Code that is not signed in to the subscription is refused with the reason, and the factory strips `ANTHROPIC_API_KEY` and the like from the environment it gives Claude Code.
+
+The front page lists one workspace per registered project.
+A workspace has its own Overview, Chat, Pipeline and Presentations pages (`#/w/<project>/...`), and chat inside it starts in that project.
+The Presentations page is a placeholder: the presentation maker is not connected to a worker yet.
+The factory-wide Chat, Pipeline and Status pages stay available from the menu.
+
+- **Chat instructions** (the button on the page) is `chat/instructions.md` in the factory.
+  It is added to Claude Code's own system prompt on every turn and never replaces it.
+  It is exported with the factory, so a file that looks like it holds a secret is refused when saved.
+- **Project**: a new chat can run inside one of your registered projects, so that project's `CLAUDE.md`, skills and files are in reach.
+  Without one it runs in an empty folder under `.local/chat-cwd`, never in the factory folder, which holds the API token.
+- **Tools**: by default Claude may read files, search them and use the web (`Read`, `Grep`, `Glob`, `WebSearch`, `WebFetch`) and nothing that edits or runs commands.
+  `Answer only` allows no tools at all.
+  A chat keeps the choice it started with.
+  `claude -p` cannot ask for approval, so anything not allowed is simply not available, and the factory never passes `--dangerously-skip-permissions`.
+- **Follow-ups** resume Claude Code's own session (`--resume`), so Claude Code keeps the context.
+  If Claude Code no longer has the session, the chat says so and the messages here are kept.
+- **Stop** closes the connection, and the server ends the whole process group behind it.
+  So does closing the tab or stopping the server.
+  At most three answers are written at once, and a conversation answers one message at a time.
+- **Limits**: chat shares the subscription's windows with missions and the gate.
+  A warning from Claude Code is shown above the box, and the cost of each answer is shown under it.
+
+Where it lives:
+
+- Conversations are in `.local/chat/conversations/<id>/` (`meta.json` and an append-only `messages.jsonl`).
+  They stay on this machine and are never exported, because people paste secrets into chats and an export refuses secrets.
+- Claude Code also keeps its own transcript of each session in its own folder (`~/.claude/projects`).
+  Deleting a conversation here does not delete that copy.
+- `POST /api/chat` takes `{ conversation?, prompt, project?, tools? }` and answers with Server-Sent Events: `session`, `status`, `text`, `tool`, `limit`, `done` or `error`.
+  `GET /api/chat/conversations`, `GET` and `DELETE /api/chat/conversations/:id`, and `GET` and `PUT /api/chat/instructions` are the rest.
+- The format of Claude Code's `stream-json` output is read in one place (`packages/core/src/chat/stream.ts`) and is described in `docs/adapter-contracts.md`.
 
 ## Export and settings
 

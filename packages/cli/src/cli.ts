@@ -17,6 +17,8 @@ import {
   GithubClient,
   type Inventory,
   MAX_UPLOAD_BYTES,
+  Organizer,
+  type OrganizePreview,
   type SkillScope,
   type SkillsContext,
   type ToolState,
@@ -95,6 +97,10 @@ Commands:
   tools                    Show the versions of the outside tools against the ones pinned in the home
   tools pin                Pin the versions in use now, so an export carries them and doctor can warn when one moves
   reindex                  Rebuild the SQLite index from the files
+  organize <folder>        Sort the files of a folder into sub-folders by kind (Presentations, Documents, Chats, Code and so on)
+         [--dry-run]       Show what would move, and move nothing
+         [--yes]           Move the files. Without it, only the list is shown
+  organize undo <folder>   Put back what the last organize of that folder moved
   project add <path>       Register a git checkout as a project (--name NAME to override)
   project new <name>       Start a project from nothing: a folder, git, a private GitHub repository, the push, and the project
          --parent DIR      The folder to make it in (it must not be a git checkout)
@@ -146,6 +152,22 @@ function formatInventory(inv: Inventory, only: SkillScope): string[] {
       lines.push(`  ${r.name.padEnd(24)} ${r.source.padEnd(13)} ${state.padEnd(13)} ${short}`);
     }
   }
+  return lines;
+}
+
+/** What a preview of organizing a folder says, as lines of text. */
+export function organizeLines(p: OrganizePreview): string[] {
+  if (p.blocked !== null) return [p.blocked];
+  if (p.tooMany) return [`${p.folder} has more than ${p.limit} files. Organize a smaller folder.`];
+  const lines: string[] = [];
+  if (p.moves.length === 0) lines.push(`Nothing to move in ${p.folder}.`);
+  else {
+    lines.push(`${p.moves.length} ${p.moves.length === 1 ? "file" : "files"} in ${p.folder} would move:`);
+    for (const m of p.moves) lines.push(`  ${m.from}  ->  ${m.to}`);
+    lines.push(Object.entries(p.counts).map(([folder, n]) => `${folder}: ${n}`).join(", "));
+  }
+  if (p.skippedCount > 0) lines.push(`${p.skippedCount} stay where they are${p.skipped.length > 0 ? `, for example ${p.skipped[0]?.path} (${p.skipped[0]?.reason})` : ""}.`);
+  for (const w of p.warnings) lines.push(`Note: ${w}`);
   return lines;
 }
 
@@ -365,6 +387,40 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
         const home = await FactoryHome.open(homeDir);
         const r = await reindex(home);
         io.out(`Indexed ${r.projects} projects, ${r.references} references, ${r.events} events`);
+        return 0;
+      }
+
+      case "organize": {
+        const undo = rest[0] === "undo";
+        const target = undo ? rest[1] : rest[0];
+        if (!target) {
+          io.err(`error: organize needs the folder to organize, or \`organize undo <folder>\``);
+          return 2;
+        }
+        const organizer = new Organizer();
+        if (undo) {
+          const r = await organizer.undo(target);
+          io.out(`Put back ${r.restored} ${r.restored === 1 ? "file" : "files"}`);
+          for (const s of r.skipped) io.out(`  left: ${s.path} (${s.reason})`);
+          return r.skipped.length > 0 ? 1 : 0;
+        }
+        const preview = await organizer.preview(target);
+        for (const line of organizeLines(preview)) io.out(line);
+        if (preview.blocked !== null || preview.tooMany) return 1;
+        if (preview.moves.length === 0) return 0;
+        if (values["dry-run"] === true) return 0;
+        if (values.yes !== true) {
+          io.out("");
+          io.out("Nothing was moved. Run it again with --yes to move these files. `factory organize undo` puts them back.");
+          return 0;
+        }
+        const r = await organizer.apply(target, { fingerprint: preview.fingerprint });
+        io.out("");
+        io.out(`Moved ${r.moved} of ${r.total} ${r.total === 1 ? "file" : "files"}. \`factory organize undo ${target}\` puts them back.`);
+        if (r.failure) {
+          io.err(`error: stopped at ${r.failure.path}: ${r.failure.message}`);
+          return 1;
+        }
         return 0;
       }
 

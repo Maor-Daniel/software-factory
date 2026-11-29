@@ -290,6 +290,25 @@ describe("items API", () => {
     expect(runner.of("steer").at(-1)?.args[0]).toBe(`${id}-build`);
   });
 
+  it("shows a worker's question only on the item itself, and answers it", async () => {
+    const id = (await call("POST", "/api/items", NEW)).json.item.id as string;
+    await call("POST", `/api/items/${id}/start`);
+    const question = "SENTINEL which database?";
+    await pipeline.handleRecords([rec({ event: "task.status", task: `${id}-plan`, state: "needs-decision", key: "q-1", text: ` ${question}` })]);
+
+    expect((await call("GET", `/api/items/${id}`)).json.ask).toMatchObject({ kind: "question", text: question });
+    expect(JSON.stringify((await call("GET", "/api/items")).json)).not.toContain("SENTINEL");
+    expect(JSON.stringify((await call("GET", `/api/items/${id}/gate`)).json ?? {})).not.toContain("SENTINEL");
+
+    expect((await call("POST", `/api/items/${id}/steer`, { text: "sqlite", answers_ask: true })).json).toEqual({ ok: true });
+    expect(runner.of("steer").at(-1)?.args).toEqual([`${id}-plan`, "Answer from the captain to your question: sqlite", "q-1"]);
+    expect((await call("POST", `/api/items/${id}/steer`, { text: "x", answers_ask: "yes" })).status).toBe(400);
+
+    await pipeline.handleRecords([rec({ event: "task.status", task: `${id}-plan`, state: "working", key: null, text: " " })]);
+    expect((await call("GET", `/api/items/${id}`)).json.ask).toBeNull();
+    expect((await call("POST", `/api/items/${id}/steer`, { text: "late", answers_ask: true })).status).toBe(409);
+  });
+
   it("steers, peeks and controls the worker that is running", async () => {
     const id = (await call("POST", "/api/items", NEW)).json.item.id as string;
     expect((await call("POST", `/api/items/${id}/steer`, { text: "hi" })).status).toBe(409); // nothing running yet

@@ -7,6 +7,7 @@ import {
   ChangesService,
   ClaudeLoginReader,
   ChatService,
+  FactoryChatService,
   InterviewService,
   WorkerService,
   DecisionSchema,
@@ -32,6 +33,8 @@ import {
   MAX_MESSAGES,
   type MissionRunner,
   NoMistakesClient,
+  Organizer,
+  type OrganizerApi,
   type PipelineEvent,
   PipelineService,
   ProjectGateSetup,
@@ -103,6 +106,7 @@ import { ZodError, z } from "zod";
 import { EventHub } from "./events";
 import { bearerAuth, hostOriginGuard } from "./guard";
 import { jsonBodyLimit, securityHeaders } from "./headers";
+import { registerChatRoutes as registerFactoryChatRoutes } from "./chat";
 import { registerReferenceRoutes } from "./references";
 import { registerSystemRoutes } from "./system";
 import { registerChatRoutes } from "./chats";
@@ -130,6 +134,8 @@ export interface AppOptions {
   gateSetup?: GateProjectSetup;
   /** The git and GitHub steps a person can ask for from the screen. Defaults to ones that use the git and gh on the PATH. */
   gitActions?: GitActionsApi;
+  /** Sorts a folder's files into sub-folders, and undoes it. */
+  organizer?: OrganizerApi;
   /** Takes a screenshot of a web address for a reference. Defaults to the Chrome on this machine. */
   captureScreenshot?: (url: string) => Promise<Buffer>;
   /** The merged timeline of GitHub Actions runs and factory events. Defaults to one that uses the gh on the PATH. */
@@ -138,6 +144,8 @@ export interface AppOptions {
   changes?: ChangesService;
   /** The Claude account the factory carries files from. Defaults to this machine's own (CLAUDE_CONFIG_DIR, else ~/.claude). */
   claude?: { configDir: string; login: ClaudeLoginReader };
+  /** Answers chat messages through Claude Code. Defaults to the claude on the PATH. Tests point it at a stand-in. */
+  chat?: FactoryChatService;
   /** Reports the state of the background loop that follows firstmate. */
   supervisorStatus?: () => SupervisorStatus | null;
   /** The first mate: whether it is on, what the person has told it, and what the workers are waiting on. Not there when the runner is not firstmate. */
@@ -169,6 +177,8 @@ const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503 | 504>> = {
   "folder-not-found": 404,
   "folder-unreadable": 403,
   "git-refused": 409,
+  "organize-refused": 409,
+  "organize-failed": 502,
   "git-failed": 502,
   "skill-not-found": 404,
   "item-not-found": 404,
@@ -189,6 +199,9 @@ const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503 | 504>> = {
   "interview-not-found": 404,
   "interview-conflict": 409,
   "interview-unavailable": 503,
+  "chat-busy": 409,
+  "chat-blocked": 409,
+  "chat-failed": 502,
   "account-not-found": 404,
   "account-exists": 409,
   "account-conflict": 409,
@@ -225,7 +238,7 @@ const NewItemBody = z
 const ApproveBody = z.object({ stage: Stage }).strict();
 const RejectBody = z.object({ stage: Stage, reason: z.string().max(500).optional() }).strict();
 const ReopenBody = z.object({ stage: Stage }).strict();
-const SteerBody = z.object({ text: z.string().min(1).max(4000), answers_gate: z.boolean().optional() }).strict();
+const SteerBody = z.object({ text: z.string().min(1).max(4000), answers_gate: z.boolean().optional(), answers_ask: z.boolean().optional() }).strict();
 const ContinueBody = z.object({ text: z.string().trim().min(1).max(4000) }).strict();
 const ControlBody = z.object({ action: z.enum(["interrupt", "exit", "relaunch"]) }).strict();
 const ScreenAnswerBody = z.object({ dialog: z.string().min(1).max(64), option: z.string().min(1).max(300) }).strict();
@@ -278,6 +291,10 @@ const CreateRepoBody = z
   .strict();
 const PushBody = z.object({ acknowledge: z.literal(true) }).strict();
 const IdentityBody = z.object({ name: z.string().max(300), email: z.string().max(400), acknowledge: z.literal(true) }).strict();
+const OrganizeBody = z
+  .object({ path: z.string().min(1).max(4096), fingerprint: z.string().max(100).optional(), acknowledge: z.literal(true) })
+  .strict();
+const OrganizeUndoBody = z.object({ path: z.string().min(1).max(4096), id: z.string().min(1).max(100).optional(), acknowledge: z.literal(true) }).strict();
 const AcknowledgeBody = z.object({ acknowledge: z.literal(true) }).strict();
 const PathQuery = z.object({ path: z.string().min(1).max(4096) }).strict();
 const SetupMissionsBody = z.object({ acknowledge: z.literal(true) }).strict();
@@ -318,6 +335,7 @@ export function createApp(opts: AppOptions): Hono {
   const account: AccountContext = { home, configDir: claude.configDir };
   const gate = opts.gate ?? new GateService({ home, client: new NoMistakesClient({ home }), pipeline, runner });
   const gitActions = opts.gitActions ?? new GitActions();
+  const organizer = opts.organizer ?? new Organizer();
   const gateSetup =
     opts.gateSetup ??
     (() => {
@@ -423,6 +441,26 @@ export function createApp(opts: AppOptions): Hono {
     return c.json(await createNewProject(home, gitActions, { name, parent: localPath(parent, "folder"), owner, idea }), 201);
   });
 
+  // ---- organize a folder --------------------------------------------------------------------------------------------------------
+  // Sorting a folder's files into sub-folders by kind. The preview changes nothing. Moving needs the person's `acknowledge: true`, goes only to the files the preview
+  // listed (the fingerprint says which list that was), never overwrites, and keeps a record in the folder that undo reads.
+  app.get("/api/organize/preview", async (c) => {
+    const { path: given } = PathQuery.parse(c.req.query());
+    return c.json(await organizer.preview(localPath(given, "folder")));
+  });
+  app.post("/api/organize", async (c) => {
+    const { path: given, fingerprint } = await body(c, OrganizeBody);
+    return c.json(await organizer.apply(localPath(given, "folder"), { fingerprint }), 201);
+  });
+  app.get("/api/organize/history", async (c) => {
+    const { path: given } = PathQuery.parse(c.req.query());
+    return c.json({ runs: await organizer.history(localPath(given, "folder")) });
+  });
+  app.post("/api/organize/undo", async (c) => {
+    const { path: given, id } = await body(c, OrganizeUndoBody);
+    return c.json(await organizer.undo(localPath(given, "folder"), id));
+  });
+
   // Which GitHub account and organisations a repository can be created under, and why not when it cannot be.
   app.get("/api/github/owners", async (c) => c.json(await gitActions.githubStatus()));
   app.post("/api/git/create-repo", async (c) => {
@@ -458,6 +496,7 @@ export function createApp(opts: AppOptions): Hono {
   registerWorkerRoutes(app, { workers });
   registerChatRoutes(app, { chats });
   registerInterviewRoutes(app, { interviews });
+  registerFactoryChatRoutes(app, { home, chat: opts.chat ?? new FactoryChatService({ home, login: claude.login }) });
 
   // ---- skills ---------------------------------------------------------------
   const scopeOf = (c: Context): SkillScope => {
@@ -619,8 +658,8 @@ export function createApp(opts: AppOptions): Hono {
   });
 
   app.post("/api/items/:id/steer", async (c) => {
-    const { text, answers_gate } = await body(c, SteerBody);
-    await pipeline.steer(c.req.param("id"), text, { answersGate: answers_gate });
+    const { text, answers_gate, answers_ask } = await body(c, SteerBody);
+    await pipeline.steer(c.req.param("id"), text, { answersGate: answers_gate, answersAsk: answers_ask });
     return c.json({ ok: true });
   });
 

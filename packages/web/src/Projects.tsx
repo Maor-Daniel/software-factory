@@ -6,6 +6,7 @@ import { needsSetup, setupOutcome } from "./gate-ui";
 import { CreateRepoDialog, CredentialsDialog, IdentityDialog, PushDialog } from "./GitActionDialogs";
 import { type FixResult, doneText, fixLabel } from "./git-ui";
 import { NewProjectDialog } from "./NewProjectDialog";
+import { OrganizeDialog } from "./OrganizeDialog";
 import { ProjectDialog } from "./ProjectDialog";
 import { SetupGateDialog } from "./SetupGateDialog";
 import { errorMessage } from "./skills-ui";
@@ -55,6 +56,7 @@ export function Projects() {
   const [starting, setStarting] = useState(false);
   const [added, setAdded] = useState<string | null>(null);
   const [settingUp, setSettingUp] = useState<Project | null>(null);
+  const [organizing, setOrganizing] = useState<string | null>(null);
   // A step offered beside a check that fails, and what was said when the last one was done.
   const [action, setAction] = useState<{ project: Project; fix: GateFix } | null>(null);
   const [notice, setNotice] = useState<Record<string, string>>({});
@@ -165,12 +167,17 @@ export function Projects() {
                 </div>
 
                 {checkout ? (
-                  <div>
-                    <button type="button" className="btn btn-sm" disabled={g === "loading"} onClick={() => void check(p.name)}>
-                      {g === "loading" ? <span className="loading loading-spinner loading-xs" /> : null}
-                      Check gate readiness
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <button type="button" className="btn btn-sm" disabled={g === "loading"} onClick={() => void check(p.name)}>
+                        {g === "loading" ? <span className="loading loading-spinner loading-xs" /> : null}
+                        Check gate readiness
+                      </button>
+                      <span className="ml-3 text-xs opacity-60">Contacts the remote.</span>
+                    </div>
+                    <button type="button" className="btn btn-sm" onClick={() => setOrganizing(checkout)}>
+                      Organize folder
                     </button>
-                    <span className="ml-3 text-xs opacity-60">Contacts the remote.</span>
                   </div>
                 ) : null}
 
@@ -235,6 +242,8 @@ export function Projects() {
       ) : null}
       {action?.fix === "set-identity" ? <IdentityDialog onClose={() => setAction(null)} onDone={(result) => finished(action.project, { fix: "set-identity", result })} /> : null}
       {action?.fix === "setup-credentials" ? <CredentialsDialog onClose={() => setAction(null)} onDone={(result) => finished(action.project, { fix: "setup-credentials", result })} /> : null}
+
+      {organizing !== null ? <OrganizeDialog path={organizing} onClose={() => setOrganizing(null)} /> : null}
 
       {settingUp ? (
         <SetupGateDialog

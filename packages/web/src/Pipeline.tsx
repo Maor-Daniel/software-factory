@@ -9,7 +9,7 @@ import { hashParam } from "./search-ui";
 import { attentionCount, firstMateLabel } from "./first-mate-ui";
 import { ProjectDialog } from "./ProjectDialog";
 import { SetupMissionsDialog } from "./SetupMissionsDialog";
-import { BOARD_STAGES, STAGE_TITLE, STATUS, filterItemsByTitle, onItemEvents, safePrUrl } from "./pipeline-ui";
+import { ATTENTION_STYLE, BOARD_STAGES, STAGE_TITLE, STATUS, attentionFirst, countNeedsYou, filterItemsByTitle, filterNeedsYou, onItemEvents, safePrUrl } from "./pipeline-ui";
 import { errorMessage } from "./skills-ui";
 
 interface MissionsInfo {
@@ -19,11 +19,14 @@ interface MissionsInfo {
   firstmate?: { repo: string; commit: string; root: string };
 }
 
-export function Pipeline() {
+/** With a workspace the board shows only that project's items and creates new ones in it. Without, it is the factory-wide board. */
+export function Pipeline({ workspace }: { workspace?: string } = {}) {
   const [items, setItems] = useState<ItemSummary[] | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
-  const [project, setProject] = useState("");
+  const [chosenProject, setProject] = useState("");
+  const project = workspace ?? chosenProject;
   const [query, setQuery] = useState("");
+  const [onlyNeedsYou, setOnlyNeedsYou] = useState(false);
   const [missions, setMissions] = useState<MissionsInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(() => hashParam("item") || null);
@@ -78,7 +81,9 @@ export function Pipeline() {
 
   const blocking = missions?.checks.filter((c) => c.required && !c.ok && c.id !== "real-workers") ?? [];
   const needsConsent = missions?.checks.find((c) => c.id === "real-workers" && !c.ok);
-  const shown = useMemo(() => filterItemsByTitle(items ?? [], query), [items, query]);
+  const needsYouCount = countNeedsYou(items ?? []);
+  // Items only change on a load, so this order only moves when the board reloads, never under the pointer.
+  const shown = useMemo(() => attentionFirst(filterNeedsYou(filterItemsByTitle(items ?? [], query), onlyNeedsYou)), [items, query, onlyNeedsYou]);
   const active = shown.filter((i) => i.current !== null);
   const finished = shown.filter((i) => i.current === null);
   const noMatch = items !== null && query.trim() !== "" && shown.length === 0;
@@ -99,14 +104,25 @@ export function Pipeline() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
-          <select className="select select-sm" aria-label="Filter by project" value={project} onChange={(e) => setProject(e.target.value)}>
-            <option value="">All projects</option>
-            {projects.map((p) => (
-              <option key={p.name} value={p.name}>
-                {p.name}
-              </option>
-            ))}
-          </select>
+          <button
+            type="button"
+            className={`btn btn-sm ${onlyNeedsYou ? "btn-warning" : "btn-outline"}`}
+            aria-pressed={onlyNeedsYou}
+            onClick={() => setOnlyNeedsYou((v) => !v)}
+          >
+            Needs you
+            <span className="badge badge-sm badge-neutral">{needsYouCount}</span>
+          </button>
+          {workspace === undefined ? (
+            <select className="select select-sm" aria-label="Filter by project" value={project} onChange={(e) => setProject(e.target.value)}>
+              <option value="">All projects</option>
+              {projects.map((p) => (
+                <option key={p.name} value={p.name}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          ) : null}
           {firstMate ? (
             <button type="button" className="btn btn-sm" onClick={() => setFirstMateOpen(true)}>
               {firstMateLabel(firstMate)}
@@ -262,17 +278,29 @@ function ItemCard({ item, onOpen }: { item: ItemSummary; onOpen(): void }) {
   const stage = item.current;
   const s = stage ? item.stages[stage] : null;
   const pr = safePrUrl(item.pr);
+  const attention = item.attention;
+  const style = attention ? ATTENTION_STYLE[attention.level] : null;
   return (
     <button
       type="button"
       onClick={onOpen}
-      className="block w-full rounded-box border border-base-300 bg-base-100 p-3 text-left shadow-sm transition hover:border-primary/60"
+      aria-label={attention ? `${attention.label}: ${item.title}` : undefined}
+      className={`block w-full rounded-box border border-base-300 bg-base-100 p-3 text-left shadow-sm transition hover:border-primary/60 ${style?.edge ?? ""}`}
     >
       <div className="line-clamp-2 text-sm font-semibold">{item.title}</div>
       <div className="mt-1 text-xs opacity-60">{item.project}</div>
       <div className="mt-2 flex flex-wrap items-center gap-1">
-        {s ? <span className={`badge badge-sm ${STATUS[s.status].cls}`}>{STATUS[s.status].text}</span> : <span className="badge badge-sm badge-soft badge-success">Merged</span>}
-        {item.stopped ? <span className="badge badge-sm badge-soft badge-error">Stopped</span> : null}
+        {attention && style ? (
+          <span className={`badge badge-sm font-semibold ${style.badge}`}>
+            <span aria-hidden="true">{style.icon}</span>
+            {attention.label}
+          </span>
+        ) : s ? (
+          <span className={`badge badge-sm ${STATUS[s.status].cls}`}>{STATUS[s.status].text}</span>
+        ) : (
+          <span className="badge badge-sm badge-soft badge-success">Merged</span>
+        )}
+        {item.stopped && attention?.kind !== "reopen" ? <span className="badge badge-sm badge-soft badge-error">Stopped</span> : null}
         {pr ? <span className="badge badge-sm badge-ghost">PR</span> : null}
       </div>
       {s?.detail ? <div className="mt-2 line-clamp-2 text-xs opacity-70">{s.detail}</div> : null}

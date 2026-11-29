@@ -1,57 +1,103 @@
 import { useEffect, useState } from "react";
 import { Activity } from "./Activity";
-import { UNAUTHORIZED_EVENT, captureToken } from "./api";
 import { Changes } from "./Changes";
+import { Chat } from "./Chat";
+import { UNAUTHORIZED_EVENT, api, captureToken } from "./api";
 import { Claude } from "./Claude";
 import { Dashboard } from "./Dashboard";
 import { Pipeline } from "./Pipeline";
+import { countNeedsYou, onItemEvents, titleWithCount } from "./pipeline-ui";
 import { Projects } from "./Projects";
 import { References } from "./References";
 import { Search } from "./Search";
 import { Settings } from "./Settings";
 import { Skills } from "./Skills";
+import { type GlobalPage, type Route, type WorkspacePage, globalHref, parseRoute, redirectFor, workspaceHref } from "./route";
 import { Workspace } from "./Workspace";
-import { parseHash } from "./search-ui";
-
-type PageId = "dashboard" | "projects" | "pipeline" | "workspace" | "skills" | "claude" | "activity" | "changes" | "references" | "settings";
+import { Presentations, WorkspaceHeader, WorkspaceOverview, Workspaces } from "./Workspaces";
 
 interface NavItem {
   label: string;
-  page: PageId;
+  page: GlobalPage;
 }
 
-const NAV: NavItem[] = [
-  { label: "Dashboard", page: "dashboard" },
-  { label: "Projects", page: "projects" },
-  { label: "Pipeline", page: "pipeline" },
-  { label: "Workspace", page: "workspace" },
-  { label: "Skills", page: "skills" },
-  { label: "Claude account", page: "claude" },
-  { label: "Activity", page: "activity" },
-  { label: "Changes", page: "changes" },
-  { label: "References", page: "references" },
-  { label: "Export & settings", page: "settings" },
+/** Pages that are not about one project. A workspace is entered from the first item. */
+const NAV: { heading: string | null; items: NavItem[] }[] = [
+  { heading: null, items: [{ label: "Workspaces", page: "workspaces" }] },
+  {
+    heading: "Factory",
+    items: [
+      { label: "Chat", page: "chat" },
+      { label: "Pipeline (all projects)", page: "pipeline" },
+      { label: "Skills", page: "skills" },
+      { label: "References", page: "references" },
+      { label: "Activity", page: "activity" },
+      { label: "Working folders", page: "workspace" },
+      { label: "Changes", page: "changes" },
+    ],
+  },
+  {
+    heading: "Setup",
+    items: [
+      { label: "Projects", page: "projects" },
+      { label: "Claude account", page: "claude" },
+      { label: "Status", page: "status" },
+      { label: "Export & settings", page: "settings" },
+    ],
+  },
 ];
 
-const HASH: Record<PageId, string> = { dashboard: "#/", projects: "#/projects", pipeline: "#/pipeline", workspace: "#/workspace", skills: "#/skills", claude: "#/claude", activity: "#/activity", changes: "#/changes", references: "#/references", settings: "#/settings" };
+const WORKSPACE_NAV: { label: string; page: WorkspacePage }[] = [
+  { label: "Overview", page: "overview" },
+  { label: "Chat", page: "chat" },
+  { label: "Pipeline", page: "pipeline" },
+  { label: "Presentations", page: "presentations" },
+];
 
-const SCREENS: Record<PageId, () => React.JSX.Element> = {
-  dashboard: Dashboard,
+const SCREENS: Record<GlobalPage, () => React.JSX.Element> = {
+  workspaces: Workspaces,
+  status: Dashboard,
+  chat: Chat,
   projects: Projects,
   pipeline: Pipeline,
-  workspace: Workspace,
   skills: Skills,
   claude: Claude,
   activity: Activity,
+  workspace: Workspace,
   changes: Changes,
   references: References,
   settings: Settings,
 };
 
-function pageFromHash(): PageId {
-  // Only the part before a "?" names the page. What follows is for the page to start from, such as the entry to open.
-  const { page } = parseHash(window.location.hash);
-  return (Object.keys(HASH) as PageId[]).find((p) => HASH[p] === page) ?? "dashboard";
+/** The current address, with old addresses sent to where their page lives now. */
+function currentRoute(): Route {
+  const moved = redirectFor(window.location.hash);
+  if (moved) window.location.replace(moved);
+  return parseRoute(moved ?? window.location.hash);
+}
+
+function Screen({ route }: { route: Route }) {
+  if (route.scope === "global") {
+    const Page = SCREENS[route.page];
+    return <Page />;
+  }
+  if (route.scope === "unknown") {
+    return (
+      <div role="alert" className="alert alert-warning">
+        There is no page at this address. <a className="link" href="#/">Go to your workspaces</a>.
+      </div>
+    );
+  }
+  const { project, page, id } = route;
+  return (
+    <>
+      <WorkspaceHeader project={project} current={page} />
+      {page === "overview" ? <WorkspaceOverview project={project} /> : null}
+      {page === "chat" ? <Chat key={project} workspace={project} conversationId={id} onNavigate={(next) => window.location.assign(workspaceHref(project, "chat", next))} /> : null}
+      {page === "pipeline" ? <Pipeline key={project} workspace={project} /> : null}
+      {page === "presentations" ? <Presentations project={project} /> : null}
+    </>
+  );
 }
 
 export function App() {
@@ -59,18 +105,39 @@ export function App() {
   const [ready, setReady] = useState(false);
   // True when the server turned down the token this page had, as opposed to there never having been one.
   const [turnedDown, setTurnedDown] = useState(false);
-  const [page, setPage] = useState<PageId>(pageFromHash);
+  const [route, setRoute] = useState<Route>(currentRoute);
   const [searching, setSearching] = useState(false);
-  // A change of address starts the screen afresh, so a link to the page that is already open still opens what it names.
+  // A change of address starts a factory-wide screen afresh, so a link to the page that is already open still opens what it names.
   const [visit, setVisit] = useState(0);
-  const Screen = SCREENS[page];
+  const [needsYou, setNeedsYou] = useState(0);
+
+  // Items waiting for a person, kept fresh from the item events so the nav and the tab title show it from any screen.
+  useEffect(() => {
+    if (!token) return;
+    let stopped = false;
+    const load = () =>
+      api<{ items: Parameters<typeof countNeedsYou>[0] }>("/api/items").then(
+        (r) => !stopped && setNeedsYou(countNeedsYou(r.items)),
+        () => undefined,
+      );
+    void load();
+    const off = onItemEvents(() => void load());
+    return () => {
+      stopped = true;
+      off();
+    };
+  }, [token]);
+
+  useEffect(() => {
+    document.title = titleWithCount(needsYou);
+  }, [needsYou]);
 
   useEffect(() => {
     setToken(captureToken());
-    setPage(pageFromHash());
+    setRoute(currentRoute());
     setReady(true);
     const onHash = () => {
-      setPage(pageFromHash());
+      setRoute(currentRoute());
       setVisit((v) => v + 1);
     };
     const onUnauthorized = () => {
@@ -105,7 +172,7 @@ export function App() {
           <span className="font-semibold">Software Factory</span>
         </div>
         <main className="mx-auto w-full max-w-6xl p-4 lg:p-8">
-          {!ready ? null : !token ? <MissingToken turnedDown={turnedDown} /> : <Screen key={visit} />}
+          {!ready ? null : !token ? <MissingToken turnedDown={turnedDown} /> : <Screen key={route.scope === "global" ? visit : "workspace"} route={route} />}
         </main>
       </div>
       <div className="drawer-side">
@@ -115,18 +182,41 @@ export function App() {
           <button type="button" className="btn btn-sm btn-outline mb-3 w-full justify-between" onClick={() => setSearching(true)}>
             Search <kbd className="kbd kbd-sm">/</kbd>
           </button>
-          <ul className="space-y-1">
-            {NAV.map((item) => {
-              const href = HASH[item.page];
-              return (
-                <li key={item.label}>
-                  <a href={href} className={item.page === page ? "menu-active" : undefined} aria-current={item.page === page ? "page" : undefined}>
-                    {item.label}
-                  </a>
-                </li>
-              );
-            })}
-          </ul>
+          {NAV.map((group) => (
+            <div key={group.heading ?? "top"} className="mb-3">
+              {group.heading ? <div className="px-2 pb-1 text-xs font-semibold uppercase tracking-wide opacity-50">{group.heading}</div> : null}
+              <ul className="space-y-1">
+                {group.items.map((item) => {
+                  const here = route.scope === "global" && route.page === item.page;
+                  const inside = item.page === "workspaces" && route.scope === "workspace";
+                  return (
+                    <li key={item.label}>
+                      <a href={globalHref(item.page)} className={here ? "menu-active" : undefined} aria-current={here ? "page" : undefined}>
+                        {item.label}
+                        {item.page === "pipeline" && needsYou > 0 ? (
+                          <span className="badge badge-sm badge-warning ml-auto" role="img" aria-label={`${needsYou} waiting for you`}>
+                            {needsYou}
+                          </span>
+                        ) : null}
+                      </a>
+                      {inside ? (
+                        <ul>
+                          <li className="menu-title break-all">{route.project}</li>
+                          {WORKSPACE_NAV.map((w) => (
+                            <li key={w.page}>
+                              <a href={workspaceHref(route.project, w.page)} className={route.page === w.page ? "menu-active" : undefined} aria-current={route.page === w.page ? "page" : undefined}>
+                                {w.label}
+                              </a>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))}
         </aside>
       </div>
       {token ? <Search open={searching} onClose={() => setSearching(false)} /> : null}

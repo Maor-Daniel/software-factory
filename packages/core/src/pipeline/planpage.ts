@@ -4,6 +4,7 @@ import { FactoryError } from "../errors";
 import type { FactoryHome } from "../home";
 import { firstmateHome } from "../missions/firstmate/runner";
 import { type Run, runCommand } from "../run-command";
+import { PLAN_BOARD_ANSWERS, isPlanBoardKey } from "./plan-board";
 import { taskIdFor } from "./types";
 
 /** How long `lavish-axi` is given to open or resume a session. It starts its server on the first call, which takes a moment. */
@@ -116,6 +117,29 @@ function splitRow(line: string): string[] {
 }
 
 const MAX_PROMPTS = 20;
+
+/**
+ * What the plan board's decision form sent, as the words the person would have typed. The form (plan-board.ts) queues a `choice` prompt whose text ends with
+ * `Context data: <json>`. Only a form the factory wrote is read: the schema, the task key and the one of three answers all have to be right, and anything else is left as it was.
+ */
+function formAnswerText(prompt: string): string | null {
+  const at = prompt.indexOf("Context data:");
+  if (at < 0) return null;
+  let data: unknown;
+  try {
+    data = JSON.parse(prompt.slice(at + "Context data:".length).trim());
+  } catch {
+    return null;
+  }
+  const d = data as { schema?: unknown; question?: unknown; selection?: unknown; note?: unknown } | null;
+  if (!d || d.schema !== "fm-bearings-answer.v1" || typeof d.question !== "string" || !isPlanBoardKey(d.question)) return null;
+  if (!(PLAN_BOARD_ANSWERS as readonly unknown[]).includes(d.selection)) return null;
+  const note = typeof d.note === "string" ? d.note.trim() : "";
+  if (d.selection === "approve") return "approved";
+  const lead = d.selection === "changes" ? "Changes requested" : "Question about the plan";
+  return note ? `${lead}: ${note}` : lead;
+}
+
 const MAX_PROMPT_CHARS = 2000;
 
 /**
@@ -132,8 +156,9 @@ export function parsePollOutput(output: string): PollResult {
     for (const line of lines.slice(header + 1)) {
       if (!/^\s{2,}\S/.test(line) || prompts.length >= MAX_PROMPTS) break;
       const cols = splitRow(line.trim());
-      const text = (cols[1] ?? "").trim().slice(0, MAX_PROMPT_CHARS);
-      if (text) prompts.push({ text, selector: (cols[2] ?? "").trim().slice(0, 200) });
+      const fromForm = (cols[3] ?? "").trim() === "choice" ? formAnswerText(cols[1] ?? "") : null;
+      const text = (fromForm ?? (cols[1] ?? "").trim()).slice(0, MAX_PROMPT_CHARS);
+      if (text) prompts.push({ text, selector: fromForm ? "" : (cols[2] ?? "").trim().slice(0, 200) });
     }
   }
   return { kind: "feedback", prompts, ended };

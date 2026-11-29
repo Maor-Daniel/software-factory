@@ -1,6 +1,7 @@
 export * from "./activity";
 export * from "./bundle";
 export * from "./changes";
+export * from "./chat";
 export * from "./claude";
 export * from "./doctor";
 export * from "./errors";
@@ -14,6 +15,7 @@ export * from "./import";
 export * from "./ledger";
 export * from "./missions";
 export * from "./nomistakes";
+export * from "./organize";
 export * from "./pipeline";
 export * from "./new-project";
 export * from "./project-add";

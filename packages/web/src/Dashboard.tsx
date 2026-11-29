@@ -68,7 +68,7 @@ export function Dashboard() {
   return (
     <div className="space-y-6">
       <header>
-        <h1 className="text-2xl font-bold">Dashboard</h1>
+        <h1 className="text-2xl font-bold">Status</h1>
         <p className="text-sm opacity-70">
           {health ? `Factory ${health.factory_id.slice(0, 8)} · schema v${health.schema_version}` : "Connecting…"}
         </p>
