@@ -44,7 +44,13 @@ export type ErrorCode =
   | "reference-not-found"
   | "reference-invalid"
   | "reference-conflict"
-  | "reference-unavailable";
+  | "reference-unavailable"
+  | "chat-not-found"
+  | "chat-invalid"
+  | "chat-blocked"
+  | "chat-unavailable"
+  | "chat-failed"
+  | "chat-busy";
 
 /** Every error the core raises on purpose carries a stable code so the CLI and API can map it. */
 export class FactoryError extends Error {

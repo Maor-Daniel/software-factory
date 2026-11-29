@@ -124,3 +124,21 @@ export function subscribe(
     }
   })();
 }
+
+/**
+ * POST and read the answer as it is written. The server replies with Server-Sent Events, and EventSource can neither POST nor send the token,
+ * so this reads the body with fetch. A refusal (not signed in, busy, a bad message) comes back as an ordinary error before any event.
+ * Aborting `signal` closes the connection, and the server ends the generation behind it.
+ */
+export async function postStream(path: string, body: unknown, onMessage: (m: SseMessage) => void, signal: AbortSignal): Promise<void> {
+  const res = await fetch(path, { method: "POST", headers: { ...authHeaders(), "Content-Type": "application/json" }, body: JSON.stringify(body), signal });
+  if (!res.ok || !res.body) return parse<never>(res);
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  const parser = new SseParser();
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    for (const m of parser.push(decoder.decode(value, { stream: true }))) onMessage(m);
+  }
+}

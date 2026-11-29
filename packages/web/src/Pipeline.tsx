@@ -15,10 +15,12 @@ interface MissionsInfo {
   firstmate?: { repo: string; commit: string; root: string };
 }
 
-export function Pipeline() {
+/** With a workspace the board shows only that project's items and creates new ones in it. Without, it is the factory-wide board. */
+export function Pipeline({ workspace }: { workspace?: string } = {}) {
   const [items, setItems] = useState<ItemSummary[] | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
-  const [project, setProject] = useState("");
+  const [chosenProject, setProject] = useState("");
+  const project = workspace ?? chosenProject;
   const [missions, setMissions] = useState<MissionsInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
@@ -93,14 +95,16 @@ export function Pipeline() {
             Needs you
             <span className="badge badge-sm badge-neutral">{needsYouCount}</span>
           </button>
-          <select className="select select-sm" aria-label="Filter by project" value={project} onChange={(e) => setProject(e.target.value)}>
-            <option value="">All projects</option>
-            {projects.map((p) => (
-              <option key={p.name} value={p.name}>
-                {p.name}
-              </option>
-            ))}
-          </select>
+          {workspace === undefined ? (
+            <select className="select select-sm" aria-label="Filter by project" value={project} onChange={(e) => setProject(e.target.value)}>
+              <option value="">All projects</option>
+              {projects.map((p) => (
+                <option key={p.name} value={p.name}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          ) : null}
           <button
             type="button"
             className="btn btn-sm btn-primary"

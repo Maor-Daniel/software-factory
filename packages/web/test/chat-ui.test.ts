@@ -1,0 +1,95 @@
+import type { ChatEvent } from "@factory/core";
+import { describe, expect, it } from "vitest";
+import { EMPTY_VIEW, applyEvent, costText, endTurn, fromStored, limitText, nearBottom, startTurn, toolLabel } from "../src/chat-ui";
+
+const fold = (events: ChatEvent[], from = startTurn(EMPTY_VIEW, "hi")) => events.reduce(applyEvent, from);
+
+describe("chat view", () => {
+  it("shows the question and an empty answer at once", () => {
+    const v = startTurn(EMPTY_VIEW, "hi");
+    expect(v.busy).toBe(true);
+    expect(v.messages.map((m) => [m.role, m.text, m.streaming])).toEqual([
+      ["user", "hi", false],
+      ["assistant", "", true],
+    ]);
+  });
+
+  it("folds a whole answer: conversation, words, a tool, cost", () => {
+    const v = fold([
+      { type: "session", conversation: "c1", session_id: "s" },
+      { type: "status", status: "requesting" },
+      { type: "tool", id: "t", name: "Read", status: "running" },
+      { type: "tool", id: "t", name: "Read", status: "done" },
+      { type: "text", text: "Hel" },
+      { type: "text", text: "lo" },
+      { type: "done", cost_usd: 0.123, input_tokens: 1, output_tokens: 2, stop_reason: "end_turn" },
+    ]);
+    expect(v).toMatchObject({ conversation: "c1", busy: false, status: null, cost_usd: 0.123 });
+    const answer = v.messages.at(-1)!;
+    expect(answer).toMatchObject({ text: "Hello", streaming: false, error: null });
+    expect(answer.tools).toEqual([{ id: "t", name: "Read", status: "done" }]);
+  });
+
+  it("clears the status when the first word arrives", () => {
+    const v = fold([
+      { type: "status", status: "requesting" },
+      { type: "text", text: "a" },
+    ]);
+    expect(v.status).toBeNull();
+  });
+
+  it("puts an error under what was said, and stops being busy", () => {
+    const v = fold([
+      { type: "text", text: "Partial" },
+      { type: "error", code: "chat-failed", message: "Usage limit reached" },
+    ]);
+    expect(v.busy).toBe(false);
+    expect(v.messages.at(-1)).toMatchObject({ text: "Partial", error: "Usage limit reached", streaming: false });
+  });
+
+  it("keeps a limit warning only while it is not simply fine", () => {
+    const warn = fold([{ type: "limit", status: "allowed_warning", kind: "five_hour", resets_at: 1_795_707_000 }]);
+    expect(warn.limit).toContain("5 hour window");
+    expect(applyEvent(warn, { type: "limit", status: "allowed", kind: "five_hour", resets_at: null }).limit).toBeNull();
+  });
+
+  it("ends a turn that stopped with no word from the server, without hiding an error it had", () => {
+    expect(endTurn(startTurn(EMPTY_VIEW, "x"), "Lost").messages.at(-1)).toMatchObject({ error: "Lost", streaming: false });
+    expect(endTurn(startTurn(EMPTY_VIEW, "x"), null)).toMatchObject({ busy: false });
+    const had = fold([{ type: "error", code: "chat-failed", message: "first" }]);
+    expect(endTurn(had, "second").messages.at(-1)?.error).toBe("first");
+  });
+
+  it("reads a stored conversation back", () => {
+    const v = fromStored("c9", [
+      { role: "user", text: "q", at: "t" },
+      { role: "assistant", text: "a", at: "t" },
+    ]);
+    expect(v.conversation).toBe("c9");
+    expect(v.messages.map((m) => m.text)).toEqual(["q", "a"]);
+    expect(new Set(v.messages.map((m) => m.key)).size).toBe(2);
+  });
+
+  it("ignores events that arrive with no answer to put them in", () => {
+    expect(applyEvent(EMPTY_VIEW, { type: "text", text: "stray" }).messages).toEqual([]);
+  });
+});
+
+describe("helpers", () => {
+  it("labels tools in words, and passes an unknown one through", () => {
+    expect(toolLabel("WebSearch")).toBe("Searched the web");
+    expect(toolLabel("Mystery")).toBe("Mystery");
+  });
+  it("says what an answer used", () => {
+    expect(costText(null)).toBeNull();
+    expect(costText(0.004)).toBe("under 0.01 USD");
+    expect(costText(0.126)).toBe("0.13 USD");
+  });
+  it("tells when to keep following the text", () => {
+    expect(nearBottom({ scrollTop: 920, scrollHeight: 1500, clientHeight: 500 })).toBe(true);
+    expect(nearBottom({ scrollTop: 100, scrollHeight: 1500, clientHeight: 500 })).toBe(false);
+  });
+  it("words a limit", () => {
+    expect(limitText({ type: "limit", status: "rejected", kind: "seven_day", resets_at: null })).toBe("Claude is rejected for the seven day limit.");
+  });
+});

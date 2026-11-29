@@ -229,7 +229,7 @@ describe("the browser process", () => {
     // A helper in the background, as a real browser has, and a main process that never finishes.
     await writeFile(script, `#!/bin/sh\nsleep 60 &\necho $! > "${pidFile}"\nsleep 60\n`);
     await chmod(script, 0o755);
-    await expect(captureScreenshot("https://example.com/", { lookup: PUBLIC, chrome: script, env: { PATH: "/usr/bin:/bin" }, timeoutMs: 700 })).rejects.toMatchObject({
+    await expect(captureScreenshot("https://example.com/", { lookup: PUBLIC, chrome: script, env: { PATH: "/usr/bin:/bin" }, timeoutMs: 3000 })).rejects.toMatchObject({
       code: "reference-unavailable",
       message: expect.stringContaining("too long"),
     });

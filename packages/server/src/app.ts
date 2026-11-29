@@ -4,6 +4,7 @@ import path from "node:path";
 import {
   type AccountContext,
   ActivityService,
+  ChatService,
   ClaudeLoginReader,
   DecisionSchema,
   type CloneFn,
@@ -82,6 +83,7 @@ import { ZodError, z } from "zod";
 import { EventHub } from "./events";
 import { bearerAuth, hostOriginGuard } from "./guard";
 import { jsonBodyLimit, securityHeaders } from "./headers";
+import { registerChatRoutes } from "./chat";
 import { registerReferenceRoutes } from "./references";
 import { registerSystemRoutes } from "./system";
 import { serveWeb } from "./static";
@@ -113,6 +115,8 @@ export interface AppOptions {
   activity?: ActivityService;
   /** The Claude account the factory carries files from. Defaults to this machine's own (CLAUDE_CONFIG_DIR, else ~/.claude). */
   claude?: { configDir: string; login: ClaudeLoginReader };
+  /** Answers chat messages through Claude Code. Defaults to the claude on the PATH. Tests point it at a stand-in. */
+  chat?: ChatService;
   /** Reports the state of the background loop that follows firstmate. */
   supervisorStatus?: () => SupervisorStatus | null;
   version?: string;
@@ -140,6 +144,11 @@ const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503>> = {
   "reference-not-found": 404,
   "reference-conflict": 409,
   "reference-unavailable": 503,
+  "chat-not-found": 404,
+  "chat-busy": 409,
+  "chat-blocked": 409,
+  "chat-unavailable": 503,
+  "chat-failed": 502,
   "account-not-found": 404,
   "account-exists": 409,
   "account-conflict": 409,
@@ -389,6 +398,7 @@ export function createApp(opts: AppOptions): Hono {
   });
 
   registerReferenceRoutes(app, { home, capture: opts.captureScreenshot });
+  registerChatRoutes(app, { home, chat: opts.chat ?? new ChatService({ home, login: claude.login }) });
 
   // ---- skills ---------------------------------------------------------------
   const scopeOf = (c: Context): SkillScope => {
