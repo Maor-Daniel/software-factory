@@ -12,6 +12,7 @@ import {
   fixAccountItemSecurity,
   fixSkillSecurity,
   reviewAccountItemSecurity,
+  reviewAllAgentsSecurity,
   reviewAllSkillsSecurity,
   reviewSkillSecurity,
 } from "../src";
@@ -138,5 +139,28 @@ describe("reviewAllSkillsSecurity", () => {
     const c = new AbortController();
     c.abort();
     expect(await reviewAllSkillsSecurity(ctx, { exec: fake(CLEAN).exec, signal: c.signal })).toEqual([]);
+  });
+});
+
+describe("reviewAllAgentsSecurity", () => {
+  it("reviews every agent file and leaves other kinds alone", async () => {
+    const { home, base } = await setup();
+    const account = { home, configDir: path.join(base, "claude") };
+    await createAccountItem(account, { kind: "agent", name: "helper", description: "Helps.", body: "Be careful.\n" });
+    await createAccountItem(account, { kind: "command", name: "cmd", description: "Runs.", body: "Go.\n" });
+    const f = fake(CLEAN);
+    const res = await reviewAllAgentsSecurity(account, { exec: f.exec });
+    expect(res.map((r) => r.name)).toEqual(["helper"]);
+    expect(res[0]?.state?.review?.verdict).toBe("safe");
+    expect(f.runs()).toBe(1);
+  });
+
+  it("stops between agents when the request is stopped", async () => {
+    const { home, base } = await setup();
+    const account = { home, configDir: path.join(base, "claude") };
+    await createAccountItem(account, { kind: "agent", name: "helper", description: "Helps.", body: "x\n" });
+    const c = new AbortController();
+    c.abort();
+    expect(await reviewAllAgentsSecurity(account, { exec: fake(CLEAN).exec, signal: c.signal })).toEqual([]);
   });
 });

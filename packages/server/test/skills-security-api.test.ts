@@ -145,6 +145,15 @@ describe("security fix and review all", () => {
     expect(calls).toHaveLength(2);
   });
 
+  it("reviews every agent file", async () => {
+    await call("POST", "/api/claude/item", { kind: "agent", name: "helper", description: "Helps.", body: "ok\n" });
+    await call("POST", "/api/claude/item", { kind: "agent", name: "other", description: "Other.", body: "ok\n" });
+    const res = await call("POST", "/api/claude/security-review-all");
+    expect(res.status).toBe(200);
+    expect(res.json.results.map((r: { name: string }) => r.name).sort()).toEqual(["helper", "other"]);
+    expect(calls).toHaveLength(2);
+  });
+
   it("fixes an agent file", async () => {
     const { json } = await call("POST", "/api/claude/item", { kind: "agent", name: "helper", description: "Helps.", body: "bad\n" });
     const id = json.id as string;
