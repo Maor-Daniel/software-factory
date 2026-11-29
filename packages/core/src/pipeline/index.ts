@@ -4,3 +4,4 @@ export * from "./items";
 export * from "./types";
 export * from "./brief";
 export * from "./service";
+export * from "./plan-board";
