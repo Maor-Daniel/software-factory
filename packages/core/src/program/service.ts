@@ -246,7 +246,12 @@ export class ProgramService {
 
   private async replace(s: StoredProgram, kept: Chunk[], why: string): Promise<ProgramView> {
     const fresh = await decompose(this.deps, s.program, s.context, kept);
-    const next = await this.mutate(s.program.id, { expect: s.program.version }, (cur) => ({ ...cur, chunks: [...cur.chunks.filter((c) => c.item), ...fresh], program: { ...cur.program, status: "draft" } }));
+    const next = await this.mutate(s.program.id, { expect: s.program.version }, (cur) => {
+      const chunks = [...cur.chunks.filter((c) => c.item), ...fresh];
+      const problem = chunkProblem(chunks);
+      if (problem) throw invalid(`The program changed while it was being planned, so plan it again (${problem})`);
+      return { ...cur, chunks, program: { ...cur.program, status: "draft" } };
+    });
     await appendHistory(this.home, next.program, `${why}: ${fresh.length} new chunk${fresh.length === 1 ? "" : "s"}`);
     return this.toView(next);
   }
@@ -282,7 +287,7 @@ export class ProgramService {
       // The item goes away again, so a retry starts clean.
       await this.deps.pipeline.remove(itemId).catch(() => undefined);
       const full = err instanceof FactoryError && err.code === "missions-unavailable";
-      await link({ item: undefined, waiting: full ? err.message.slice(0, 800) : undefined });
+      await link({ item: undefined, waiting: err instanceof Error ? err.message.slice(0, 800) : String(err).slice(0, 800) });
       if (!full) throw err;
       await appendHistory(this.home, s.program, `Chunk ${chunkId} is waiting for a free worktree`);
       return false;
