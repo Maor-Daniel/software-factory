@@ -287,7 +287,7 @@ export class ProgramService {
       // The item goes away again, so a retry starts clean.
       await this.deps.pipeline.remove(itemId).catch(() => undefined);
       const full = err instanceof FactoryError && err.code === "missions-unavailable";
-      await link({ item: undefined, waiting: full ? err.message.slice(0, 800) : undefined });
+      await link({ item: undefined, queued: view.status === "queued", waiting: full ? err.message.slice(0, 800) : undefined });
       if (!full) throw err;
       await appendHistory(this.home, s.program, `Chunk ${chunkId} is waiting for a free worktree`);
       return false;

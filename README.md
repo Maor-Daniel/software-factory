@@ -260,6 +260,7 @@ Limits, so one program cannot take the whole machine:
 - Launch all ready queues the ready chunks.
   Each starts by itself, in order, when a slot and a worktree are free.
   Nothing is queued unless you ask.
+  If a queued chunk cannot launch for another reason, the page shows "Launch failed" with the cause on that chunk until it launches or is edited.
 - A brief over the item's idea limit (60,000 characters) refuses with the number and never cuts anything.
 
 A program is stored under `projects/<project>/programs/pg-xxxxxxxx/` as `program.yaml`, `context.md`, `chunks.yaml` and `history.jsonl`.
