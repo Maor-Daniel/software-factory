@@ -1,4 +1,5 @@
-import { type ReactNode, useMemo, useState } from "react";
+import { createContext, type ReactNode, useContext, useMemo, useState } from "react";
+import { CopyButton } from "./CopyButton";
 import { type Block, type Inline, parseMarkdown } from "./markdown";
 
 function inline(nodes: Inline[]): ReactNode[] {
@@ -43,11 +44,7 @@ function block(b: Block, i: number): ReactNode {
     case "paragraph":
       return <p key={i}>{inline(b.children)}</p>;
     case "code":
-      return (
-        <pre key={i} className="overflow-x-auto rounded-box bg-base-200 p-3 text-xs" data-lang={b.lang || undefined}>
-          <code>{b.text}</code>
-        </pre>
-      );
+      return <CodeBlock key={i} text={b.text} lang={b.lang} />;
     case "quote":
       return (
         <blockquote key={i} className="space-y-2 border-l-4 border-base-300 pl-3 opacity-80">
@@ -109,11 +106,34 @@ function block(b: Block, i: number): ReactNode {
   }
 }
 
+/** Whether code blocks below get a Copy button. Off unless the caller asks, as most Markdown here is a file being read. */
+const CopyCode = createContext(false);
+
+function CodeBlock({ text, lang }: { text: string; lang: string }) {
+  const copy = useContext(CopyCode);
+  const pre = (
+    <pre className="overflow-x-auto rounded-box bg-base-200 p-3 text-xs" data-lang={lang || undefined}>
+      <code>{text}</code>
+    </pre>
+  );
+  if (!copy) return pre;
+  return (
+    <div className="group relative">
+      {pre}
+      <CopyButton text={text} className="btn btn-xs absolute right-2 top-2 opacity-80 focus-visible:opacity-100 group-hover:opacity-100" />
+    </div>
+  );
+}
+
 /** A Markdown file, read. It is drawn from a tree of plain data, so nothing in the file can add markup or run anything. */
-export function Markdown({ source }: { source: string }) {
+export function Markdown({ source, copyCode = false }: { source: string; copyCode?: boolean }) {
   const blocks = useMemo(() => parseMarkdown(source), [source]);
   if (blocks.length === 0) return <p className="text-sm opacity-60">Nothing written yet.</p>;
-  return <div className="space-y-3 break-words text-sm leading-relaxed">{blocks.map(block)}</div>;
+  return (
+    <CopyCode.Provider value={copyCode}>
+      <div className="space-y-3 break-words text-sm leading-relaxed">{blocks.map(block)}</div>
+    </CopyCode.Provider>
+  );
 }
 
 interface EditorProps {
