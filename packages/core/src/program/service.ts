@@ -280,14 +280,14 @@ export class ProgramService {
     const itemId = item.item.id;
     const link = (patch: Partial<Chunk>) =>
       this.mutateLocked(id, { bump: false }, (cur) => ({ ...cur, chunks: cur.chunks.map((c) => (c.id === chunkId ? { ...c, ...patch } : c)) })).then((n) => this.publish(n.program));
-    await link({ item: itemId, queued: false, waiting: undefined });
+    await link({ item: itemId, queued: false, waiting: undefined, launch_error: undefined });
     try {
       await this.deps.pipeline.start(itemId);
     } catch (err) {
       // The item goes away again, so a retry starts clean.
       await this.deps.pipeline.remove(itemId).catch(() => undefined);
       const full = err instanceof FactoryError && err.code === "missions-unavailable";
-      await link({ item: undefined, waiting: err instanceof Error ? err.message.slice(0, 800) : String(err).slice(0, 800) });
+      await link({ item: undefined, waiting: full ? err.message.slice(0, 800) : undefined });
       if (!full) throw err;
       await appendHistory(this.home, s.program, `Chunk ${chunkId} is waiting for a free worktree`);
       return false;
@@ -320,7 +320,13 @@ export class ProgramService {
       if (chunks.filter((c) => isActive(c.status)).length >= s.program.max_running) return;
       const next = chunks.find((c) => c.status === "queued");
       if (!next) return;
-      if (!(await this.launchLocked(id, next.id))) return;
+      try {
+        if (!(await this.launchLocked(id, next.id))) return;
+      } catch (err) {
+        const message = (err instanceof Error ? err.message : String(err)).slice(0, 800);
+        await this.mutateLocked(id, { bump: false }, (cur) => ({ ...cur, chunks: cur.chunks.map((c) => (c.id === next.id ? { ...c, launch_error: message } : c)) })).then((n) => this.publish(n.program));
+        throw err;
+      }
     }
   }
 

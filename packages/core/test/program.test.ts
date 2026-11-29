@@ -98,11 +98,13 @@ const PR = "https://github.com/acme/web/pull/7";
 class Runner implements MissionRunner {
   dispatched: DispatchRequest[] = [];
   full: string | null = null;
+  fail: string | null = null;
   async preflight() {
     return [{ id: "firstmate", ok: true, required: true, detail: "ok" }];
   }
   async dispatch(req: DispatchRequest) {
     if (this.full) throw new FactoryError("missions-unavailable", this.full);
+    if (this.fail) throw new Error(this.fail);
     this.dispatched.push(req);
     return { task: req.task, window: "w", worktree: "/tmp/w" };
   }
@@ -145,9 +147,10 @@ async function setup(plan: Chunk[] = PLAN) {
   const runner = new Runner();
   const pipeline = new PipelineService({ home, runner, globalSkillsDir: path.join(base, "skills"), sleep: async () => {} });
   const calls: string[] = [];
-  const out: { plan: Chunk[] } = { plan };
+  const out: { plan: Chunk[]; hook?: () => Promise<unknown> } = { plan };
   const exec: Run = async (_b, _a, o) => {
     calls.push(o.input ?? "");
+    await out.hook?.();
     return answer(out.plan);
   };
   const events: string[] = [];
@@ -256,6 +259,35 @@ describe("ProgramService", () => {
     await merge(ctx, "a");
     await ctx.svc.tick();
     expect((await ctx.svc.get(ctx.id)).chunks.map((c) => c.status)).toEqual(["done", "running", "queued"]);
+  });
+
+  it("a launch that fails for another reason shows as a launch error, not as a worktree wait", async () => {
+    const ctx = await setup([chunk("a"), chunk("b")]);
+    await approved(ctx);
+    ctx.runner.fail = "dispatch exploded";
+    await expect(ctx.svc.launchAllReady(ctx.id)).rejects.toThrow("dispatch exploded");
+    const view = await ctx.svc.get(ctx.id);
+    expect(view.chunks[0]).toMatchObject({ status: "queued", launch_error: "dispatch exploded" });
+    expect(view.chunks[0]?.waiting).toBeUndefined();
+    expect(view.pool).toBeNull();
+    ctx.runner.fail = null;
+    await ctx.svc.tick();
+    const after = await ctx.svc.get(ctx.id);
+    expect(after.chunks[0]?.status).toBe("running");
+    expect(after.chunks[0]?.launch_error).toBeUndefined();
+  });
+
+  it("replan refuses a result that no longer fits after a chunk launched while it was planning", async () => {
+    const ctx = await setup([chunk("a")]);
+    await approved(ctx);
+    ctx.out.hook = async () => {
+      ctx.out.hook = undefined;
+      await ctx.svc.launch(ctx.id, "a");
+    };
+    await expect(ctx.svc.replan(ctx.id)).rejects.toMatchObject({ code: "program-invalid" });
+    const view = await ctx.svc.get(ctx.id);
+    expect(view.chunks.map((c) => c.id)).toEqual(["a"]);
+    expect(view.chunks[0]?.status).toBe("running");
   });
 
   it("replan rewrites only unlaunched chunks and goes back to draft", async () => {

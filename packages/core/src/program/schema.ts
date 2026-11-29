@@ -27,6 +27,8 @@ export const ChunkSchema = z.object({
   queued: z.boolean().default(false),
   /** Why a launch was held back (for example a full worktree pool). Cleared when the chunk launches. */
   waiting: z.string().max(800).optional(),
+  /** Why the last automatic launch failed for any other reason, such as a brief over the limit. Cleared when the chunk launches or is edited. */
+  launch_error: z.string().max(800).optional(),
 });
 export type Chunk = z.infer<typeof ChunkSchema>;
 

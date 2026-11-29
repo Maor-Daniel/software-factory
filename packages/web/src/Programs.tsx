@@ -392,6 +392,7 @@ function ChunkCard({
       {view && view.blocked_by.length > 0 ? <div className="mt-1 text-xs opacity-70">Waits for: {view.blocked_by.join(", ")}</div> : null}
       {chunk.summary ? <div className="mt-1 text-xs opacity-70">{chunk.summary}</div> : null}
       {chunk.waiting && (status === "ready" || status === "queued") ? <div className="mt-1 text-xs text-warning">Waiting for a free worktree</div> : null}
+      {chunk.launch_error && (status === "ready" || status === "queued") ? <div className="mt-1 text-xs text-error">Launch failed: {chunk.launch_error}</div> : null}
       {open ? (
         <div className="mt-3 space-y-2">
           <label className="form-control block">
