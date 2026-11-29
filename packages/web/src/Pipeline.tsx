@@ -6,6 +6,7 @@ import { NewItemDialog } from "./NewItemDialog";
 import { ProjectDialog } from "./ProjectDialog";
 import { SetupMissionsDialog } from "./SetupMissionsDialog";
 import { ATTENTION_STYLE, BOARD_STAGES, STAGE_TITLE, STATUS, attentionFirst, countNeedsYou, filterNeedsYou, onItemEvents, safePrUrl } from "./pipeline-ui";
+import { itemFromHash } from "./route";
 import { errorMessage } from "./skills-ui";
 
 interface MissionsInfo {
@@ -23,7 +24,7 @@ export function Pipeline({ workspace }: { workspace?: string } = {}) {
   const project = workspace ?? chosenProject;
   const [missions, setMissions] = useState<MissionsInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(() => itemFromHash(window.location.hash));
   const [creating, setCreating] = useState(false);
   const [enabling, setEnabling] = useState(false);
   const [addingProject, setAddingProject] = useState(false);
@@ -214,7 +215,7 @@ export function Pipeline({ workspace }: { workspace?: string } = {}) {
           }}
         />
       ) : null}
-      {openId ? <ItemDialog key={openId} id={openId} onClose={() => setOpenId(null)} onChanged={() => void load()} /> : null}
+      {openId ? <ItemDialog key={openId} id={openId} onClose={() => (setOpenId(null), window.history.replaceState(null, "", window.location.hash.split("?")[0]))} onChanged={() => void load()} /> : null}
       {addingProject ? (
         <ProjectDialog
           onClose={() => setAddingProject(false)}

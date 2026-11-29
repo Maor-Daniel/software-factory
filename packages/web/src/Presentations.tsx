@@ -350,7 +350,8 @@ function DeckView({ project, id }: { project: string; id: string }) {
   );
 }
 
-function DeckBubble({ message, status }: { message: ChatView["messages"][number]; status: string | null }) {
+/** A message in a worker's conversation. `visible` says how much of a streaming message to show: a worker hides its own fenced blocks. */
+export function DeckBubble({ message, status, visible = visibleText }: { message: ChatView["messages"][number]; status: string | null; visible?: (partial: string) => string }) {
   if (message.role === "user") {
     return (
       <div className="chat chat-end">
@@ -360,7 +361,7 @@ function DeckBubble({ message, status }: { message: ChatView["messages"][number]
       </div>
     );
   }
-  const text = visibleText(message.text);
+  const text = visible(message.text);
   return (
     <div className="space-y-2">
       {message.tools.length > 0 ? (

@@ -467,6 +467,42 @@ Where it lives:
   `GET /api/chat/skills?project=` (the picker's list), `GET /api/chat/conversations`, `GET` and `DELETE /api/chat/conversations/:id`, and `GET` and `PUT /api/chat/instructions` are the rest.
 - The format of Claude Code's `stream-json` output is read in one place (`packages/core/src/chat/stream.ts`) and is described in `docs/adapter-contracts.md`.
 
+## Dreamer
+
+The Dreamer page turns a loose idea into a short brief, says whether it looks feasible, and then brings it to a project's pipeline.
+It is for the moment before there is a work item: an idea has no project yet, so Dreamer is a page of its own (`#/dreamer`, and `#/dreamer/<id>` for one dream) under Factory in the menu.
+
+- **A new dream opens with a question.**
+  The greeting and the first question, with three suggested answers, are written by the factory and not by a model, so a new dream is instant and costs nothing.
+- **One question at a time, in a form.**
+  Dreamer covers seven topics: problem, users, outcome, data, where it runs, scale and constraints.
+  It ends each turn with a fenced `ask` block (the same one the presentation worker uses, `single` with "Something else" for suggested answers, `multi` or `text`), and the next turn starts with your answer.
+  Every question can be answered in your own words, and **Not sure, suggest something** makes Dreamer propose a default, mark the topic as assumed and move on.
+  What you pick from a suggestion is your word, not a verified fact.
+- **The checklist, the brief and the feasibility read.**
+  Dreamer also ends each turn with a fenced `dream` block that updates the checklist (open, covered or assumed), the brief and the feasibility read (a verdict, the reasons, risks, assumptions and what to find out first).
+  The factory checks the block before it uses it: unknown topics are dropped, a topic cannot be covered without having been asked or written down, a topic that is covered is not asked again, a verdict needs reasons, and the dream is only ready when no topic is open.
+  `claude -p` cannot be asked to try again, so a block that is not valid keeps the earlier state, the message is shown as plain text, and the page says the update was not used in full.
+  If a reply is cut off before its `dream` block (for example when you close the page), the next turn tells Dreamer that its state is behind, so it reads the conversation and records what you said instead of asking again.
+  You can edit the brief yourself at any time, and Dreamer sees your edit on the next turn.
+- **Bringing it to the pipeline is your click.**
+  When the dream is ready, **Bring to the pipeline** asks for a project, a title and the idea text.
+  You see exactly the text that is sent, and topics Dreamer only assumed are listed under "Assumed, not confirmed", so a later stage does not read a guess as a fact.
+  It creates a work item in the project, and starts the Plan stage only if you tick **Start planning now**.
+  Doing it twice never makes a second item.
+  A project in local-only mode cannot receive an item, because the pipeline has no stages for it yet.
+- **The web is on, so mind what you paste.**
+  Dreamer may use `WebSearch` and `WebFetch` for general facts, and nothing else: it has no tool that reads or writes a file or runs a command, and it runs in an empty folder under `.local/dreamer/cwd`.
+  Its prompt tells it never to put names, company details or text from your idea into a search, but that is an instruction and not a filter.
+  Do not paste secrets or anything you would not want in a search query.
+- **Dreamer prompt** (the button on the page) is Dreamer's own prompt.
+  It is seeded once and never overwritten, can be reset, shows the changes from the default, refuses text that looks like it holds a secret, and has a Prompt check that warns when the two blocks, a topic or the Not sure phrase are removed.
+- **Where things are kept.**
+  A dream is a record in `<factory home>/.local/dreamer/meta/<id>.json`, and its conversation is in the chat store as its own kind, so it is not in the Chat page.
+  None of it is exported, because an idea can hold anything you typed.
+  Dreamer runs through the chat engine, so it shares the three generation slots with chat and the presentation worker, and a busy factory can answer that it is busy.
+- The routes are `GET` and `POST /api/dreams`, `GET` and `DELETE /api/dreams/:id`, `PUT /api/dreams/:id/brief`, `POST /api/dreams/:id/turn` (Server-Sent Events: the chat events, then `ask`, then `dream`), `POST /api/dreams/:id/promote` and the prompt routes under `/api/dreams/worker/prompt`.
+
 ## Export and settings
 
 The Export & settings page does three things.

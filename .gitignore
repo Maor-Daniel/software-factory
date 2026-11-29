@@ -12,3 +12,4 @@ coverage/
 
 # A local FACTORY_HOME used while developing
 .factory-home/
+*.tsbuildinfo

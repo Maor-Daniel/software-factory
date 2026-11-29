@@ -55,7 +55,10 @@ export type ErrorCode =
   | "presentation-invalid"
   | "presentation-blocked"
   | "presentation-skill-missing"
-  | "presentation-failed";
+  | "presentation-failed"
+  | "dream-not-found"
+  | "dream-invalid"
+  | "dream-blocked";
 
 /** Every error the core raises on purpose carries a stable code so the CLI and API can map it. */
 export class FactoryError extends Error {
