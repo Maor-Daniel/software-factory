@@ -28,6 +28,7 @@ import {
   type OrganizerApi,
   type PipelineEvent,
   PipelineService,
+  PresentationService,
   ProjectGateSetup,
   STAGE_IDS,
   SkillScopeSchema,
@@ -84,6 +85,7 @@ import { EventHub } from "./events";
 import { bearerAuth, hostOriginGuard } from "./guard";
 import { jsonBodyLimit, securityHeaders } from "./headers";
 import { registerChatRoutes } from "./chat";
+import { registerPresentationRoutes } from "./presentations";
 import { registerReferenceRoutes } from "./references";
 import { registerSystemRoutes } from "./system";
 import { serveWeb } from "./static";
@@ -117,6 +119,8 @@ export interface AppOptions {
   claude?: { configDir: string; login: ClaudeLoginReader };
   /** Answers chat messages through Claude Code. Defaults to the claude on the PATH. Tests point it at a stand-in. */
   chat?: ChatService;
+  /** The presentation worker. Defaults to one that runs on the same chat service. */
+  presentations?: PresentationService;
   /** Reports the state of the background loop that follows firstmate. */
   supervisorStatus?: () => SupervisorStatus | null;
   version?: string;
@@ -146,6 +150,9 @@ const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503>> = {
   "reference-unavailable": 503,
   "chat-not-found": 404,
   "chat-busy": 409,
+  "presentation-not-found": 404,
+  "presentation-blocked": 409,
+  "presentation-skill-missing": 503,
   "chat-blocked": 409,
   "chat-unavailable": 503,
   "chat-failed": 502,
@@ -398,7 +405,9 @@ export function createApp(opts: AppOptions): Hono {
   });
 
   registerReferenceRoutes(app, { home, capture: opts.captureScreenshot });
-  registerChatRoutes(app, { home, skills: ctx, chat: opts.chat ?? new ChatService({ home, login: claude.login, skills: ctx }) });
+  const chatService = opts.chat ?? new ChatService({ home, login: claude.login, skills: ctx });
+  registerChatRoutes(app, { home, skills: ctx, chat: chatService });
+  registerPresentationRoutes(app, { home, skills: ctx, presentations: opts.presentations ?? new PresentationService({ home, chat: chatService, skills: ctx }) });
 
   // ---- skills ---------------------------------------------------------------
   const scopeOf = (c: Context): SkillScope => {

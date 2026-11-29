@@ -182,26 +182,3 @@ export function WorkspaceOverview({ project }: { project: string }) {
     </div>
   );
 }
-
-/** Presentations get a page of their own in the workspace. Making them is not connected yet, and this says so plainly. */
-export function Presentations({ project }: { project: string }) {
-  return (
-    <div className="space-y-5">
-      <header>
-        <h1 className="text-2xl font-bold">Presentations</h1>
-        <p className="text-sm opacity-70">Decks for {project}, made and kept apart from the code pipeline.</p>
-      </header>
-      <section className="card border border-dashed border-base-300 bg-base-100">
-        <div className="card-body items-center gap-2 py-10 text-center">
-          <h2 className="font-semibold">No presentations yet</h2>
-          <p className="max-w-md text-sm opacity-70">
-            The presentation maker is not connected to a worker yet, so nothing can be created here. The page is in place so decks have their own home in the workspace, separate from Pipeline.
-          </p>
-          <button type="button" className="btn btn-sm btn-primary" disabled title="Not available yet">
-            New presentation
-          </button>
-        </div>
-      </section>
-    </div>
-  );
-}

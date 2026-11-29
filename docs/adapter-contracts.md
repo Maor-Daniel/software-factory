@@ -842,3 +842,31 @@ The version is pinned by `factory tools pin`, so a change shows up in `factory d
 `--resume` was exercised for real: a second call with the first call's `session_id` remembered what the first one said.
 A session that Claude Code no longer has prints `No conversation found with session ID: ...` on stderr, and ends with an error `result` line that carries it in `errors` (`fixtures/claude-stream.error-resume.jsonl`).
 The factory turns that into a plain explanation.
+
+## 10. The presentation worker (`claude -p --agents ... --agent ...`)
+
+The worker is a chat turn run as an agent, in the deck's project folder, with its own tools and a hook.
+It is built by `buildChatArgs` when a `worker` is given, and only factory code can give one.
+
+```
+claude -p --output-format stream-json --include-partial-messages --verbose [--resume <session_id>]
+       --agents '{"presentation-worker":{"description":...,"prompt":<the saved prompt>}}' --agent presentation-worker
+       --settings '{"hooks":{"PreToolUse":[{"matcher":"Write|Edit|NotebookEdit|Read|Glob|Grep|Bash","hooks":[{"type":"command","command":"node <confine.mjs> <deck> <skill>"}]}]}}'
+       --add-dir <skill folder> --tools "Read,Glob,Grep,Write,Edit,WebFetch,Bash"
+       --allowedTools "Read,Glob,Grep,Write,Edit,WebFetch,Bash(python3 -I *),Bash(node *),..." --permission-mode default -- "/mantis-client-deck <first message>"
+```
+
+Checked against a real Claude Code on 2026-11-29 with a stand-in prompt and an empty skill folder:
+
+- `--agents` with `--agent` runs the main thread as that agent, and `--settings` with a `PreToolUse` hook is honoured in `-p` mode.
+- A Write inside the working folder is allowed. A Write outside the working folders is refused by Claude Code itself.
+- The hook also confines Read, Glob and Grep to the deck and skill folders, and refuses `..`, `{` and a leading `~` in a Glob pattern or Grep `glob` (tested in `packages/core/test/presentation.test.ts`).
+- A Bash command that names `/etc/hosts` is refused by the hook (exit code 2 with a reason on stderr), and the agent reports it without trying to get around it.
+- `--add-dir` and `--tools` as variadic flags are safe because the prompt follows `--`, and another flag always comes between them and it.
+
+Not checked, because the complete skill is not on this machine:
+
+- That `/mantis-client-deck <text>` in the first message loads the skill and runs its scripts end to end.
+- That the `Bash(...)` allow patterns cover every command the skill's workflow runs.
+
+The `ask` block is the one contract the model keeps: a fenced block named `ask` at the end of a message, with one JSON object of type `single`, `multi`, `text` or `approve` (fixtures are in `packages/core/test/presentation.test.ts`).

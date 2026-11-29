@@ -7,7 +7,7 @@ import { type SkillsContext, listChatSkills } from "../skills";
 import { StreamParser } from "./stream";
 import { type ChatSpawn, spawnStreaming } from "./spawn-stream";
 import { appendMessage, createConversation, deriveTitle, getConversation, readInstructions, saveMeta } from "./store";
-import { type ChatEvent, type ChatMeta, type ChatToolMode, READ_ONLY_TOOLS } from "./types";
+import { type ChatEvent, type ChatMeta, type ChatToolMode, type ChatWorkerSpec, READ_ONLY_TOOLS } from "./types";
 
 export const MAX_PROMPT_CHARS = 50_000;
 /** At most this many generations at once, so chat cannot starve the workers of the subscription's window. */
@@ -21,6 +21,8 @@ export interface ChatSendInput {
   tools?: ChatToolMode;
   /** A skill to run this message with, by name. It must be one `listChatSkills` offers for the conversation's project. */
   skill?: string;
+  /** Set only by factory code (the presentation worker): runs the turn as an agent with its own tools and folder. */
+  worker?: ChatWorkerSpec;
 }
 
 export interface ChatRun {
@@ -43,13 +45,19 @@ export interface ChatServiceOptions {
 }
 
 /** The arguments for one turn. Pure, so the choices that matter (resume, tools, instructions) can be tested without a process. */
-export function buildChatArgs(opts: { prompt: string; resume: string | null; tools: ChatToolMode; instructions: string; skill?: string | null }): string[] {
+export function buildChatArgs(opts: { prompt: string; resume: string | null; tools: ChatToolMode; instructions: string; skill?: string | null; worker?: ChatWorkerSpec | null }): string[] {
   const args = ["-p", "--output-format", "stream-json", "--include-partial-messages", "--verbose"];
   if (opts.resume) args.push("--resume", opts.resume);
   // Appended, never replacing: Claude Code keeps its own behaviour and the user's CLAUDE.md, skills and agents load as they always do.
   if (opts.instructions.trim() !== "") args.push("--append-system-prompt", opts.instructions);
   // -p cannot ask for approval, so what is not listed here is not available at all. `--` keeps a prompt that starts with a dash a prompt.
-  if (opts.tools === "none") args.push("--tools", "");
+  if (opts.worker) {
+    const w = opts.worker;
+    args.push("--agents", w.agentsJson, "--agent", w.agent, "--settings", w.settingsJson);
+    for (const dir of w.addDirs) args.push("--add-dir", dir);
+    // What is not allowed here is refused rather than asked about, as -p cannot ask. The hook in the settings narrows Bash and writes further.
+    args.push("--tools", w.tools.join(","), "--allowedTools", w.allowedTools.join(","));
+  } else if (opts.tools === "none") args.push("--tools", "");
   else args.push("--tools", READ_ONLY_TOOLS.join(","), "--allowedTools", READ_ONLY_TOOLS.join(","));
   // A chosen skill goes in as `/name text`, which Claude Code resolves itself, so supporting files and frontmatter behave as in the terminal.
   const prompt = opts.skill ? `/${opts.skill} ${opts.prompt}` : opts.prompt;
@@ -94,15 +102,17 @@ export class ChatService {
     const project = meta ? meta.project : (input.project ?? null);
     const skill = input.skill ?? null;
     if (skill !== null) await this.assertSkill(skill, project);
-    const cwd = await this.workingDir(project);
-    const conversation = meta ?? (await createConversation(home, { prompt, project, tools: input.tools ?? "read-only" }));
+    const worker = input.worker ?? null;
+    const cwd = worker ? worker.cwd : await this.workingDir(project);
+    const conversation = meta ?? (await createConversation(home, { prompt, project, tools: input.tools ?? "read-only", kind: worker?.kind }));
+    if ((conversation.kind ?? "chat") !== (worker?.kind ?? "chat")) throw new FactoryError("chat-invalid", "This conversation does not belong to that worker");
     // A conversation keeps the tools it started with: widening them mid-way would surprise whoever opened it.
     const tools = conversation.tools;
-    const instructions = await readInstructions(home);
+    const instructions = worker?.skipInstructions ? "" : await readInstructions(home);
 
     this.active.add(conversation.id);
     const controller = new AbortController();
-    const args = buildChatArgs({ prompt, resume: conversation.session_id, tools, instructions, skill });
+    const args = buildChatArgs({ prompt, resume: conversation.session_id, tools, instructions, skill, worker });
     const state = { started: false };
     return {
       conversation,

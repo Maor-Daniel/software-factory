@@ -396,8 +396,38 @@ No API key is used, and none is needed: a Claude Code that is not signed in to t
 
 The front page lists one workspace per registered project.
 A workspace has its own Overview, Chat, Pipeline and Presentations pages (`#/w/<project>/...`), and chat inside it starts in that project.
-The Presentations page is a placeholder: the presentation maker is not connected to a worker yet.
+The Presentations page runs the presentation worker, described below.
 The factory-wide Chat, Pipeline and Status pages stay available from the menu.
+
+### Presentation worker
+
+The Presentations page makes a client deck with a worker that follows your own `mantis-client-deck` skill.
+The skill is not shipped with the factory: it is the one in your global skill folder (`~/.claude/skills/mantis-client-deck`), and the page says so plainly when it is missing or incomplete.
+Without the scripts, references and verify files the skill points to, the worker can talk about decks but cannot build one.
+The Presentations page lists them under "Skill setup" in the worker settings.
+
+- **New presentation** is a form for the company, its website, the meeting, the date and the deck language.
+  The worker gets all of it in its first message, so it does not open with an interview.
+- **Questions are forms.**
+  `claude -p` cannot stop and wait, so the worker ends a turn with a fenced `ask` block and the next turn starts with your answer.
+  The kinds are `single`, `multi`, `text` and `approve`.
+  `approve` is a gate (the brand book, then the template) with Approve and Request changes, and the approval is recorded.
+  A block that is not valid is shown as plain text and you answer in the box.
+- **The page** shows the stepper (Company, Brand book, Template, Content rounds), the facts about the deck, and the previews: the brand book, the contact sheet, the deck and every draft version.
+  The deck is the worker's own output and is not trusted: it is shown in a frame with no permissions.
+- **Worker settings** has two tabs.
+  *Agent prompt* is the worker's own prompt.
+  It is seeded once and never overwritten, can be reset, shows the changes from the default, and has a Prompt check that warns when the ask rules are removed.
+  *Skill* edits the real global `SKILL.md`.
+  A dated backup is taken before every save, any backup can be restored, and the page warns that a change affects every Claude session on this machine.
+- **Where things are kept.**
+  Each deck is a project folder for the skill in `<factory home>/.local/presentations/projects/<slug>/`, with a record in `.local/presentations/meta/`.
+  Nothing is in a project checkout, nothing is exported, and the worker's conversation is not in the Chat page.
+- **What the worker may do.**
+  It runs through the same chat engine, so it shares the three generation slots and stops when you close the page.
+  It can read, search, write and edit files, read web pages and run `python3 -I`, `node` and the skill's own scripts, with the deck folder as its working directory.
+  A hook refuses writes outside the deck folder, reads, searches and file patterns that reach outside the deck and skill folders, and commands that name a path outside them.
+  A command can still hide a path inside a script it runs, so the allowlist and the working folder are the other two layers, and this is not a sandbox.
 
 - **Chat instructions** (the button on the page) is `chat/instructions.md` in the factory.
   It is added to Claude Code's own system prompt on every turn and never replaces it.

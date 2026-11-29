@@ -68,7 +68,7 @@ export function registerChatRoutes(app: Hono, opts: ChatRoutesOptions): void {
     return c.json({ skills: await listChatSkills(skills, project === undefined || project === "" ? null : project) });
   });
 
-  app.get("/api/chat/conversations", async (c) => c.json({ conversations: await listConversations(home) }));
+  app.get("/api/chat/conversations", async (c) => c.json({ conversations: (await listConversations(home)).filter((m) => (m.kind ?? "chat") === "chat") }));
   app.get("/api/chat/conversations/:id", async (c) => {
     const id = c.req.param("id");
     return c.json({ conversation: await getConversation(home, id), messages: await readMessages(home, id) });

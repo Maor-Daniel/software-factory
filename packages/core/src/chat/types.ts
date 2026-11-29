@@ -17,6 +17,30 @@ export type ChatToolMode = (typeof CHAT_TOOL_MODES)[number];
 /** What `read-only` allows: look at files, search, and read the web. Nothing that writes or runs. */
 export const READ_ONLY_TOOLS = ["Read", "Grep", "Glob", "WebSearch", "WebFetch"] as const;
 
+/** What kind of conversation this is. A presentation worker's conversation is kept apart from the chats people start themselves. */
+export const CHAT_KINDS = ["chat", "presentation"] as const;
+export type ChatKind = (typeof CHAT_KINDS)[number];
+
+/**
+ * A turn run by a named agent with its own tools, working folder and safety hook, instead of the read-only chat. Only code inside the factory
+ * builds one: the chat routes never accept it from the browser.
+ */
+export interface ChatWorkerSpec {
+  kind: Exclude<ChatKind, "chat">;
+  /** The agent's name, and its definition as the JSON `--agents` takes. */
+  agent: string;
+  agentsJson: string;
+  cwd: string;
+  /** More folders the agent may read, such as the skill's own. */
+  addDirs: string[];
+  tools: string[];
+  allowedTools: string[];
+  /** A settings JSON string, used for the hook that keeps the agent inside its folders. */
+  settingsJson: string;
+  /** Run without the chat instructions: they are written for a chat, not for this worker. */
+  skipInstructions?: boolean;
+}
+
 export interface ChatMessage {
   role: "user" | "assistant";
   text: string;
@@ -37,4 +61,6 @@ export interface ChatMeta {
   session_id: string | null;
   cost_usd: number;
   turns: number;
+  /** Absent on conversations made before workers existed, which are all chats. */
+  kind?: ChatKind;
 }

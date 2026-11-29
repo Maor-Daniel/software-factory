@@ -11,13 +11,14 @@ export const UI_CSP = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' blob: data:",
   "media-src 'self' blob:",
-  "font-src 'self'",
+  "font-src 'self' data:",
   "connect-src 'self'",
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'self'",
   "frame-ancestors 'none'",
-  "frame-src 'none'",
+  // Only a presentation preview is framed: a blob made from a file fetched with the token, inside a sandbox with no scripts.
+  "frame-src blob:",
 ].join("; ");
 
 /**

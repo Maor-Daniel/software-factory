@@ -107,6 +107,10 @@ export const TOOL_LABEL: Record<string, string> = {
   Glob: "Listed files",
   WebSearch: "Searched the web",
   WebFetch: "Read a page",
+  Write: "Wrote a file",
+  Edit: "Edited a file",
+  Bash: "Ran a command",
+  Skill: "Followed a skill",
 };
 
 export const toolLabel = (name: string): string => TOOL_LABEL[name] ?? name;
