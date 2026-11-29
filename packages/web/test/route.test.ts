@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import { globalHref, parseRoute, redirectFor, workspaceHref } from "../src/route";
 
 describe("parseRoute", () => {
+  it("names a deck inside presentations, and a conversation only inside chat", () => {
+    expect(parseRoute("#/w/acme/presentations/abc")).toEqual({ scope: "workspace", project: "acme", page: "presentations", id: "abc" });
+    expect(parseRoute("#/w/acme/pipeline/abc")).toEqual({ scope: "unknown" });
+  });
+
   it("treats the plain address as the list of workspaces", () => {
     expect(parseRoute("")).toEqual({ scope: "global", page: "workspaces" });
     expect(parseRoute("#/")).toEqual({ scope: "global", page: "workspaces" });

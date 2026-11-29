@@ -613,8 +613,38 @@ No API key is used, and none is needed: a Claude Code that is not signed in to t
 
 The front page lists one workspace per registered project.
 A workspace has its own Overview, Chat, Pipeline and Presentations pages (`#/w/<project>/...`), and chat inside it starts in that project.
-The Presentations page is a placeholder: the presentation maker is not connected to a worker yet.
+The Presentations page runs the presentation worker, described below.
 The factory-wide Chat, Pipeline and Status pages stay available from the menu.
+
+### Presentation worker
+
+The Presentations page makes a client deck with a worker that follows your own `mantis-client-deck` skill.
+The skill is not shipped with the factory: it is the one in your global skill folder (`~/.claude/skills/mantis-client-deck`), and the page says so plainly when it is missing or incomplete.
+Without the scripts, references and verify files the skill points to, the worker can talk about decks but cannot build one.
+The Presentations page lists them under "Skill setup" in the worker settings.
+
+- **New presentation** is a form for the company, its website, the meeting, the date and the deck language.
+  The worker gets all of it in its first message, so it does not open with an interview.
+- **Questions are forms.**
+  `claude -p` cannot stop and wait, so the worker ends a turn with a fenced `ask` block and the next turn starts with your answer.
+  The kinds are `single`, `multi`, `text` and `approve`.
+  `approve` is a gate (the brand book, then the template) with Approve and Request changes, and the approval is recorded.
+  A block that is not valid is shown as plain text and you answer in the box.
+- **The page** shows the stepper (Company, Brand book, Template, Content rounds), the facts about the deck, and the previews: the brand book, the contact sheet, the deck and every draft version.
+  The deck is the worker's own output and is not trusted: it is shown in a frame with no permissions.
+- **Worker settings** has two tabs.
+  *Agent prompt* is the worker's own prompt.
+  It is seeded once and never overwritten, can be reset, shows the changes from the default, and has a Prompt check that warns when the ask rules are removed.
+  *Skill* edits the real global `SKILL.md`.
+  A dated backup is taken before every save, any backup can be restored, and the page warns that a change affects every Claude session on this machine.
+- **Where things are kept.**
+  Each deck is a project folder for the skill in `<factory home>/.local/presentations/projects/<slug>/`, with a record in `.local/presentations/meta/`.
+  Nothing is in a project checkout, nothing is exported, and the worker's conversation is not in the Chat page.
+- **What the worker may do.**
+  It runs through the same chat engine, so it shares the three generation slots and stops when you close the page.
+  It can read, search, write and edit files, read web pages and run `python3 -I`, `node` and the skill's own scripts, with the deck folder as its working directory.
+  A hook refuses writes outside the deck folder, reads, searches and file patterns that reach outside the deck and skill folders, and commands that name a path outside them.
+  A command can still hide a path inside a script it runs, so the allowlist and the working folder are the other two layers, and this is not a sandbox.
 
 - **Chat instructions** (the button on the page) is `chat/instructions.md` in the factory.
   It is added to Claude Code's own system prompt on every turn and never replaces it.
@@ -625,6 +655,12 @@ The factory-wide Chat, Pipeline and Status pages stay available from the menu.
   `Answer only` allows no tools at all.
   A chat keeps the choice it started with.
   `claude -p` cannot ask for approval, so anything not allowed is simply not available, and the factory never passes `--dangerously-skip-permissions`.
+- **Skill**: the Skill button beside the tools (or typing `/` in the box) lists the installed skills Claude Code can see from the chat's project: the project's `.claude/skills` first, then the global folder, with a project skill winning a name clash.
+  A picked skill shows as a chip and applies to the next message only.
+  It is sent as `/skill-name your text`, which Claude Code resolves itself, so supporting files and frontmatter behave as in the terminal.
+  The message is stored as what you typed, with the skill beside it.
+  Skills only in the factory's store (not installed) and skills marked `user-invocable: false` are not offered.
+  With read-only tools, a skill that needs to run commands or edit files cannot get approval under `claude -p`.
 - **Follow-ups** resume Claude Code's own session (`--resume`), so Claude Code keeps the context.
   If Claude Code no longer has the session, the chat says so and the messages here are kept.
 - **Stop** closes the connection, and the server ends the whole process group behind it.
@@ -639,8 +675,8 @@ Where it lives:
   They stay on this machine and are never exported, because people paste secrets into chats and an export refuses secrets.
 - Claude Code also keeps its own transcript of each session in its own folder (`~/.claude/projects`).
   Deleting a conversation here does not delete that copy.
-- `POST /api/chat` takes `{ conversation?, prompt, project?, tools? }` and answers with Server-Sent Events: `session`, `status`, `text`, `tool`, `limit`, `done` or `error`.
-  `GET /api/chat/conversations`, `GET` and `DELETE /api/chat/conversations/:id`, and `GET` and `PUT /api/chat/instructions` are the rest.
+- `POST /api/chat` takes `{ conversation?, prompt, project?, tools?, skill? }` and answers with Server-Sent Events: `session`, `status`, `text`, `tool`, `limit`, `done` or `error`.
+  `GET /api/chat/skills?project=` (the picker's list), `GET /api/chat/conversations`, `GET` and `DELETE /api/chat/conversations/:id`, and `GET` and `PUT /api/chat/instructions` are the rest.
 - The format of Claude Code's `stream-json` output is read in one place (`packages/core/src/chat/stream.ts`) and is described in `docs/adapter-contracts.md`.
 
 ## Export and settings

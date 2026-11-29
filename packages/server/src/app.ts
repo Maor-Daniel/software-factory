@@ -37,6 +37,7 @@ import {
   type OrganizerApi,
   type PipelineEvent,
   PipelineService,
+  PresentationService,
   ProjectGateSetup,
   STAGE_IDS,
   SkillScopeSchema,
@@ -107,6 +108,7 @@ import { EventHub } from "./events";
 import { bearerAuth, hostOriginGuard } from "./guard";
 import { jsonBodyLimit, securityHeaders } from "./headers";
 import { registerChatRoutes as registerFactoryChatRoutes } from "./chat";
+import { registerPresentationRoutes } from "./presentations";
 import { registerReferenceRoutes } from "./references";
 import { registerSystemRoutes } from "./system";
 import { registerChatRoutes } from "./chats";
@@ -146,6 +148,8 @@ export interface AppOptions {
   claude?: { configDir: string; login: ClaudeLoginReader };
   /** Answers chat messages through Claude Code. Defaults to the claude on the PATH. Tests point it at a stand-in. */
   chat?: FactoryChatService;
+  /** The presentation worker. Defaults to one that runs on the same chat service. */
+  presentations?: PresentationService;
   /** Reports the state of the background loop that follows firstmate. */
   supervisorStatus?: () => SupervisorStatus | null;
   /** The first mate: whether it is on, what the person has told it, and what the workers are waiting on. Not there when the runner is not firstmate. */
@@ -200,6 +204,9 @@ const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503 | 504>> = {
   "interview-conflict": 409,
   "interview-unavailable": 503,
   "chat-busy": 409,
+  "presentation-not-found": 404,
+  "presentation-blocked": 409,
+  "presentation-skill-missing": 503,
   "chat-blocked": 409,
   "chat-failed": 502,
   "account-not-found": 404,
@@ -496,7 +503,9 @@ export function createApp(opts: AppOptions): Hono {
   registerWorkerRoutes(app, { workers });
   registerChatRoutes(app, { chats });
   registerInterviewRoutes(app, { interviews });
-  registerFactoryChatRoutes(app, { home, chat: opts.chat ?? new FactoryChatService({ home, login: claude.login }) });
+  const chatService = opts.chat ?? new FactoryChatService({ home, login: claude.login, skills: ctx });
+  registerFactoryChatRoutes(app, { home, skills: ctx, chat: chatService });
+  registerPresentationRoutes(app, { home, skills: ctx, presentations: opts.presentations ?? new PresentationService({ home, chat: chatService, skills: ctx }) });
 
   // ---- skills ---------------------------------------------------------------
   const scopeOf = (c: Context): SkillScope => {

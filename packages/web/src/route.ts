@@ -53,7 +53,7 @@ export function parseRoute(hash: string): Route {
     const page = parts[2] ?? "overview";
     if (!(WORKSPACE_PAGES as readonly string[]).includes(page)) return { scope: "unknown" };
     const id = parts[3] === undefined ? null : decode(parts[3]);
-    if (parts.length > 4 || (parts[3] !== undefined && (id === null || page !== "chat"))) return { scope: "unknown" };
+    if (parts.length > 4 || (parts[3] !== undefined && (id === null || (page !== "chat" && page !== "presentations")))) return { scope: "unknown" };
     return { scope: "workspace", project, page: page as WorkspacePage, id };
   }
   const found = GLOBAL_PAGES.find((p) => p !== "workspaces" && parts.length === 1 && GLOBAL_HASH[p] === `#/${parts[0]}`);

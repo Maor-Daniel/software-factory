@@ -65,7 +65,11 @@ export type ErrorCode =
   | "interview-invalid"
   | "interview-unavailable"
   | "interview-conflict"
-  | "search-invalid";
+  | "search-invalid"
+  | "presentation-not-found"
+  | "presentation-invalid"
+  | "presentation-blocked"
+  | "presentation-skill-missing";
 
 /** Every error the core raises on purpose carries a stable code so the CLI and API can map it. */
 export class FactoryError extends Error {

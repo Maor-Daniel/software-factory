@@ -1,7 +1,7 @@
-import type { ChatEvent, FactoryChatMessage, ChatMeta, Project } from "@factory/core";
+import type { ChatEvent, FactoryChatMessage, ChatMeta, ChatSkill, Project } from "@factory/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, postStream, send } from "./api";
-import { type ChatView, EMPTY_VIEW, TOOL_CHOICES, type ToolChoice, applyEvent, costText, endTurn, fromStored, nearBottom, startTurn, toolLabel } from "./factory-chat-ui";
+import { type ChatView, EMPTY_VIEW, TOOL_CHOICES, type ToolChoice, applyEvent, costText, endTurn, fromStored, matchSkills, nearBottom, slashQuery, startTurn, toolLabel } from "./factory-chat-ui";
 import { Markdown, MarkdownEditor } from "./MarkdownView";
 import { errorMessage } from "./skills-ui";
 
@@ -31,6 +31,11 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
   const project = workspace ?? chosenProject;
   const [tools, setTools] = useState<ToolChoice>("read-only");
   const [meta, setMeta] = useState<ChatMeta | null>(null);
+  const [skills, setSkills] = useState<ChatSkill[]>([]);
+  // The skill for the next message only: turns resume one session, so it belongs to a message, not to the conversation.
+  const [skill, setSkill] = useState<ChatSkill | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [highlight, setHighlight] = useState(0);
   const [problem, setProblem] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState<ChatMeta | null>(null);
@@ -62,6 +67,22 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
       if (frame.current !== null) cancelAnimationFrame(frame.current);
     };
   }, [loadList]);
+
+  const skillProject = meta ? meta.project : project || null;
+  useEffect(() => {
+    let current = true;
+    api<{ skills: ChatSkill[] }>(`/api/chat/skills${skillProject ? `?project=${encodeURIComponent(skillProject)}` : ""}`).then(
+      (r) => {
+        if (!current) return;
+        setSkills(r.skills);
+        setSkill((s) => (s && r.skills.some((k) => k.name === s.name) ? s : null));
+      },
+      () => current && setSkills([]),
+    );
+    return () => {
+      current = false;
+    };
+  }, [skillProject]);
 
   useEffect(() => {
     const el = scroller.current;
@@ -120,18 +141,21 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
   async function submit() {
     const prompt = draft.trim();
     if (prompt === "" || view.busy || (workspace !== undefined && checkoutsKnown && !projects.includes(workspace) && view.conversation === null)) return;
+    const chosen = skill;
     setDraft("");
+    setSkill(null);
+    setPickerOpen(false);
     setProblem(null);
     stick.current = true;
     const controller = new AbortController();
     abort.current = controller;
-    setView((v) => startTurn(v, prompt));
+    setView((v) => startTurn(v, prompt, chosen?.name ?? null));
     let finished = false;
     let started: string | null = null;
     try {
       await postStream(
         "/api/chat",
-        { prompt, ...(view.conversation ? { conversation: view.conversation } : { tools, ...(project ? { project } : {}) }) },
+        { prompt, ...(chosen ? { skill: chosen.name } : {}), ...(view.conversation ? { conversation: view.conversation } : { tools, ...(project ? { project } : {}) }) },
         (m) => {
           if (!EVENTS.has(m.event)) return;
           const event = JSON.parse(m.data) as ChatEvent;
@@ -154,6 +178,7 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
           return { ...v, busy: false, status: null, messages: kept };
         });
         setDraft(prompt);
+        setSkill(chosen);
         setProblem(errorMessage(err));
       }
     } finally {
@@ -176,6 +201,15 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
       setProblem(errorMessage(err));
       setDeleting(null);
     }
+  }
+
+  const typed = slashQuery(draft);
+  const matches = matchSkills(skills, typed ?? "");
+  function choose(s: ChatSkill) {
+    setSkill(s);
+    setPickerOpen(false);
+    // The slash the person typed to open the list was only a way of asking for it.
+    if (typed !== null) setDraft("");
   }
 
   const shownList = workspace === undefined ? conversations : conversations.filter((c) => c.project === workspace);
@@ -296,8 +330,48 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
                   </select>
                 </>
               )}
+              <button
+                type="button"
+                className={`btn btn-xs ${pickerOpen ? "btn-active" : ""}`}
+                aria-haspopup="listbox"
+                aria-expanded={pickerOpen}
+                disabled={view.busy}
+                onClick={() => {
+                  setHighlight(0);
+                  setPickerOpen((o) => !o);
+                }}
+              >
+                {skill ? `Skill: ${skill.name}` : "Skill"}
+              </button>
               {costText(view.cost_usd) ? <span className="ml-auto opacity-60">This answer: {costText(view.cost_usd)} of subscription use</span> : null}
             </div>
+            {skill ? (
+              <div className="flex items-center gap-2 text-xs">
+                <span className="badge badge-primary badge-soft gap-1" title={skill.description}>
+                  Skill: {skill.name}
+                  <button type="button" className="ml-1 cursor-pointer" aria-label={`Remove the ${skill.name} skill`} onClick={() => setSkill(null)}>
+                    ✕
+                  </button>
+                </span>
+                <span className="truncate opacity-60">Runs on the next message only</span>
+              </div>
+            ) : null}
+            {pickerOpen ? (
+              <ul className="menu menu-sm max-h-60 w-full overflow-y-auto rounded-box border border-base-300 bg-base-100 p-1" role="listbox" aria-label="Skills">
+                {matches.length === 0 ? (
+                  <li className="px-3 py-2 text-xs opacity-60">{skills.length === 0 ? "No installed skills here. Add one on the Skills page" : "No skill matches"}</li>
+                ) : null}
+                {matches.map((s, i) => (
+                  <li key={s.name} role="option" aria-selected={i === highlight}>
+                    <button type="button" className={`flex w-full min-w-0 items-baseline gap-2 text-left ${i === highlight ? "menu-active" : ""}`} onMouseEnter={() => setHighlight(i)} onClick={() => choose(s)}>
+                      <span className="font-medium">/{s.name}</span>
+                      <span className="min-w-0 flex-1 truncate text-xs opacity-60">{s.description}</span>
+                      <span className="badge badge-ghost badge-xs">{s.scope === "project" ? "project" : "global"}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
             <form
               className="flex items-end gap-2"
               onSubmit={(e) => {
@@ -311,8 +385,33 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
                 placeholder="Ask something. Enter sends, Shift+Enter adds a line."
                 aria-label="Message"
                 value={draft}
-                onChange={(e) => setDraft(e.target.value)}
+                onChange={(e) => {
+                  setDraft(e.target.value);
+                  setHighlight(0);
+                  setPickerOpen(slashQuery(e.target.value) !== null);
+                }}
                 onKeyDown={(e) => {
+                  if (pickerOpen && !e.nativeEvent.isComposing) {
+                    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                      e.preventDefault();
+                      const n = matches.length;
+                      if (n > 0) setHighlight((h) => (h + (e.key === "ArrowDown" ? 1 : n - 1)) % n);
+                      return;
+                    }
+                    if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+                      const picked = matches[highlight];
+                      if (picked) {
+                        e.preventDefault();
+                        choose(picked);
+                        return;
+                      }
+                    }
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      setPickerOpen(false);
+                      return;
+                    }
+                  }
                   if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
                     void submit();
@@ -346,7 +445,10 @@ function Message({ message, status }: { message: ChatView["messages"][number]; s
   if (message.role === "user") {
     return (
       <div className="chat chat-end">
-        <div className="chat-bubble whitespace-pre-wrap break-words text-sm">{message.text}</div>
+        <div className="chat-bubble whitespace-pre-wrap break-words text-sm">
+          {message.skill ? <span className="badge badge-sm badge-neutral mr-2 align-middle">/{message.skill}</span> : null}
+          {message.text}
+        </div>
       </div>
     );
   }

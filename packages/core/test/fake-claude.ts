@@ -41,12 +41,13 @@ else {
 /**
  * A stand-in `claude` for tests. It records each call (folder, arguments, and which API variables it could see) to `calls.log` and prints
  * the canned lines in `out.jsonl` (or the ones in `out.<n>.jsonl` for the n-th call), so the real chat code runs against real captured output.
+ * A newline inside an argument is logged as the two characters backslash and n, so one call stays on one line.
  * `exit` holds an exit code and `stderr` a message for a run that fails. `slow` makes it print its first two lines and then wait.
  */
 const SCRIPT = `#!/bin/bash
 D="$FAKE_CLAUDE_DIR"
 n=$(( $(wc -l < "$D/calls.log" 2>/dev/null || echo 0) + 1 ))
-{ printf '%s|%s' "$PWD" "\${ANTHROPIC_API_KEY:-unset}"; for a in "$@"; do printf '\\t%s' "$a"; done; printf '\\n'; } >> "$D/calls.log"
+{ printf '%s|%s' "$PWD" "\${ANTHROPIC_API_KEY:-unset}"; for a in "$@"; do printf '\\t%s' "\${a//$'\\n'/\\\\n}"; done; printf '\\n'; } >> "$D/calls.log"
 [ -e "$D/stderr" ] && cat "$D/stderr" >&2
 f="$D/out.$n.jsonl"; [ -e "$f" ] || f="$D/out.jsonl"
 if [ -e "$D/slow" ]; then echo $$ > "$D/pid"; head -n 2 "$f"; sleep 30; exit 0; fi

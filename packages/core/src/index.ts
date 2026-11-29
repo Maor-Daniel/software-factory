@@ -18,6 +18,7 @@ export * from "./nomistakes";
 export * from "./organize";
 export * from "./pipeline";
 export * from "./new-project";
+export * from "./presentation";
 export * from "./project-add";
 export * from "./projects";
 export * from "./references";

@@ -1,6 +1,6 @@
 import type { ChatEvent } from "@factory/core";
 import { describe, expect, it } from "vitest";
-import { EMPTY_VIEW, applyEvent, costText, endTurn, fromStored, limitText, nearBottom, startTurn, toolLabel } from "../src/factory-chat-ui";
+import { EMPTY_VIEW, applyEvent, costText, endTurn, fromStored, limitText, matchSkills, nearBottom, slashQuery, startTurn, toolLabel } from "../src/factory-chat-ui";
 
 const fold = (events: ChatEvent[], from = startTurn(EMPTY_VIEW, "hi")) => events.reduce(applyEvent, from);
 
@@ -91,5 +91,36 @@ describe("helpers", () => {
   });
   it("words a limit", () => {
     expect(limitText({ type: "limit", status: "rejected", kind: "seven_day", resets_at: null })).toBe("Claude is rejected for the seven day limit.");
+  });
+});
+
+describe("skills in the chat box", () => {
+  const skills = [
+    { name: "review", description: "Reviews a diff", scope: "project" as const },
+    { name: "summarise", description: "Summarises text for review", scope: "global" as const },
+    { name: "deploy", description: "Ships it", scope: "global" as const },
+  ];
+
+  it("asks for a skill only while a slash and a name are all that is typed", () => {
+    expect(slashQuery("/")).toBe("");
+    expect(slashQuery("/rev")).toBe("rev");
+    expect(slashQuery("/rev now")).toBeNull();
+    expect(slashQuery("hello /rev")).toBeNull();
+  });
+
+  it("ranks names that start with the query, then names, then descriptions", () => {
+    expect(matchSkills(skills, "").map((s) => s.name)).toEqual(["review", "summarise", "deploy"]);
+    expect(matchSkills(skills, "rev").map((s) => s.name)).toEqual(["review", "summarise"]);
+    expect(matchSkills(skills, "zzz")).toEqual([]);
+  });
+
+  it("shows the skill on the message that used it, live and from disk", () => {
+    expect(startTurn(EMPTY_VIEW, "hi", "review").messages[0]?.skill).toBe("review");
+    expect(startTurn(EMPTY_VIEW, "hi").messages[0]?.skill).toBeNull();
+    const v = fromStored("c", [
+      { role: "user", text: "q", at: "t", skill: "review" },
+      { role: "user", text: "old", at: "t" },
+    ]);
+    expect(v.messages.map((m) => m.skill)).toEqual(["review", null]);
   });
 });

@@ -11,3 +11,4 @@ export * from "./security-fix";
 export * from "./skill-md";
 export * from "./tree";
 export { assertProject as assertSkillProject } from "./internal";
+export * from "./chat-skills";

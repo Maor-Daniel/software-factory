@@ -5,7 +5,7 @@ import { FactoryError } from "../errors";
 import { appendJsonl, atomicWrite, readJsonl } from "../fsx";
 import type { FactoryHome } from "../home";
 import { scanText } from "../secrets";
-import { CHAT_TOOL_MODES, type FactoryChatMessage, type ChatMeta } from "./types";
+import { CHAT_KINDS, CHAT_TOOL_MODES, type FactoryChatMessage, type ChatMeta } from "./types";
 
 /**
  * Conversations are machine-local (`.local/chat/`, never exported): people paste secrets into chats, and an export refuses secrets.
@@ -27,8 +27,9 @@ const MetaSchema = z.object({
   session_id: z.string().nullable(),
   cost_usd: z.number(),
   turns: z.number().int(),
+  kind: z.enum(CHAT_KINDS).optional(),
 });
-const MessageSchema = z.object({ role: z.enum(["user", "assistant"]), text: z.string(), at: z.string() });
+const MessageSchema = z.object({ role: z.enum(["user", "assistant"]), text: z.string(), at: z.string(), skill: z.string().optional() });
 
 export function isConversationId(id: string): boolean {
   return ID.test(id);
@@ -46,7 +47,7 @@ export function deriveTitle(prompt: string): string {
   return line.length > 60 ? `${line.slice(0, 57).trimEnd()}...` : line;
 }
 
-export async function createConversation(home: FactoryHome, input: { prompt: string; project: string | null; tools: ChatMeta["tools"] }): Promise<ChatMeta> {
+export async function createConversation(home: FactoryHome, input: { prompt: string; project: string | null; tools: ChatMeta["tools"]; kind?: ChatMeta["kind"] }): Promise<ChatMeta> {
   const now = new Date().toISOString();
   const meta: ChatMeta = {
     id: randomUUID(),
@@ -58,6 +59,7 @@ export async function createConversation(home: FactoryHome, input: { prompt: str
     session_id: null,
     cost_usd: 0,
     turns: 0,
+    ...(input.kind && input.kind !== "chat" ? { kind: input.kind } : {}),
   };
   await saveMeta(home, meta);
   return meta;

@@ -14,7 +14,8 @@ import { Settings } from "./Settings";
 import { Skills } from "./Skills";
 import { type GlobalPage, type Route, type WorkspacePage, globalHref, parseRoute, redirectFor, workspaceHref } from "./route";
 import { Workspace } from "./Workspace";
-import { Presentations, WorkspaceHeader, WorkspaceOverview, Workspaces } from "./Workspaces";
+import { Presentations } from "./Presentations";
+import { WorkspaceHeader, WorkspaceOverview, Workspaces } from "./Workspaces";
 
 interface NavItem {
   label: string;
@@ -95,7 +96,7 @@ function Screen({ route }: { route: Route }) {
       {page === "overview" ? <WorkspaceOverview project={project} /> : null}
       {page === "chat" ? <Chat key={project} workspace={project} conversationId={id} onNavigate={(next) => window.location.assign(workspaceHref(project, "chat", next))} /> : null}
       {page === "pipeline" ? <Pipeline key={project} workspace={project} /> : null}
-      {page === "presentations" ? <Presentations project={project} /> : null}
+      {page === "presentations" ? <Presentations project={project} deckId={id} /> : null}
     </>
   );
 }
