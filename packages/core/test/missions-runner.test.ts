@@ -30,6 +30,7 @@ import {
   updateMissionsSettings,
 } from "../src";
 import { type FakeFirstmate, fakeFirstmate, testPath } from "./fake-firstmate";
+import { readFixture } from "./fixtures";
 import { cleanupTempDirs, tempDir } from "./helpers";
 
 cleanupTempDirs();
@@ -37,7 +38,7 @@ cleanupTempDirs();
 const sh = promisify(execFile);
 const noSleep = async () => undefined;
 
-async function setup() {
+async function setup(sleep: (ms: number) => Promise<void> = noSleep) {
   const base = await tempDir();
   const home = await FactoryHome.init(path.join(base, "home"));
   const fake = await fakeFirstmate(base);
@@ -61,7 +62,7 @@ async function setup() {
     root: fake.root,
     env: { PATH: testPath(fake.bin), HOME: base },
     tmuxDir: path.join(base, "tmux"), // inside the temp folder, so nothing is left in /tmp
-    sleep: noSleep,
+    sleep,
   });
   return { base, home, fake, project, runner, checkout };
 }
@@ -114,6 +115,14 @@ describe("script output", () => {
     expect(cleanOutput(noisy)).toBe("error: real problem");
     expect(cleanOutput("a\nb\nc\nd\ne")).toBe("c | d | e");
     expect(cleanOutput("x".repeat(1000)).length).toBe(400);
+  });
+
+  it("drops the guard's advice about unread wake records, so it never reads as the reason for a failure", () => {
+    // The guard's own text (bin/fm-guard.sh). It is for the supervisor, and a person who reads it goes looking for a wake queue to drain.
+    const advice = "WARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else.";
+    const held = "NOTICE: wake rows held by the live supervision branch - it presents and acknowledges them; do not drain them from here.";
+    expect(cleanOutput(`${advice}\nerror: real problem\n`)).toBe("error: real problem");
+    expect(cleanOutput(`${held}\nerror: real problem\n`)).toBe("error: real problem");
   });
 });
 
@@ -429,6 +438,76 @@ describe("dispatch", () => {
     await rm(path.join(runner.fmHome, "data"), { recursive: true });
     await writeFile(path.join(runner.fmHome, "spawn-locked-times"), "99");
     await expect(runner.dispatch(req(project))).rejects.toMatchObject({ code: "mission-failed", message: expect.stringContaining("locked") });
+    expect((await fake.calls(runner.fmHome)).filter((c) => c[0] === "fm-spawn.sh")).toHaveLength(3 + 10);
+  });
+
+  describe("when a teardown or another spawn holds the project's Treehouse lock", () => {
+    // What fm-spawn.sh really prints (fixtures/fm-spawn.project-lock-refusal.txt), after the guard's advice about unread wake records,
+    // which is how the refusal first reached a person. The advice is the guard's own text (bin/fm-guard.sh).
+    const advice = "WARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else.";
+    const refusal = () =>
+      readFixture("fm-spawn.project-lock-refusal.txt")
+        .split("\n")
+        .filter((l) => l !== "" && !l.startsWith("#"))
+        .join("\n");
+    const refuseTimes = async (fmHome: string, times: number) => {
+      await mkdir(fmHome, { recursive: true });
+      await writeFile(path.join(fmHome, "spawn-locked-stderr"), `${advice}\n${refusal()}\n`);
+      await writeFile(path.join(fmHome, "spawn-locked-times"), String(times));
+    };
+
+    it("tries again, a little later each time, until the lock is free, and then starts the worker", async () => {
+      const waits: number[] = [];
+      const { runner, project, fake } = await setup(async (ms) => void waits.push(ms));
+      await refuseTimes(runner.fmHome, 3);
+
+      await expect(runner.dispatch(req(project))).resolves.toMatchObject({ window: expect.any(String) });
+      expect((await fake.calls(runner.fmHome)).filter((c) => c[0] === "fm-spawn.sh")).toHaveLength(4);
+      expect(waits).toEqual([1500, 3000, 4500]);
+    });
+
+    it("waits about a minute in all, then says nothing was started, without the guard's advice, and can be tried again", async () => {
+      const waits: number[] = [];
+      const { runner, project, fake } = await setup(async (ms) => void waits.push(ms));
+      await refuseTimes(runner.fmHome, 99);
+
+      const err = await runner.dispatch(req(project)).catch((e: Error) => e);
+      expect(err).toMatchObject({ code: "mission-failed" });
+      const message = (err as Error).message;
+      expect(message).toContain("another Treehouse slot allocation or return is in progress");
+      expect(message).toContain("Nothing was started, so starting it again is safe");
+      expect(message).not.toMatch(/wake/i);
+      expect(waits).toEqual([1500, 3000, 4500, 6000, 7500, 9000, 10_000, 10_000, 10_000]);
+      expect(waits.reduce((sum, ms) => sum + ms, 0)).toBe(61_500);
+      expect((await fake.calls(runner.fmHome)).filter((c) => c[0] === "fm-spawn.sh")).toHaveLength(10);
+      await expect(stat(path.join(runner.fmHome, "data", "w-0a1b2c3d-build"))).rejects.toThrow();
+
+      await rm(path.join(runner.fmHome, "spawn-locked-times"));
+      await expect(runner.dispatch(req(project))).resolves.toMatchObject({ window: expect.any(String) });
+    });
+
+    it("also waits out the other refusals that mean the same thing, and never one that does not", async () => {
+      const sayings = [
+        "error: this home's task set is locked by a forced teardown; refusing to create task w-0a1b2c3d-build rather than racing it",
+        "error: this home's task set is locked by another operation; refusing to create task w-0a1b2c3d-build rather than racing it",
+        "error: another spawn or cleanup holds the shared project lock for /x/projects/demo; refusing to race its capacity admission",
+      ];
+      for (const saying of sayings) {
+        const { runner, project, fake } = await setup();
+        await mkdir(runner.fmHome, { recursive: true });
+        await writeFile(path.join(runner.fmHome, "spawn-locked-stderr"), `${saying}\n`);
+        await writeFile(path.join(runner.fmHome, "spawn-locked-times"), "1");
+        await expect(runner.dispatch(req(project))).resolves.toMatchObject({ window: expect.any(String) });
+        expect((await fake.calls(runner.fmHome)).filter((c) => c[0] === "fm-spawn.sh")).toHaveLength(2);
+      }
+
+      // A refusal that is not about a lock is reported at once, not retried.
+      const { runner, project, fake } = await setup();
+      await mkdir(runner.fmHome, { recursive: true });
+      await writeFile(path.join(runner.fmHome, "spawn-fail"), "");
+      await expect(runner.dispatch(req(project))).rejects.toMatchObject({ code: "mission-failed" });
+      expect((await fake.calls(runner.fmHome)).filter((c) => c[0] === "fm-spawn.sh")).toHaveLength(1);
+    });
   });
 
   it("never runs two spawns at once on one home", async () => {

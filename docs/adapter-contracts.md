@@ -47,6 +47,15 @@ recommendation in [section 6](#6-recommendation-headless-vs-agent-driven-firstma
    the other exited 1 within 2 s with `this home's task set is locked by another spawn; refusing to create task
    e6-a rather than racing it`. The factory must serialise spawns per home (a queue), and treat that message as
    "retry", which is different from exit 75 ("deferred by capacity").
+   The project's Treehouse lock is a second source of the same kind of refusal.
+   Every home on the machine whose clone has the same origin shares it, and a teardown of another worker of that project holds it while it returns the slot.
+   A spawn made meanwhile exits 1 within 2 s with `another Treehouse slot allocation or return is in progress for <project>; refusing to race it` (fixture `fm-spawn.project-lock-refusal.txt`).
+   Nothing is created (no record, window or worktree), so it is a "retry" too.
+   `fm-spawn.sh` also refuses with `task set is locked by a forced teardown` and `task set is locked by another operation`, and on the orca backend with `another spawn or cleanup holds the shared project lock`.
+   The adapter treats all of these as "retry" and waits about a minute (10 tries, a little longer each time) before it reports one.
+   A lock whose holder died is taken over by the next try.
+   The guard's `WARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else.` often comes first on stderr.
+   It is advice for the supervisor and not the reason for the refusal, so the adapter drops it from messages.
 4. **`fm-spawn.sh` with the default `claude` harness launches `claude --dangerously-skip-permissions`** in the
    worker pane (opt-out: `config/claude-permission-mode` = `auto`), and registers workspace trust by editing
    `${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json` (`fm-claude-trust.sh`). Real spawns therefore write into the

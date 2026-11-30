@@ -57,7 +57,11 @@ if [ -f "$FM_HOME/spawn-locked-times" ]; then
   if [ "$n" -gt 0 ]; then
     echo $((n-1)) > "$FM_HOME/spawn-locked-times"
     echo "WATCHER DOWN - SUPERVISION IS OFF" >&2
-    echo "error: this home's task set is locked by another spawn; refusing to create task $id rather than racing it" >&2
+    if [ -f "$FM_HOME/spawn-locked-stderr" ]; then
+      cat "$FM_HOME/spawn-locked-stderr" >&2
+    else
+      echo "error: this home's task set is locked by another spawn; refusing to create task $id rather than racing it" >&2
+    fi
     exit 1
   fi
 fi

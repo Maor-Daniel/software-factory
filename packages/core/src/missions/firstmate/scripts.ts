@@ -55,11 +55,11 @@ export const nodeExec: ExecFn = (file, args, opts) =>
 const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
 
 /**
- * firstmate's scripts talk to an LLM supervisor: while no watcher runs they print "WATCHER DOWN" banners, and teardown ends with an
- * instruction to update a backlog. None of that is for us. Only exit codes and the documented stable lines are used, and this
- * keeps error messages free of the banner text.
+ * firstmate's scripts talk to an LLM supervisor: while no watcher runs they print "WATCHER DOWN" banners, while wake records are unread they say
+ * to drain them with fm-wake-drain.sh, and teardown ends with an instruction to update a backlog. None of that is for us. Only exit codes and the
+ * documented stable lines are used, and this keeps error messages free of that text, so an advisory line never reads as the reason for a failure.
  */
-const NOISE = /WATCHER DOWN|SUPERVISION IS OFF|watcher still down|guard.*will still run/i;
+const NOISE = /WATCHER DOWN|SUPERVISION IS OFF|watcher still down|guard.*will still run|queued wakes pending|wake rows held by the live supervision branch/i;
 
 export function cleanOutput(text: string, maxLines = 3, maxChars = 400): string {
   const lines = text
@@ -94,7 +94,27 @@ function ranTooLong(what: string, ms: number, undone: string): FactoryError {
   );
 }
 
-const LOCKED = /task set is locked by another spawn/i;
+/**
+ * What fm-spawn.sh says when it is refused for a lock that another spawn or teardown holds. Each one is "busy, try again shortly": it is said before the
+ * script creates anything (no record, window or worktree), so a retry starts from the same place. Two kinds of lock are involved. The home's task
+ * set is held by a spawn or teardown in this home. The project's Treehouse lock is shared by every home on the machine whose clone has the same
+ * origin, and a teardown of a finished worker holds it while it returns the slot, which the factory does not control (a first mate runs those).
+ */
+const LOCKED = new RegExp(
+  [
+    "task set is locked by (?:another spawn|a forced teardown|another operation)",
+    "another Treehouse slot allocation or return is in progress",
+    "another spawn or cleanup holds the shared project lock",
+  ].join("|"),
+  "i",
+);
+
+/**
+ * How long a spawn waits out a lock: each of these many tries waits a little longer than the one before, up to 10 s, which comes to about a minute.
+ * A teardown on a machine that is slow to start programs takes longer than the half minute it takes on a fast one, and the lock is held while it returns the slot.
+ */
+const LOCK_TRIES = 10;
+const lockWaitMs = (afterTry: number) => Math.min(1500 * afterTry, 10_000);
 
 /**
  * Typed access to firstmate's bin/fm-*.sh helpers, run headless (no primary agent), as verified in the M0 spike.
@@ -129,12 +149,13 @@ export class FirstmateScripts {
   }
 
   /**
-   * Spawns are serialised: two at once on one home are refused ("task set is locked by another spawn").
-   * That refusal means "try again shortly", unlike exit 75, which means the project or lane is at capacity and the task stays queued.
+   * Spawns are serialised: two at once on one home are refused ("task set is locked by another spawn"), and so is a spawn while a teardown, in this home or
+   * another, is allocating or returning a slot of the same project ("another Treehouse slot allocation or return is in progress").
+   * Those refusals mean "try again shortly", unlike exit 75, which means the project or lane is at capacity and the task stays queued.
    */
   spawn(args: string[]): Promise<SpawnResult> {
     const attempt = async (): Promise<SpawnResult> => {
-      for (let n = 1; n <= 6; n++) {
+      for (let n = 1; n <= LOCK_TRIES; n++) {
         const res = await this.run("fm-spawn.sh", args, SPAWN_TIMEOUT_MS);
         if (res.timedOut) throw ranTooLong("Starting the worker", SPAWN_TIMEOUT_MS, "Nothing was left running, so starting it again is safe.");
         if (res.code === 0) {
@@ -147,13 +168,19 @@ export class FirstmateScripts {
         if (res.code === 75) {
           throw new FactoryError("mission-deferred", "firstmate has no free capacity for this task right now. It stays queued; try again later");
         }
-        if (LOCKED.test(res.stderr) && n < 6) {
-          await this.sleep(1500 * n);
-          continue;
+        if (LOCKED.test(res.stderr)) {
+          if (n < LOCK_TRIES) {
+            await this.sleep(lockWaitMs(n));
+            continue;
+          }
+          throw new FactoryError(
+            "mission-failed",
+            `${this.fail("fm-spawn.sh", res).message}. It was still busy after ${n} tries over about a minute. Nothing was started, so starting it again is safe`,
+          );
         }
         throw this.fail("fm-spawn.sh", res);
       }
-      throw new FactoryError("mission-failed", "fm-spawn.sh stayed locked by another spawn");
+      throw new FactoryError("mission-failed", "fm-spawn.sh stayed locked by another spawn or teardown");
     };
     const next = this.spawnQueue.then(attempt, attempt);
     this.spawnQueue = next.catch(() => undefined);

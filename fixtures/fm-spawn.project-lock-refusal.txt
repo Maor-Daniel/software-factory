@@ -1,0 +1,2 @@
+# fm-spawn.sh for a scout while a live process holds the project's Treehouse lock (what a concurrent spawn or teardown on the same origin does). It exits 1 after 2 s with no retry, and nothing is created: no task record, no window, no worktree:
+error: another Treehouse slot allocation or return is in progress for <fm-home>/projects/demo; refusing to race it
