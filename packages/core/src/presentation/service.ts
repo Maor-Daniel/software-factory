@@ -11,7 +11,7 @@ import { type BrandResult, type BrandSelection, type BrandState, applyBrandSelec
 import { hookSettings, writeConfineScript } from "./confine";
 import { scanDeck, versionsOf } from "./scan";
 import { deckSkillDir, skillHealth } from "./skill";
-import { BackgroundRuns, type Subscription } from "./runs";
+import { BackgroundRuns, type Subscription } from "../runs";
 import { createDeck, deckDir, deleteDeck, getDeck, listDecks, saveDeck } from "./store";
 import { DECK_SKILL, type DeckMessage, type DeckMeta, type DeckState, type DeckWorking, type Gate, type NewDeckInput, type PresentationEvent, WORKER_AGENT } from "./types";
 
@@ -84,7 +84,7 @@ function answerPrompt(input: DeckTurnInput): string {
 
 /**
  * The presentation worker: one chat conversation per deck, run by the user's own Claude Code as an agent that follows the user's
- * `mantis-client-deck` skill. It reuses the chat engine, so the subscription, the slot limit and the stop-on-close all work the same.
+ * `mantis-client-deck` skill. It reuses the chat engine, so the subscription and the caps work the same, and a turn goes on when the page is closed.
  */
 export class PresentationService {
   private readonly starting = new Set<string>();

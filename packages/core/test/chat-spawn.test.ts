@@ -15,6 +15,15 @@ const alive = (pid: number) => {
 };
 
 describe("spawnStreaming", () => {
+  it("ends when aborted on its first line, however the process group dies", async () => {
+    // A child forked at the wrong moment can escape the group kill and hold the pipes open: the turn must still end promptly.
+    for (let i = 0; i < 40; i++) {
+      const c = new AbortController();
+      const r = await spawnStreaming("sh", sh("echo a; echo b; sleep 30"), { signal: c.signal, onLine: () => c.abort() });
+      expect(r.ended).toBe("aborted");
+    }
+  }, 20_000);
+
   it("hands over lines as they arrive, not at the end", async () => {
     const seen: number[] = [];
     const t0 = Date.now();

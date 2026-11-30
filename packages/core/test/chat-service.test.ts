@@ -205,24 +205,36 @@ describe("ChatService", () => {
     expect(events.filter((e) => e.type === "error")).toEqual([{ type: "error", code: "chat-failed", message: "Usage limit reached" }]);
   });
 
-  it("explains a lost session on resume when Claude Code reports it as an error line", async () => {
-    const { fake, service } = await setup();
+  it("carries on from the saved transcript when Claude Code has lost the session (an error line)", async () => {
+    const { home, fake, service } = await setup();
     const first = await service.send({ prompt: "one" });
     await drain(first);
     await fake.say([{ type: "result", subtype: "error_during_execution", is_error: true, errors: ["No conversation found with session ID: sess-1"] }], 2);
-    await import("node:fs/promises").then((fs) => fs.writeFile(path.join(fake.dir, "exit"), "1"));
+    await fake.say(answer("Fresh answer", "sess-2"), 3);
     const events = await drain(await service.send({ conversation: first.conversation.id, prompt: "two" }));
-    expect(events.filter((e) => e.type === "error")).toEqual([{ type: "error", code: "chat-failed", message: expect.stringContaining("no longer has this conversation") }]);
+    expect(events.filter((e) => e.type === "error")).toEqual([]);
+    expect(events).toContainEqual({ type: "status", status: "continuing from the saved transcript" });
+    expect(events.filter((e) => e.type === "done")).toHaveLength(1);
+    const calls = await fake.calls();
+    expect(calls).toHaveLength(3);
+    const reseeded = calls[2]?.args ?? [];
+    expect(reseeded).not.toContain("--resume");
+    expect(reseeded.at(-1)).toContain("saved transcript");
+    expect(reseeded.at(-1)).toContain("Person: one");
+    expect(reseeded.at(-1)).toContain("two");
+    expect((await getConversation(home, first.conversation.id)).session_id).toBe("sess-2");
   });
 
-  it("explains a lost session on resume", async () => {
-    const { fake, service } = await setup();
+  it("stores the new session after a reseed, and says so plainly when even the fresh turn fails", async () => {
+    const { home, fake, service } = await setup();
     const first = await service.send({ prompt: "one" });
     await drain(first);
     await fake.say([]);
     await import("node:fs/promises").then((fs) => Promise.all([fs.writeFile(path.join(fake.dir, "exit"), "1"), fs.writeFile(path.join(fake.dir, "stderr"), "No conversation found with session ID: sess-1\n")]));
     const events = await drain(await service.send({ conversation: first.conversation.id, prompt: "two" }));
-    expect(events.at(-1)).toMatchObject({ type: "error", message: expect.stringContaining("no longer has this conversation") });
+    expect(events.at(-1)).toMatchObject({ type: "error", code: "chat-failed" });
+    expect((await fake.calls()).length).toBe(3);
+    expect((await getConversation(home, first.conversation.id)).session_id).toBeNull();
   });
 
   it("refuses a second message while one is being answered, and a fourth at once", async () => {

@@ -125,6 +125,8 @@ export interface AppOptions {
   presentations?: PresentationService;
   /** Called with whatever must be ended when the server shuts down, such as the turns that run in the background. */
   onClose?: (stop: () => void) => void;
+  /** Set to false to leave processes an earlier server left behind alone. Tests that share a folder with a live server use it. */
+  sweepOrphans?: boolean;
   /** Dreamer, which shapes ideas and can bring one to the pipeline. Defaults to one on the same chat service and pipeline. */
   dreamer?: DreamerService;
   /** Reports the state of the background loop that follows firstmate. */
@@ -417,9 +419,26 @@ export function createApp(opts: AppOptions): Hono {
   const chatService = opts.chat ?? new ChatService({ home, login: claude.login, skills: ctx });
   registerChatRoutes(app, { home, skills: ctx, chat: chatService });
   const presentations = opts.presentations ?? new PresentationService({ home, chat: chatService, skills: ctx });
-  opts.onClose?.(() => presentations.stopAll());
   registerPresentationRoutes(app, { home, skills: ctx, presentations });
-  registerDreamerRoutes(app, { home, dreamer: opts.dreamer ?? new DreamerService({ home, chat: chatService, pipeline }) });
+  const dreamer = opts.dreamer ?? new DreamerService({ home, chat: chatService, pipeline });
+  registerDreamerRoutes(app, { home, dreamer });
+  // Every session belongs to this server and ends with it: no process may outlive the server that was paying attention to it.
+  opts.onClose?.(() => {
+    presentations.stopAll();
+    dreamer.stopAll();
+    chatService.stopAll();
+  });
+  // A server that was killed hard left its processes behind. They are written down, so they can be found and ended now.
+  if (opts.sweepOrphans !== false) void chatService.sweepOrphans().catch(() => undefined);
+
+  // Everything that is generating, for the badge and the panel that lists it and stops it.
+  app.get("/api/working", (c) => c.json({ working: chatService.running() }));
+  app.post("/api/working/stop-all", (c) => {
+    const stopped = chatService.running().length;
+    chatService.stopAll();
+    return c.json({ stopped });
+  });
+  app.post("/api/working/:id/stop", (c) => c.json({ stopped: chatService.stop(c.req.param("id")) }));
 
   // ---- skills ---------------------------------------------------------------
   const scopeOf = (c: Context): SkillScope => {

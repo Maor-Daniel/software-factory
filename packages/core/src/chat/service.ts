@@ -1,17 +1,26 @@
 import { mkdir, stat } from "node:fs/promises";
 import { ClaudeLoginReader, KEEP_API_ENV, withoutApiEnv } from "../claude/login";
+import { BackgroundRuns, type Subscription } from "../runs";
 import { FactoryError } from "../errors";
 import type { FactoryHome } from "../home";
 import { getLocalPaths } from "../projects";
 import { type SkillsContext, listChatSkills } from "../skills";
+import { PidRegistry } from "./pids";
+import { seededPrompt } from "./seed";
 import { StreamParser } from "./stream";
 import { type ChatSpawn, spawnStreaming } from "./spawn-stream";
-import { appendMessage, createConversation, deriveTitle, getConversation, readInstructions, saveMeta } from "./store";
-import { type ChatEvent, type ChatMeta, type ChatToolMode, type ChatWorkerSpec, READ_ONLY_TOOLS } from "./types";
+import { appendMessage, createConversation, deriveTitle, getConversation, readInstructions, readMessages, saveMeta } from "./store";
+import { type ChatEvent, type ChatKind, type ChatMeta, type ChatToolMode, type ChatWorkerSpec, READ_ONLY_TOOLS } from "./types";
 
 export const MAX_PROMPT_CHARS = 50_000;
-/** At most this many generations at once, so chat cannot starve the workers of the subscription's window. */
+/** At most this many generations at once, chat and workers together, so they cannot use up the subscription's window. */
 export const MAX_CONCURRENT_CHATS = 3;
+/** At most this many at once for one project, so one project cannot take every place and starve the others. */
+export const MAX_CHATS_PER_PROJECT = 2;
+/** A turn that has printed nothing for this long is stuck, and ends instead of holding its place until the ceiling. */
+export const IDLE_LIMIT_MS = 10 * 60_000;
+/** The most the cap can be raised to, whatever is asked. */
+export const HARD_MAX_CONCURRENT = 8;
 
 export interface ChatSendInput {
   conversation?: string;
@@ -32,6 +41,43 @@ export interface ChatRun {
   abort: () => void;
 }
 
+/** A chat turn that runs in the background. `events` is a view of it: `close` only stops watching, and only `abort` ends the turn. */
+export interface ChatBackgroundRun {
+  conversation: ChatMeta;
+  events: Subscription<ChatEvent>;
+  abort: () => void;
+  close: () => void;
+}
+
+/** What is generating now. */
+export interface ChatWorking {
+  /** ISO time the turn started. */
+  since: string;
+  /** The tool in use, or null. */
+  activity: string | null;
+}
+
+/** One generation that is running, whoever started it. */
+export interface RunningTurn {
+  conversation: string;
+  kind: ChatKind;
+  project: string | null;
+  title: string;
+  since: string;
+  activity: string | null;
+}
+
+interface ActiveTurn {
+  kind: ChatKind;
+  project: string | null;
+  title: string;
+  startedAt: number;
+  activity: string | null;
+  /** The tools still running, by id: a turn is busy while any one is, whichever others have finished. */
+  running: Map<string, string>;
+  abort: () => void;
+}
+
 export interface ChatServiceOptions {
   home: FactoryHome;
   login: ClaudeLoginReader;
@@ -42,6 +88,12 @@ export interface ChatServiceOptions {
   timeoutMs?: number;
   /** Where skills live. Without it no skill can be chosen. */
   skills?: SkillsContext;
+  /** How many turns may generate at once, chat and workers together. */
+  maxConcurrent?: number;
+  /** How many may generate at once for one project. */
+  maxPerProject?: number;
+  /** How long a turn may be silent before it is ended as stuck. */
+  idleMs?: number;
 }
 
 /** The arguments for one turn. Pure, so the choices that matter (resume, tools, instructions) can be tested without a process. */
@@ -71,13 +123,77 @@ export function buildChatArgs(opts: { prompt: string; resume: string | null; too
  * CLAUDE.md, skills, agents and commands the factory manages. It never uses an API key and never reads a credential.
  */
 export class ChatService {
-  private readonly active = new Set<string>();
+  /** Every generation in progress, whoever started it: this is the one place the caps are counted. */
+  private readonly active = new Map<string, ActiveTurn>();
+  /** The chats that run in the background. They belong to the server, so a closed tab or another page does not end them. */
+  private readonly runs = new BackgroundRuns<ChatEvent>({
+    merge: (prev, next) => (prev.type === "text" && next.type === "text" ? { type: "text", text: prev.text + next.text } : null),
+    describe: (e) => (e.type === "tool" ? (e.status === "running" ? e.name : null) : undefined),
+  });
   private readonly bin: string;
   private readonly spawn: ChatSpawn;
+  private readonly pids: PidRegistry;
 
   constructor(private readonly opts: ChatServiceOptions) {
     this.bin = opts.bin ?? "claude";
     this.spawn = opts.spawn ?? spawnStreaming;
+    this.pids = new PidRegistry(opts.home);
+  }
+
+  private get maxConcurrent(): number {
+    return Math.min(Math.max(1, this.opts.maxConcurrent ?? MAX_CONCURRENT_CHATS), HARD_MAX_CONCURRENT);
+  }
+
+  /** Every turn that is generating now, for the panel that lists and stops them. */
+  running(): RunningTurn[] {
+    return [...this.active.entries()].map(([conversation, t]) => ({ conversation, kind: t.kind, project: t.project, title: t.title, since: new Date(t.startedAt).toISOString(), activity: t.activity }));
+  }
+
+  /** What a chat is doing, or null when it is idle. */
+  working(id: string): ChatWorking | null {
+    const t = this.active.get(id);
+    return t ? { since: new Date(t.startedAt).toISOString(), activity: t.activity } : null;
+  }
+
+  /** The conversations that are generating now, by id. */
+  workingNow(): Record<string, ChatWorking> {
+    const out: Record<string, ChatWorking> = {};
+    for (const id of this.active.keys()) out[id] = this.working(id) as ChatWorking;
+    return out;
+  }
+
+  /** Watches the chat turn that is running for a conversation, from its first event. Null when it is idle. */
+  watch(id: string): Subscription<ChatEvent> | null {
+    return this.runs.subscribe(id);
+  }
+
+  /** Ends the turn that is running for a conversation, and the process behind it. Returns whether there was one. */
+  stop(id: string): boolean {
+    const t = this.active.get(id);
+    if (!t) return false;
+    t.abort();
+    return true;
+  }
+
+  /** Ends every turn. For shutdown: a process must not outlive the server that was paying attention to it. */
+  stopAll(): void {
+    for (const t of this.active.values()) t.abort();
+  }
+
+  /** Ends the processes an earlier server left running when it was killed hard. Run once at start. */
+  sweepOrphans(): Promise<number[]> {
+    return this.pids.sweep({ bin: this.bin });
+  }
+
+  /**
+   * Starts a chat turn that belongs to the server: it is read in the background whether or not anyone watches, so leaving the page does not
+   * end it. Everything that can be refused is refused here, so the caller can answer with a status before it streams.
+   */
+  async start(input: ChatSendInput): Promise<ChatBackgroundRun> {
+    const run = await this.send(input);
+    this.runs.start(run.conversation.id, run.events, run.abort);
+    const events = this.runs.subscribe(run.conversation.id) as Subscription<ChatEvent>;
+    return { conversation: run.conversation, events, abort: run.abort, close: events.close };
   }
 
   /**
@@ -92,7 +208,7 @@ export class ChatService {
 
     const meta = input.conversation ? await getConversation(home, input.conversation) : null;
     if (meta && this.active.has(meta.id)) throw new FactoryError("chat-busy", "This conversation is still answering");
-    if (this.active.size >= MAX_CONCURRENT_CHATS) throw new FactoryError("chat-busy", "Several answers are being written already. Try again in a moment");
+    this.assertRoom(meta ? meta.project : (input.worker ? null : (input.project ?? null)));
 
     const login = await this.opts.login.read();
     const env = this.opts.env ?? process.env;
@@ -111,8 +227,8 @@ export class ChatService {
     const tools = conversation.tools;
     const instructions = worker?.skipInstructions ? "" : await readInstructions(home);
 
-    this.active.add(conversation.id);
     const controller = new AbortController();
+    this.active.set(conversation.id, { kind: conversation.kind ?? "chat", project: conversation.project, title: conversation.title, startedAt: Date.now(), activity: null, running: new Map(), abort: () => controller.abort() });
     const args = buildChatArgs({ prompt, resume: conversation.session_id, tools, instructions, skill, worker });
     const state = { started: false };
     return {
@@ -122,8 +238,22 @@ export class ChatService {
         // Events nobody ever started reading never reach the cleanup at the end of the run, so the place is given back here.
         if (!state.started) this.active.delete(conversation.id);
       },
-      events: this.run({ conversation, prompt, skill, args, cwd, env: withoutApiEnv(env), signal: controller.signal, state, timeoutMs: worker?.timeoutMs ?? this.opts.timeoutMs }),
+      events: this.run({ conversation, prompt, skill, args, cwd, env: withoutApiEnv(env), signal: controller.signal, state, timeoutMs: worker?.timeoutMs ?? this.opts.timeoutMs, tools, instructions, worker }),
     };
+  }
+
+  /** Refuses a turn when the places are taken, and says which conversations hold them so the person can stop one. */
+  private assertRoom(project: string | null): void {
+    const named = (list: [string, ActiveTurn][]) => list.map(([, t]) => `"${t.title}"`).join(", ");
+    const all = [...this.active.entries()];
+    if (all.length >= this.maxConcurrent) {
+      throw new FactoryError("chat-busy", `${all.length} sessions are working already (${named(all)}). Stop one, or wait for one to finish`);
+    }
+    if (project !== null) {
+      const same = all.filter(([, t]) => t.project === project);
+      const limit = this.opts.maxPerProject ?? MAX_CHATS_PER_PROJECT;
+      if (same.length >= limit) throw new FactoryError("chat-busy", `${same.length} sessions are working in ${project} already (${named(same)}). Stop one, or wait for one to finish`);
+    }
   }
 
   /** A skill can only be run when the person could have picked it: it is in this project's folder or the global one, and installed. */
@@ -147,7 +277,7 @@ export class ChatService {
     return checkout;
   }
 
-  private async *run(job: { conversation: ChatMeta; prompt: string; skill: string | null; args: string[]; cwd: string; env: NodeJS.ProcessEnv; signal: AbortSignal; state: { started: boolean }; timeoutMs: number | undefined }): AsyncGenerator<ChatEvent> {
+  private async *run(job: { conversation: ChatMeta; prompt: string; skill: string | null; args: string[]; cwd: string; env: NodeJS.ProcessEnv; signal: AbortSignal; state: { started: boolean }; timeoutMs: number | undefined; tools: ChatToolMode; instructions: string; worker: ChatWorkerSpec | null }): AsyncGenerator<ChatEvent> {
     const { home } = this.opts;
     const { conversation: meta } = job;
     job.state.started = true;
@@ -165,63 +295,112 @@ export class ChatService {
     let cost = 0;
     let errorSent = false;
     let finished = false;
+    let lost = false;
+    let pidOfRun: number | null = null;
+    const pidWrites: Promise<void>[] = [];
+    let resumed = meta.session_id !== null;
+    const idleMs = this.opts.idleMs ?? IDLE_LIMIT_MS;
 
     try {
+      // What was said before this message, read before it is stored: it is what a fresh session is given if the old one is gone.
+      const before = resumed ? await readMessages(home, meta.id).catch(() => []) : [];
       await appendMessage(home, meta.id, { role: "user", text: job.prompt, at: new Date().toISOString(), ...(job.skill ? { skill: job.skill } : {}) });
       yield { type: "session", conversation: meta.id, session_id: sessionId };
 
-      const finish = this.spawn(this.bin, job.args, {
-        cwd: job.cwd,
-        env: job.env,
-        signal: job.signal,
-        timeoutMs: job.timeoutMs,
-        onLine: (line) => {
-          for (const e of parser.parse(line)) {
-            if (e.type === "session") {
-              if (e.session_id) sessionId = e.session_id;
-              continue; // already told the browser, with the conversation's own id
+      let args = job.args;
+      let result: Awaited<ReturnType<ChatSpawn>> | null = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        over = false;
+        lost = false;
+        this.active.get(meta.id)?.running.clear();
+        const finish = this.spawn(this.bin, args, {
+          cwd: job.cwd,
+          env: job.env,
+          signal: job.signal,
+          timeoutMs: job.timeoutMs,
+          idleMs,
+          busy: () => (this.active.get(meta.id)?.running.size ?? 0) > 0,
+          onPid: (pid) => {
+            pidWrites.push(this.pids.add({ pid, at: Date.now(), conversation: meta.id }));
+            pidOfRun = pid;
+          },
+          onLine: (line) => {
+            for (const e of parser.parse(line)) {
+              if (e.type === "session") {
+                if (e.session_id) sessionId = e.session_id;
+                continue; // already told the browser, with the conversation's own id
+              }
+              if (e.type === "tool") {
+                const turn = this.active.get(meta.id);
+                if (turn) {
+                  if (e.status === "running") turn.running.set(e.id, e.name);
+                  else turn.running.delete(e.id);
+                  turn.activity = [...turn.running.values()].at(-1) ?? null;
+                }
+              }
+              if (e.type === "text") answer += e.text;
+              if (e.type === "done") {
+                cost = e.cost_usd ?? 0;
+                finished = true;
+              }
+              if (e.type === "error") {
+                // The session is gone: it is not an error for the person, the turn is run again from the saved words below.
+                if (resumed && attempt === 0 && LOST_SESSION.test(e.message)) {
+                  lost = true;
+                  continue;
+                }
+                errorSent = true;
+                push({ ...e, message: friendly(e.message, resumed) });
+                continue;
+              }
+              push(e);
             }
-            if (e.type === "text") answer += e.text;
-            if (e.type === "done") {
-              cost = e.cost_usd ?? 0;
-              finished = true;
-            }
-            if (e.type === "error") {
-              errorSent = true;
-              push({ ...e, message: friendly(e.message, meta.session_id !== null) });
-              continue;
-            }
-            push(e);
-          }
-        },
-      }).finally(() => {
-        over = true;
-        wake?.();
-      });
-
-      for (;;) {
-        const next = queue.shift();
-        if (next) {
-          yield next;
-          continue;
-        }
-        if (over) break;
-        await new Promise<void>((resolve) => {
-          wake = resolve;
+          },
+        }).finally(() => {
+          over = true;
+          wake?.();
+          if (pidOfRun !== null) pidWrites.push(this.pids.remove(pidOfRun));
+          pidOfRun = null;
         });
-        wake = null;
+
+        for (;;) {
+          const next = queue.shift();
+          if (next) {
+            yield next;
+            continue;
+          }
+          if (over) break;
+          await new Promise<void>((resolve) => {
+            wake = resolve;
+          });
+          wake = null;
+        }
+        result = await finish;
+        const staleSession = resumed && attempt === 0 && !finished && result.ended === null && (lost || LOST_SESSION.test(result.stderr));
+        if (!staleSession) break;
+        // Claude Code no longer has the session (it cleans old ones). Start a fresh one, told what was said, so the person is not sent away.
+        resumed = false;
+        sessionId = null;
+        args = buildChatArgs({ prompt: seededPrompt(before, job.prompt), resume: null, tools: job.tools, instructions: job.instructions, skill: job.skill, worker: job.worker });
+        yield { type: "status", status: "continuing from the saved transcript" };
       }
-      const result = await finish;
+      if (result === null) return;
 
       // An error line from Claude Code was already passed on. Anything else that ended the turn badly is said here.
       let note: string | null = null;
       if (result.ended === "timeout") note = "The answer took too long and was stopped";
+      else if (result.ended === "idle") note = "Claude stopped answering for too long, so the turn was ended. Send the message again";
       else if (result.ended === "overflow") note = "The answer grew too large and was stopped";
-      else if (result.ended === null && !finished && !errorSent) note = failureText(result.code, result.stderr, meta.session_id !== null);
+      else if (result.ended === null && !finished && !errorSent) note = failureText(result.code, result.stderr, resumed);
       if (note !== null) yield { type: "error", code: "chat-failed", message: note };
     } finally {
-      this.active.delete(meta.id);
-      await this.record(meta, job.prompt, answer, sessionId, cost);
+      // Kept busy until the words are on disk: a page that sees the turn end and reads the conversation must find the answer there.
+      try {
+        await Promise.all(pidWrites);
+        await this.record(meta, job.prompt, answer, sessionId, cost);
+      } finally {
+        this.active.delete(meta.id);
+      }
     }
   }
 

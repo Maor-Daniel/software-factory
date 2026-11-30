@@ -14,6 +14,7 @@ let base: string;
 let fake: FakeClaude;
 let app: ReturnType<typeof createApp>;
 let signedIn = SIGNED_IN;
+let chatService: ChatService;
 
 beforeEach(async () => {
   signedIn = SIGNED_IN;
@@ -23,13 +24,18 @@ beforeEach(async () => {
   const login = new ClaudeLoginReader({ env: {}, cacheMs: 0, exec: async () => ({ code: 0, stdout: signedIn, stderr: "" }) });
   const skills = { home, globalDir: path.join(base, "claude", "skills") };
   const chat = new ChatService({ home, login, bin: fake.bin, env: fake.env, skills });
+  chatService = chat;
   app = createApp({ home, token: TOKEN, allowedHosts: [HOST], claude: { configDir: path.join(base, "claude"), login }, globalSkillsDir: skills.globalDir, chat, supervisorStatus: () => null });
 });
 afterEach(async () => {
+  // Turns belong to the server and go on without a page: end them, and wait, before the folder they write to is removed.
+  chatService.stopAll();
+  for (let i = 0; i < 200 && chatService.running().length > 0; i++) await new Promise((r) => setTimeout(r, 10));
   await rm(base, { recursive: true, force: true });
 });
 
 const headers = (extra: Record<string, string> = {}) => ({ host: HOST, authorization: `Bearer ${TOKEN}`, "content-type": "application/json", ...extra });
+const call = (method: string, url: string, body?: unknown) => app.request(url, { method, headers: headers(), ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
 const post = (body: unknown, init: RequestInit = {}) => app.request("/api/chat", { method: "POST", headers: headers(), body: typeof body === "string" ? body : JSON.stringify(body), ...init });
 
 /** The events of a finished SSE response, in order. */
@@ -119,27 +125,54 @@ describe("POST /api/chat", () => {
     controller.abort();
   });
 
-  it("ends the process when the page goes away mid answer", async () => {
+  it("keeps the process going when the page goes away mid answer, and ends it on Stop", async () => {
     await writeFile(path.join(fake.dir, "slow"), "");
     const res = await post({ prompt: "long" });
     const reader = res.body!.getReader();
     // Wait until the text started, so the process is surely running.
     let seen = "";
     while (!seen.includes("event: text")) seen += new TextDecoder().decode((await reader.read()).value);
+    const id = /"conversation":"([0-9a-f-]{36})"/.exec(seen)?.[1] as string;
     const pid = Number((await readFile(path.join(fake.dir, "pid"), "utf8")).trim());
-    expect(() => process.kill(pid, 0)).not.toThrow();
-    await reader.cancel();
-    const deadline = Date.now() + 5000;
-    const gone = () => {
+    const alive = () => {
       try {
         process.kill(pid, 0);
-        return false;
-      } catch {
         return true;
+      } catch {
+        return false;
       }
     };
-    while (!gone() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
-    expect(gone()).toBe(true);
+    await reader.cancel();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(alive()).toBe(true);
+
+    // It shows as working, and a page that comes back is given the turn from its start.
+    const list = (await (await call("GET", "/api/chat/conversations")).json()) as { conversations: { id: string }[] };
+    expect(list.conversations[0]).toMatchObject({ id, working: { activity: null } });
+    expect(await (await call("GET", "/api/working")).json()).toMatchObject({ working: [{ conversation: id, kind: "chat" }] });
+    const again = await call("GET", `/api/chat/conversations/${id}/events`);
+    expect(again.status).toBe(200);
+    const text = await again.body!.getReader().read();
+    expect(new TextDecoder().decode(text.value)).toContain("event: session");
+
+    // A conversation that is working cannot be deleted.
+    expect((await call("DELETE", `/api/chat/conversations/${id}`)).status).toBe(409);
+
+    expect(await (await call("POST", `/api/chat/conversations/${id}/stop`)).json()).toEqual({ stopped: true });
+    const deadline = Date.now() + 5000;
+    while (alive() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    expect(alive()).toBe(false);
+    for (let i = 0; i < 100 && chatService.working(id) !== null; i++) await new Promise((r) => setTimeout(r, 20));
+    const idle = await call("GET", `/api/chat/conversations/${id}/events`);
+    expect(idle.status).toBe(204);
+    expect(await (await call("GET", "/api/working")).json()).toEqual({ working: [] });
+  });
+
+  it("stops everything at once", async () => {
+    await writeFile(path.join(fake.dir, "slow"), "");
+    await post({ prompt: "one" });
+    await post({ prompt: "two" });
+    expect(await (await call("POST", "/api/working/stop-all")).json()).toEqual({ stopped: 2 });
   });
 });
 

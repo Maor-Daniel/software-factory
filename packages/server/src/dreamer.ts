@@ -8,8 +8,8 @@ import {
   saveDreamerPrompt,
 } from "@factory/core";
 import type { Context, Hono } from "hono";
-import { streamSSE } from "hono/streaming";
 import { z } from "zod";
+import { viewTurn } from "./view-run";
 
 export interface DreamerRoutesOptions {
   home: FactoryHome;
@@ -31,7 +31,7 @@ async function jsonBody<S extends z.ZodType>(c: Context, schema: S): Promise<z.o
 export function registerDreamerRoutes(app: Hono, opts: DreamerRoutesOptions): void {
   const { home, dreamer } = opts;
 
-  app.get("/api/dreams", async (c) => c.json({ dreams: await dreamer.list() }));
+  app.get("/api/dreams", async (c) => c.json({ dreams: await dreamer.list(), working: dreamer.workingNow() }));
   app.post("/api/dreams", async (c) => {
     await jsonBody(c, z.object({}).strict());
     return c.json(await dreamer.create(), 201);
@@ -58,18 +58,23 @@ export function registerDreamerRoutes(app: Hono, opts: DreamerRoutesOptions): vo
   app.post("/api/dreams/:id/turn", async (c) => {
     // Everything that can be refused is refused here, with a proper status, before a stream starts.
     const run = await dreamer.turn(c.req.param("id"), await jsonBody(c, TurnBody));
-    return streamSSE(c, async (stream) => {
-      // A closed tab ends the generation and the process behind it.
-      stream.onAbort(() => run.abort());
-      try {
-        for await (const event of run.events) {
-          if (stream.aborted) break;
-          await stream.writeSSE({ event: event.type, data: JSON.stringify(event) });
-        }
-      } finally {
-        run.abort();
-      }
-    });
+    // The turn belongs to the server: this stream is only a view of it. A closed tab or another page ends the view, never the work.
+    return viewTurn(c, run.events);
+  });
+
+  // The turn that is running for a dream, from its first event, for a page that was closed or reloaded meanwhile. 204 when it is idle.
+  app.get("/api/dreams/:id/events", async (c) => {
+    const id = c.req.param("id");
+    await dreamer.get(id);
+    const events = dreamer.watch(id);
+    return events === null ? c.body(null, 204) : viewTurn(c, events);
+  });
+
+  // The only way to end a turn by hand. It ends the process behind it too.
+  app.post("/api/dreams/:id/stop", async (c) => {
+    const id = c.req.param("id");
+    await dreamer.get(id);
+    return c.json({ stopped: dreamer.stop(id) });
   });
 
   app.post("/api/dreams/:id/promote", async (c) => {

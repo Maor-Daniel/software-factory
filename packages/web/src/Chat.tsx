@@ -1,9 +1,13 @@
-import type { ChatEvent, ChatMessage, ChatMeta, ChatSkill, Project } from "@factory/core";
+import type { ChatEvent, ChatMessage, ChatMeta, ChatSkill, ChatWorking, Project } from "@factory/core";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, postStream, send } from "./api";
-import { type ChatView, EMPTY_VIEW, TOOL_CHOICES, type ToolChoice, applyEvent, costText, endTurn, fromStored, matchSkills, nearBottom, slashQuery, startTurn, toolLabel } from "./chat-ui";
+import { api, getStream, postStream, send } from "./api";
+import { type ChatView, EMPTY_VIEW, TOOL_CHOICES, type ToolChoice, applyEvent, costText, endTurn, fromStored, matchSkills, nearBottom, resumeTurn, slashQuery, startTurn, toolLabel } from "./chat-ui";
 import { Markdown, MarkdownEditor } from "./MarkdownView";
 import { errorMessage } from "./skills-ui";
+import { WorkingBanner } from "./WorkingBanner";
+
+/** A conversation as the list gives it: with what it is doing now, when it is generating. */
+type Listed = ChatMeta & { working?: ChatWorking | null };
 
 interface ProjectsResponse {
   projects: Project[];
@@ -22,7 +26,7 @@ interface ChatProps {
 }
 
 export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps = {}) {
-  const [conversations, setConversations] = useState<ChatMeta[]>([]);
+  const [conversations, setConversations] = useState<Listed[]>([]);
   const [view, setView] = useState<ChatView>(EMPTY_VIEW);
   const [draft, setDraft] = useState("");
   const [projects, setProjects] = useState<string[]>([]);
@@ -38,8 +42,14 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
   const [highlight, setHighlight] = useState(0);
   const [problem, setProblem] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
-  const [deleting, setDeleting] = useState<ChatMeta | null>(null);
+  const [deleting, setDeleting] = useState<Listed | null>(null);
+  // The view of the turn this page is reading. Closing it never stops the work: the server owns that, and only Stop ends it.
   const abort = useRef<AbortController | null>(null);
+  const stopped = useRef(false);
+  const [stopping, setStopping] = useState(false);
+  // When the turn on screen began, for the banner. The server's time when it is known, else the moment this page started it.
+  const [since, setSince] = useState(() => Date.now());
+  const [activity, setActivity] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   // Words arrive far faster than a screen can use them. They are gathered here and shown once per frame.
@@ -48,7 +58,7 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
 
   const loadList = useCallback(async () => {
     try {
-      setConversations((await api<{ conversations: ChatMeta[] }>("/api/chat/conversations")).conversations);
+      setConversations((await api<{ conversations: Listed[] }>("/api/chat/conversations")).conversations);
     } catch (err) {
       setProblem(errorMessage(err));
     }
@@ -67,6 +77,14 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
       if (frame.current !== null) cancelAnimationFrame(frame.current);
     };
   }, [loadList]);
+
+  // Sessions that go on while this page is elsewhere: keep the markers in the list fresh until none is left.
+  const anyWorking = conversations.some((c) => c.working);
+  useEffect(() => {
+    if (!anyWorking) return;
+    const t = setInterval(() => void loadList(), 3000);
+    return () => clearInterval(t);
+  }, [anyWorking, loadList]);
 
   const skillProject = meta ? meta.project : project || null;
   useEffect(() => {
@@ -107,11 +125,67 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
     setProblem(null);
     if (workspace !== undefined && conversationId !== id) onNavigate?.(id);
     try {
-      const got = await api<{ conversation: ChatMeta; messages: ChatMessage[] }>(`/api/chat/conversations/${encodeURIComponent(id)}`);
+      const got = await api<{ conversation: ChatMeta; working: ChatWorking | null; messages: ChatMessage[] }>(`/api/chat/conversations/${encodeURIComponent(id)}`);
       stick.current = true;
       setMeta(got.conversation);
       setView(fromStored(id, got.messages));
+      // It was started before this page was opened (another page, a reload, another tab): watch it from its first event.
+      if (got.working) {
+        setSince(Date.parse(got.working.since));
+        setActivity(got.working.activity);
+        setView((v) => resumeTurn(v));
+        void follow(id);
+      }
     } catch (err) {
+      setProblem(errorMessage(err));
+    }
+  }
+
+  /** Reads the turn that is running for a conversation into the page, from its first event. Ending the read leaves the turn alone. */
+  async function follow(id: string) {
+    const controller = new AbortController();
+    abort.current = controller;
+    stopped.current = false;
+    let finished = false;
+    try {
+      const opened = await getStream(
+        `/api/chat/conversations/${encodeURIComponent(id)}/events`,
+        (m) => {
+          if (!EVENTS.has(m.event)) return;
+          const event = JSON.parse(m.data) as ChatEvent;
+          if (event.type === "done" || event.type === "error") finished = true;
+          if (event.type === "tool") setActivity(event.status === "running" ? event.name : null);
+          queue(event);
+        },
+        controller.signal,
+      );
+      flush();
+      if (opened === false) {
+        // It finished between the page loading and this read: what it said is on disk now.
+        const got = await api<{ conversation: ChatMeta; messages: ChatMessage[] }>(`/api/chat/conversations/${encodeURIComponent(id)}`);
+        setMeta(got.conversation);
+        setView(fromStored(id, got.messages));
+      } else if (!finished) setView((v) => endTurn(v, stopped.current ? null : "The connection ended before the answer was complete"));
+    } catch (err) {
+      flush();
+      if (controller.signal.aborted) setView((v) => endTurn(v, null));
+      else setView((v) => endTurn(v, errorMessage(err)));
+    } finally {
+      if (abort.current === controller) abort.current = null;
+      setStopping(false);
+      void loadList();
+    }
+  }
+
+  /** The only way to end a turn by hand: it ends the process on the server too. */
+  async function stop() {
+    if (view.conversation === null) return;
+    stopped.current = true;
+    setStopping(true);
+    try {
+      await send("POST", `/api/chat/conversations/${encodeURIComponent(view.conversation)}/stop`);
+    } catch (err) {
+      setStopping(false);
       setProblem(errorMessage(err));
     }
   }
@@ -149,6 +223,9 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
     stick.current = true;
     const controller = new AbortController();
     abort.current = controller;
+    stopped.current = false;
+    setSince(Date.now());
+    setActivity(null);
     setView((v) => startTurn(v, prompt, chosen?.name ?? null));
     let finished = false;
     let started: string | null = null;
@@ -161,11 +238,16 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
           const event = JSON.parse(m.data) as ChatEvent;
           if (event.type === "done" || event.type === "error") finished = true;
           if (event.type === "session") started = event.conversation;
+          if (event.type === "tool") setActivity(event.status === "running" ? event.name : null);
           queue(event);
         },
         controller.signal,
       );
-      if (!finished) queue({ type: "error", code: "chat-failed", message: "The connection ended before the answer was complete" });
+      if (!finished && !stopped.current) queue({ type: "error", code: "chat-failed", message: "The connection ended before the answer was complete" });
+      else if (!finished) {
+        flush();
+        setView((v) => endTurn(v, null));
+      }
     } catch (err) {
       if (controller.signal.aborted) {
         flush();
@@ -183,6 +265,7 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
       }
     } finally {
       if (abort.current === controller) abort.current = null;
+      setStopping(false);
       void loadList();
       if (started !== null && onNavigate) onNavigate(started);
       if (started !== null && meta?.id !== started) {
@@ -191,7 +274,7 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
     }
   }
 
-  async function remove(c: ChatMeta) {
+  async function remove(c: Listed) {
     try {
       await send("DELETE", `/api/chat/conversations/${encodeURIComponent(c.id)}`);
       if (view.conversation === c.id) fresh();
@@ -257,9 +340,10 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
               <li key={c.id}>
                 <div className="flex w-full min-w-0 items-center justify-between gap-1">
                   <button type="button" className={`min-w-0 flex-1 truncate text-left ${view.conversation === c.id ? "menu-active" : ""}`} aria-current={view.conversation === c.id ? "true" : undefined} onClick={() => void open(c.id)} title={c.title}>
+                    {c.working ? <span className="loading loading-spinner loading-xs mr-1 align-middle text-primary" role="img" aria-label="Working" title="Working" /> : null}
                     {c.title}
                   </button>
-                  <button type="button" className="btn btn-ghost btn-xs" aria-label={`Delete ${c.title}`} onClick={() => setDeleting(c)}>
+                  <button type="button" className="btn btn-ghost btn-xs" aria-label={`Delete ${c.title}`} disabled={Boolean(c.working)} title={c.working ? "Stop it first" : undefined} onClick={() => setDeleting(c)}>
                     ✕
                   </button>
                 </div>
@@ -289,6 +373,7 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
           </div>
 
           <div className="space-y-2 border-t border-base-300 p-3">
+            {view.busy ? <WorkingBanner since={since} activity={activity} stopping={stopping} /> : null}
             {view.limit ? (
               <div role="status" className="alert alert-warning py-2 text-sm">
                 {view.limit}
@@ -419,7 +504,7 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
                 }}
               />
               {view.busy ? (
-                <button type="button" className="btn btn-outline" onClick={() => abort.current?.abort()}>
+                <button type="button" className="btn btn-outline" disabled={stopping} onClick={() => void stop()}>
                   Stop
                 </button>
               ) : (

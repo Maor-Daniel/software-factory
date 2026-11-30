@@ -3,6 +3,7 @@ import {
   type ChatService,
   type FactoryHome,
   type SkillsContext,
+  FactoryError,
   deleteConversation,
   getConversation,
   listChatSkills,
@@ -12,8 +13,8 @@ import {
   writeInstructions,
 } from "@factory/core";
 import type { Context, Hono } from "hono";
-import { streamSSE } from "hono/streaming";
 import { z } from "zod";
+import { viewTurn } from "./view-run";
 
 export interface ChatRoutesOptions {
   home: FactoryHome;
@@ -47,19 +48,24 @@ export function registerChatRoutes(app: Hono, opts: ChatRoutesOptions): void {
 
   app.post("/api/chat", async (c) => {
     // Everything that can be refused is refused here, with a proper status, before a stream starts.
-    const run = await chat.send(await jsonBody(c, SendBody));
-    return streamSSE(c, async (stream) => {
-      // A closed tab ends the generation. Otherwise it would go on, and be paid for, with nobody reading it.
-      stream.onAbort(() => run.abort());
-      try {
-        for await (const event of run.events) {
-          if (stream.aborted) break;
-          await stream.writeSSE({ event: event.type, data: JSON.stringify(event) });
-        }
-      } finally {
-        run.abort();
-      }
-    });
+    const run = await chat.start(await jsonBody(c, SendBody));
+    // The turn belongs to the server: this stream is only a view of it. A closed tab or another page ends the view, never the work.
+    return viewTurn(c, run.events);
+  });
+
+  // The turn that is running for a conversation, from its first event, for a page that was closed or reloaded meanwhile. 204 when it is idle.
+  app.get("/api/chat/conversations/:id/events", async (c) => {
+    const id = c.req.param("id");
+    await getConversation(home, id);
+    const events = chat.watch(id);
+    return events === null ? c.body(null, 204) : viewTurn(c, events);
+  });
+
+  // The only way to end a turn by hand. It ends the process behind it too.
+  app.post("/api/chat/conversations/:id/stop", async (c) => {
+    const id = c.req.param("id");
+    await getConversation(home, id);
+    return c.json({ stopped: chat.stop(id) });
   });
 
   // The skills a message can be run with in a project (or with no project), for the picker.
@@ -68,13 +74,19 @@ export function registerChatRoutes(app: Hono, opts: ChatRoutesOptions): void {
     return c.json({ skills: await listChatSkills(skills, project === undefined || project === "" ? null : project) });
   });
 
-  app.get("/api/chat/conversations", async (c) => c.json({ conversations: (await listConversations(home)).filter((m) => (m.kind ?? "chat") === "chat") }));
+  app.get("/api/chat/conversations", async (c) => {
+    const working = chat.workingNow();
+    const conversations = (await listConversations(home)).filter((m) => (m.kind ?? "chat") === "chat");
+    return c.json({ conversations: conversations.map((m) => ({ ...m, working: working[m.id] ?? null })) });
+  });
   app.get("/api/chat/conversations/:id", async (c) => {
     const id = c.req.param("id");
-    return c.json({ conversation: await getConversation(home, id), messages: await readMessages(home, id) });
+    return c.json({ conversation: await getConversation(home, id), working: chat.working(id), messages: await readMessages(home, id) });
   });
   app.delete("/api/chat/conversations/:id", async (c) => {
-    await deleteConversation(home, c.req.param("id"));
+    const id = c.req.param("id");
+    if (chat.working(id) !== null) throw new FactoryError("chat-busy", "This conversation is still answering. Stop it first");
+    await deleteConversation(home, id);
     return c.json({ ok: true });
   });
 
