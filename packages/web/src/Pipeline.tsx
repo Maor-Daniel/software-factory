@@ -302,6 +302,7 @@ function ItemCard({ item, onOpen }: { item: ItemSummary; onOpen(): void }) {
         )}
         {item.stopped && attention?.kind !== "reopen" ? <span className="badge badge-sm badge-soft badge-error">Stopped</span> : null}
         {pr ? <span className="badge badge-sm badge-ghost">PR</span> : null}
+        {item.program ? <span className="badge badge-sm badge-ghost" title="Launched from a program">Program: {item.program.chunk}</span> : null}
       </div>
       {s?.detail ? <div className="mt-2 line-clamp-2 text-xs opacity-70">{s.detail}</div> : null}
     </button>

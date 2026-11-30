@@ -38,6 +38,7 @@ import {
   type PipelineEvent,
   PipelineService,
   DreamerService,
+  ProgramService,
   PresentationService,
   ProjectGateSetup,
   STAGE_IDS,
@@ -68,6 +69,7 @@ import {
   fixSkillSecurity,
   getAccountItemSecurity,
   getSkillSecurity,
+  reviewAllAgentsSecurity,
   reviewAllSkillsSecurity,
   reviewAccountItemSecurity,
   reviewSkillSecurity,
@@ -117,6 +119,7 @@ import type { Redeployer } from "./redeploy";
 import { registerSystemRoutes } from "./system";
 import { registerChatRoutes } from "./chats";
 import { registerInterviewRoutes } from "./interviews";
+import { registerProgramRoutes } from "./programs";
 import { registerWorkerRoutes } from "./workers";
 import { registerWorkspaceRoutes } from "./workspace";
 import { serveWeb } from "./static";
@@ -172,6 +175,8 @@ export interface AppOptions {
   chats?: ChatService;
   /** Plans a presentation with the person, a few questions at a time. Defaults to Claude Code on this machine. Tests give one with a stand-in. */
   interviews?: InterviewService;
+  /** Big changes broken into connected chunks, each launched as an ordinary item. Defaults to Claude Code on this machine for planning. */
+  programs?: ProgramService;
   version?: string;
   /** Redeploys the checkout the server runs from. Only a server started from a checkout has one. */
   redeployer?: Redeployer;
@@ -217,6 +222,10 @@ const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503 | 504>> = {
   "interview-not-found": 404,
   "interview-conflict": 409,
   "interview-unavailable": 503,
+  "program-not-found": 404,
+  "program-invalid": 409,
+  "program-conflict": 409,
+  "program-unavailable": 503,
   "chat-busy": 409,
   "presentation-not-found": 404,
   "presentation-blocked": 409,
@@ -348,13 +357,19 @@ export function createApp(opts: AppOptions): Hono {
   const hub = opts.hub ?? new EventHub();
   const ctx: SkillsContext = { home, globalDir: opts.globalSkillsDir ?? defaultGlobalSkillsDir() };
   const runner = opts.runner ?? new FirstmateRunner({ home });
+  // Made after the pipeline it launches items through. The pipeline tells it when a slot frees up.
+  let programs: ProgramService | undefined;
   const pipeline =
     opts.pipeline ??
     new PipelineService({
       home,
       runner,
       globalSkillsDir: ctx.globalDir,
-      publish: (e: PipelineEvent) => hub.publish({ type: e.type, data: e.data }),
+      publish: (e: PipelineEvent) => {
+        hub.publish({ type: e.type, data: e.data });
+        // A worker that finished frees a slot, so the next queued chunk of a program can start.
+        if (e.type === "item.updated") void programs?.tick().catch(() => undefined);
+      },
     });
   const activity = opts.activity ?? new ActivityService({ home, github: new GithubClient(), publish: (e) => hub.publish({ type: e.type, data: e.data }) });
   const changes = opts.changes ?? new ChangesService({ home, github: new GithubClient(), publish: (e) => hub.publish({ type: e.type, data: e.data }) });
@@ -382,6 +397,7 @@ export function createApp(opts: AppOptions): Hono {
   const interviews =
     opts.interviews ??
     new InterviewService({ home, account, globalSkillsDir: ctx.globalDir, workers, publish: (e) => hub.publish({ type: e.type, data: e.data }) });
+  const programService = (programs = opts.programs ?? new ProgramService({ home, pipeline, publish: (e) => hub.publish({ type: e.type, data: e.data }) }));
   const app = new Hono();
 
   app.use("*", securityHeaders());
@@ -525,6 +541,7 @@ export function createApp(opts: AppOptions): Hono {
   registerWorkerRoutes(app, { workers });
   registerChatRoutes(app, { chats });
   registerInterviewRoutes(app, { interviews });
+  registerProgramRoutes(app, { programs: programService });
   const chatService = opts.chat ?? new FactoryChatService({ home, login: claude.login, skills: ctx });
   registerFactoryChatRoutes(app, { home, skills: ctx, chat: chatService });
   registerFileRoutes(app, { home, changes: chatService.approvals.changes, opener: opts.openFile });
@@ -798,6 +815,7 @@ export function createApp(opts: AppOptions): Hono {
     const { id } = await body(c, AccountIdBody);
     return c.json(await reviewOnce(async () => reviewAccountItemSecurity(account, id, await securityDeps(c))));
   });
+  app.post("/api/claude/security-review-all", async (c) => c.json({ results: await reviewOnce(async () => reviewAllAgentsSecurity(account, await securityDeps(c))) }));
   app.post("/api/claude/item/security-fix", async (c) => {
     const { id } = await body(c, AccountIdBody);
     return c.json(await reviewOnce(async () => fixAccountItemSecurity(account, id, await securityDeps(c))));

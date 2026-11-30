@@ -62,6 +62,7 @@ export interface NewItem {
   idea: string;
   references?: string[];
   skills?: string[];
+  program?: WorkItem["program"];
 }
 
 /** Create a work item. The Brief stage is the user writing the item, so it is done from the start. */
@@ -85,6 +86,7 @@ export async function createItem(home: FactoryHome, input: NewItem): Promise<Wor
     idea: input.idea,
     references: refs,
     skills: input.skills ?? [],
+    ...(input.program ? { program: input.program } : {}),
     created_at: new Date().toISOString(),
   });
   await atomicWrite(path.join(itemDir(home, item), "item.yaml"), stringify(item));

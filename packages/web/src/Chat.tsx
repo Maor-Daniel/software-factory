@@ -1,6 +1,6 @@
 import type { ApprovalView, ChatEvent, ChatMeta, ChatSkill, ChatWorking, FactoryChatMessage, Project } from "@factory/core";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, getStream, postStream, send } from "./api";
+import { ApiError, api, getStream, postStream, send } from "./api";
 import { ApprovalCard } from "./ApprovalCard";
 import { type ChatView, EMPTY_VIEW, TOOL_CHOICES, type ToolChoice, applyEvent, costText, endTurn, fromStored, matchSkills, nearBottom, resumeTurn, slashQuery, startTurn, toolChoicesFor, toolLabel, waitingCount, withPending } from "./factory-chat-ui";
 import { FilePicker } from "./FilePicker";
@@ -159,7 +159,13 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
         void follow(id);
       }
     } catch (err) {
-      setProblem(errorMessage(err));
+      if (err instanceof ApiError && err.code === "chat-not-found") {
+        // The address names a conversation that is gone: fall back to a new chat instead of a dead page.
+        setMeta(null);
+        setView(EMPTY_VIEW);
+        onNavigate?.(null);
+        setProblem("That conversation is gone. Send a message to start a new one.");
+      } else setProblem(errorMessage(err));
     }
   }
 
@@ -293,7 +299,13 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
         setDraft(prompt);
         setSkill(chosen);
         setFiles(attached);
-        setProblem(errorMessage(err));
+        if (err instanceof ApiError && err.code === "chat-not-found" && view.conversation) {
+          // ponytail: stale conversation id (deleted or other home); drop it so the kept draft starts a new chat.
+          setMeta(null);
+          setView((v) => ({ ...v, conversation: null }));
+          onNavigate?.(null);
+          setProblem("That conversation is gone. Your message is kept, send it to start a new one.");
+        } else setProblem(errorMessage(err));
       }
     } finally {
       if (abort.current === controller) abort.current = null;

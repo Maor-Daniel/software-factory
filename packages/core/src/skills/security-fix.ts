@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { AccountContext } from "../claude/paths";
-import { saveAccountItem } from "../claude/items";
+import { accountInventory, saveAccountItem } from "../claude/items";
 import { FactoryError } from "../errors";
 import { writeSkillFile } from "./author";
 import { askClaudeJson } from "./claude-json";
@@ -166,6 +166,29 @@ export async function reviewAllSkillsSecurity(ctx: SkillsContext, deps: Security
     } catch (err) {
       if (deps.signal?.aborted) break;
       out.push({ scope: row.scope, name: row.name, state: null, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  return out;
+}
+
+export interface ReviewAllAgentsEntry {
+  id: string;
+  name: string;
+  /** Null when this agent file could not be reviewed; `error` says why. */
+  state: SecurityState | null;
+  error: string | null;
+}
+
+/** The same for every agent file the account holds or the factory keeps: one model call each, a failure is reported and the rest go on. */
+export async function reviewAllAgentsSecurity(account: AccountContext, deps: SecurityDeps = {}): Promise<ReviewAllAgentsEntry[]> {
+  const out: ReviewAllAgentsEntry[] = [];
+  for (const row of (await accountInventory(account)).rows.filter((r) => r.kind === "agent")) {
+    if (deps.signal?.aborted) break;
+    try {
+      out.push({ id: row.id, name: row.name, state: await reviewAccountItemSecurity(account, row.id, deps), error: null });
+    } catch (err) {
+      if (deps.signal?.aborted) break;
+      out.push({ id: row.id, name: row.name, state: null, error: err instanceof Error ? err.message : String(err) });
     }
   }
   return out;

@@ -2,6 +2,7 @@ import type { Board, ItemView, ScreenDialog, StageId } from "@factory/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api, send } from "./api";
 import { CodeText } from "./CodeText";
+import { workspaceHref } from "./route";
 import { EnableRealWorkersDialog } from "./EnableRealWorkersDialog";
 import { GatePanel } from "./GatePanel";
 import { Markdown } from "./MarkdownView";
@@ -266,6 +267,11 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
               </h2>
               <div className="mt-1 flex flex-wrap items-center gap-2 text-sm">
                 {view ? <span className="badge badge-ghost">{view.item.project}</span> : null}
+                {view?.item.program ? (
+                  <a className="badge badge-soft badge-info" href={workspaceHref(view.item.project, "programs", view.item.program.id)}>
+                    Program chunk {view.item.program.chunk}
+                  </a>
+                ) : null}
                 {cur && current ? <span className={`badge ${STATUS[cur.status].cls}`}>{STAGE_TITLE[current]}: {STATUS[cur.status].text}</span> : null}
                 {state && current === null ? <span className="badge badge-soft badge-success">Merged</span> : null}
                 {state && state.round > 1 ? <span className="badge badge-soft badge-info">Round {state.round}</span> : null}

@@ -279,7 +279,13 @@ export class InterviewService {
   }
 
   private async guard(id: string): Promise<Interview> {
-    const iv = await findInterview(this.deps.home, id);
+    let iv = await findInterview(this.deps.home, id);
+    // A turn writes its result before it leaves `active`, so an interview that is no longer thinking can still be finishing for a moment. Wait for that, instead of refusing a caller who saw it settle.
+    const finishing = iv.status === "thinking" ? undefined : this.active.get(id);
+    if (finishing) {
+      await finishing.done;
+      iv = await findInterview(this.deps.home, id);
+    }
     if (iv.status === "thinking" || this.active.has(id)) throw new FactoryError("interview-conflict", "The coach is still working on the last answer");
     return iv;
   }

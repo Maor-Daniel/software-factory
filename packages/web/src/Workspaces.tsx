@@ -130,6 +130,7 @@ const PAGES = [
   { page: "chat", label: "Chat" },
   { page: "files", label: "Files" },
   { page: "pipeline", label: "Pipeline" },
+  { page: "programs", label: "Programs" },
   { page: "presentations", label: "Presentations" },
 ] as const;
 

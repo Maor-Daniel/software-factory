@@ -6,7 +6,7 @@
 export const GLOBAL_PAGES = ["workspaces", "status", "chat", "dreamer", "projects", "pipeline", "skills", "claude", "activity", "workspace", "changes", "references", "settings"] as const;
 export type GlobalPage = (typeof GLOBAL_PAGES)[number];
 
-export const WORKSPACE_PAGES = ["overview", "chat", "files", "pipeline", "presentations"] as const;
+export const WORKSPACE_PAGES = ["overview", "chat", "files", "pipeline", "programs", "presentations"] as const;
 export type WorkspacePage = (typeof WORKSPACE_PAGES)[number];
 
 /** A global page may name one thing inside it (a dream), and then `id` is there. A page with nothing named has no `id` at all. */
@@ -55,7 +55,7 @@ export function parseRoute(hash: string): Route {
     const page = parts[2] ?? "overview";
     if (!(WORKSPACE_PAGES as readonly string[]).includes(page)) return { scope: "unknown" };
     const id = parts[3] === undefined ? null : decode(parts[3]);
-    if (parts.length > 4 || (parts[3] !== undefined && (id === null || (page !== "chat" && page !== "presentations")))) return { scope: "unknown" };
+    if (parts.length > 4 || (parts[3] !== undefined && (id === null || (page !== "chat" && page !== "presentations" && page !== "programs")))) return { scope: "unknown" };
     return { scope: "workspace", project, page: page as WorkspacePage, id };
   }
   if (parts[0] === "dreamer" && parts.length <= 2) {
