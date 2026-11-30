@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -86,6 +86,7 @@ const USAGE = `factory <command> [options]
 Commands:
   init                     Create a new factory home
   serve [--port N]         Start the local web UI (binds to 127.0.0.1 only)
+  stop                     Stop a factory that Redeploy (or serve) started, using the pid it wrote in the home
   open [--port N]          Open the running factory in your browser, already signed in (--print shows the address instead)
   export [--out FILE]      Write a portable bundle (.tar.gz) of the home
          [--dry-run]       Show what the bundle would hold and what the secret scan says, and write nothing
@@ -294,6 +295,10 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
           globalSkillsDir: defaultGlobalSkillsDir(env),
           version: VERSION,
         });
+        // `factory stop` reads this, because a server that Redeploy started has no terminal to press Ctrl+C in.
+        const pidFile = home.resolve(".local", "serve.pid");
+        await mkdir(path.dirname(pidFile), { recursive: true });
+        await writeFile(pidFile, `${process.pid}\n`);
         io.out(`Factory running. Open: ${server.url}`);
         io.out("The part after # is your API token, so keep it private. Press Ctrl+C to stop.");
         await new Promise<void>((resolve) => {
@@ -301,7 +306,36 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
           process.once("SIGTERM", resolve);
         });
         await server.close();
+        // Only remove the file if it is still ours: a replacement may already have written its own.
+        if ((await readFile(pidFile, "utf8").catch(() => "")).trim() === String(process.pid)) await rm(pidFile, { force: true });
         return 0;
+      }
+
+      case "stop": {
+        const pidFile = path.join(homeDir, ".local", "serve.pid");
+        const pid = Number((await readFile(pidFile, "utf8").catch(() => "")).trim());
+        if (!Number.isInteger(pid) || pid <= 1) {
+          io.err(`error: no running factory is recorded for ${homeDir}. Stop one that runs in a terminal with Ctrl+C.`);
+          return 1;
+        }
+        try {
+          process.kill(pid, "SIGTERM");
+        } catch {
+          await rm(pidFile, { force: true });
+          io.out(`The factory (pid ${pid}) was not running. Removed the stale record.`);
+          return 0;
+        }
+        for (let i = 0; i < 100; i++) {
+          try {
+            process.kill(pid, 0);
+          } catch {
+            io.out(`Stopped the factory (pid ${pid}).`);
+            return 0;
+          }
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        io.err(`error: the factory (pid ${pid}) is still running after 10 seconds.`);
+        return 1;
       }
 
       case "export": {

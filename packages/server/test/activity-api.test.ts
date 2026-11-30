@@ -57,7 +57,8 @@ describe("activity API", () => {
     const first = await call("GET", "/api/activity?project=acme-web");
     expect(first.status).toBe(200);
     expect(first.json.projects).toEqual([expect.objectContaining({ name: "acme-web", repo: "acme/web", ci: expect.objectContaining({ state: "never" }) })]);
-    await new Promise((r) => setTimeout(r, 50)); // the background fetch
+    // The background fetch: wait for it to say so, however busy the machine is.
+    for (let i = 0; i < 500 && updates.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
 
     expect(updates).toEqual([{ project: "acme-web" }]);
     const second = await call("GET", "/api/activity?project=acme-web");

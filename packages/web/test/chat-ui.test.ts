@@ -1,6 +1,6 @@
 import type { ChatEvent } from "@factory/core";
 import { describe, expect, it } from "vitest";
-import { EMPTY_VIEW, applyEvent, costText, endTurn, fromStored, limitText, matchSkills, resumeTurn, nearBottom, slashQuery, startTurn, toolLabel } from "../src/chat-ui";
+import { EMPTY_VIEW, applyEvent, costText, endTurn, fromStored, limitText, matchSkills, resumeTurn, nearBottom, slashQuery, startTurn, toolChoicesFor, toolLabel, waitingCount, withPending } from "../src/chat-ui";
 
 const fold = (events: ChatEvent[], from = startTurn(EMPTY_VIEW, "hi")) => events.reduce(applyEvent, from);
 
@@ -133,5 +133,53 @@ describe("resumeTurn", () => {
     expect(resumed.messages.at(-1)).toMatchObject({ role: "assistant", text: "", streaming: true });
     expect(resumeTurn(resumed).messages).toHaveLength(resumed.messages.length);
     expect(applyEvent(resumed, { type: "text", text: "Hi" }).messages.at(-1)).toMatchObject({ text: "Hi" });
+  });
+});
+
+describe("changes Claude asks to make", () => {
+  const approval = { id: "t1", conversation: "c1", tool: "Write" as const, path: "docs/idea.md", exists: false, before: null, after: "# Idea", at: "now" };
+
+  it("puts a card in the answer, once, and resolves it with how it ended", () => {
+    const waiting = fold([{ type: "approval", approval }, { type: "approval", approval }]);
+    const answer = waiting.messages.at(-1)!;
+    expect(answer.approvals).toHaveLength(1);
+    expect(answer.approvals[0]).toMatchObject({ id: "t1", path: "docs/idea.md", outcome: null });
+    expect(waitingCount(waiting)).toBe(1);
+    const saved = fold([{ type: "approval_resolved", id: "t1", path: "docs/idea.md", outcome: "saved", change: "ch1", action: "created" }], waiting);
+    expect(saved.messages.at(-1)!.approvals[0]).toMatchObject({ outcome: "saved", change: "ch1", action: "created" });
+    expect(waitingCount(saved)).toBe(0);
+  });
+
+  it("rebuilds waiting cards from the server's list, without doubling the ones the stream replayed", () => {
+    const resumed = withPending(resumeTurn(fromStored("c1", [{ role: "user", text: "hi", at: "x" }])), [approval]);
+    expect(resumed.messages.at(-1)!.approvals).toHaveLength(1);
+    const replayed = fold([{ type: "approval", approval }], resumed);
+    expect(replayed.messages.at(-1)!.approvals).toHaveLength(1);
+  });
+
+  it("leaves nothing waiting when the turn ends, however it ends", () => {
+    for (const end of [
+      (v: typeof EMPTY_VIEW) => applyEvent(v, { type: "done", cost_usd: null, input_tokens: null, output_tokens: null, stop_reason: null }),
+      (v: typeof EMPTY_VIEW) => applyEvent(v, { type: "error", code: "chat-failed", message: "no" }),
+      (v: typeof EMPTY_VIEW) => endTurn(v, null),
+    ]) {
+      const v = end(fold([{ type: "approval", approval }]));
+      expect(v.messages.at(-1)!.approvals[0]).toMatchObject({ outcome: "expired" });
+    }
+  });
+
+  it("remembers attached files and outcomes from stored messages", () => {
+    const v = fromStored("c1", [
+      { role: "user", text: "look", at: "x", files: ["a.md"] },
+      { role: "assistant", text: "done", at: "y", changes: [{ id: "t1", path: "b.md", outcome: "saved", change: "ch", action: "edited" }] },
+    ]);
+    expect(v.messages[0]!.files).toEqual(["a.md"]);
+    expect(v.messages[1]!.approvals[0]).toMatchObject({ path: "b.md", outcome: "saved", change: "ch", view: null });
+    expect(startTurn(EMPTY_VIEW, "x", null, ["a.md"]).messages[0]!.files).toEqual(["a.md"]);
+  });
+
+  it("offers changing files only inside a project", () => {
+    expect(toolChoicesFor(true).map((t) => t.id)).toEqual(["read-only", "ask-edit", "none"]);
+    expect(toolChoicesFor(false).map((t) => t.id)).toEqual(["read-only", "none"]);
   });
 });

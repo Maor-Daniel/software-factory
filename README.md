@@ -19,6 +19,20 @@ npm run factory -- serve           # prints a URL ending in #token=... so open t
 npm run factory -- open            # in another terminal: opens the running factory in your browser, already signed in
 ```
 
+### Redeploy after a merge
+
+When you run the factory from a checkout and a change has been merged, **Settings > Redeploy** brings the running server up to date.
+It pulls the latest code from origin (fast-forward only, and switch it off with "Pull the latest from origin first"), runs `npm ci` only if `node_modules` is behind `package-lock.json`, builds the web UI, and restarts the server.
+A checkout with uncommitted changes, with no upstream or that has diverged from it is refused before anything changes.
+A step that fails stops the job and leaves the running server alone, with the output of the failed step on screen.
+A restart ends running presentation workers and chat or Dreamer answers that are still being written, and the dialog says so before the click.
+Pressing the button is your approval to run the code in the checkout, so it takes no path or command from the page.
+
+The restarted server runs in the background, detached from the terminal that started the first one.
+Its log is in `FACTORY_HOME/.local/logs/serve-<time>.log`, and its pid in `FACTORY_HOME/.local/serve.pid`.
+Stop it with `npm run factory -- stop`.
+The package installed with npx has no checkout, so the card says it is not available there.
+
 `serve` binds to `127.0.0.1` only.
 The token after `#` authorises the browser.
 It is stored in `FACTORY_HOME/.secret/token` (mode 0600) and is never exported.
@@ -417,9 +431,33 @@ It loads the same global `CLAUDE.md`, skills, agents, commands and plugins that 
 No API key is used, and none is needed: a Claude Code that is not signed in to the subscription is refused with the reason, and the factory strips `ANTHROPIC_API_KEY` and the like from the environment it gives Claude Code.
 
 The front page lists one workspace per registered project.
-A workspace has its own Overview, Chat, Pipeline and Presentations pages (`#/w/<project>/...`), and chat inside it starts in that project.
+A workspace has its own Overview, Chat, Files, Pipeline and Presentations pages (`#/w/<project>/...`), and chat inside it starts in that project.
 The Presentations page runs the presentation worker, described below.
 The factory-wide Chat, Pipeline and Status pages stay available from the menu.
+
+### Files in a workspace
+
+The Files page of a workspace shows the project's folder as a tree, next to a viewer.
+Text and Markdown open (Markdown rendered, with an editor), pictures and PDFs are shown from a blob fetched with the token, and anything else can be shown in the system's file manager.
+Open with the system's app is offered only for what the viewer shows plus plain data and source file types, never for scripts and launchers such as `.command`, `.bat`, `.ps1` or `.desktop`.
+You can create, edit and delete files there, filter by name, show hidden files, and select files to bring into a chat.
+An edit is saved with the hash of what you read, so a file that changed meanwhile (by Claude or another editor) answers 409 instead of being overwritten.
+Every path is resolved against the project's real folder with links followed, so `..`, absolute paths and a link that leads out are refused.
+
+In a chat started with `Ask me before changing files`, Claude can propose new files and edits, and nothing is saved until you allow it:
+
+- `claude -p` cannot ask, so the chat runs Claude Code with `Write` and `Edit` offered but not allowed, behind a `PreToolUse` hook (`chat/approvals.ts`, a plain `node` script like the presentation worker's).
+  The hook refuses at once a change outside the project or to a protected file, and otherwise writes a request file in `.local/chat/approvals/<conversation>/` and waits for the answer file, up to 20 minutes, then refuses.
+  There is no `Bash` in this mode.
+- The server turns the request into an approval card in the thread: a readable preview (a new Markdown file rendered, an edit as the words that changed), with the raw text one click away.
+  The card is answered with `POST /api/chat/conversations/:id/approvals/:approval` (`{ decision: "allow" | "deny" }`).
+  Allowing a file that changed after it was proposed answers 409: you would be approving something you did not see.
+- The server, not the event stream, knows what is waiting: `GET /api/chat/conversations/:id` lists the pending approvals, so a reload does not lose a card.
+  A conversation that waits shows "Needs you" in the chat list and on the workspace's Chat tab, and keeps waiting while you are on another page.
+- Each saved change is recorded with what the file was before (`.local/files/changes/`, never exported), so the Files page marks the file "by Claude", the thread has Open and Undo, and Undo puts the old text back unless the file has been touched since.
+  A file over 1 MiB is changed but cannot be undone from here.
+
+The routes are `GET /api/files/:project/list`, `file`, `media` and `search`, `PUT` and `DELETE /api/files/:project/file`, `POST /api/files/:project/open` and `POST /api/files/:project/changes/:id/undo`.
 
 ### Presentation worker
 
@@ -485,9 +523,13 @@ The Presentations page lists them under "Skill setup" in the worker settings.
 - **Project**: a new chat can run inside one of your registered projects, so that project's `CLAUDE.md`, skills and files are in reach.
   Without one it runs in an empty folder under `.local/chat-cwd`, never in the factory folder, which holds the API token.
 - **Tools**: by default Claude may read files, search them and use the web (`Read`, `Grep`, `Glob`, `WebSearch`, `WebFetch`) and nothing that edits or runs commands.
+  `Ask me before changing files` (only in a workspace) adds `Write` and `Edit`, and every change waits for your yes: see "Files in a workspace" below.
   `Answer only` allows no tools at all.
   A chat keeps the choice it started with.
   `claude -p` cannot ask for approval, so anything not allowed is simply not available, and the factory never passes `--dangerously-skip-permissions`.
+- **Files**: the Files button in a workspace chat searches or browses the project and attaches up to ten files to the next message, shown as chips on it and handed to Claude as a list of paths to read.
+  Files picked on the Files page arrive here with "Add to chat".
+  A file that looks like it holds a secret (`.env*`, `*.pem`, `*.key`, `id_rsa`, `credentials.*`) or sits inside `.git` can be seen in the list but is never opened, attached or changed.
 - **Skill**: the Skill button beside the tools (or typing `/` in the box) lists the installed skills Claude Code can see from the chat's project: the project's `.claude/skills` first, then the global folder, with a project skill winning a name clash.
   A picked skill shows as a chip and applies to the next message only.
   It is sent as `/skill-name your text`, which Claude Code resolves itself, so supporting files and frontmatter behave as in the terminal.
@@ -518,7 +560,7 @@ Where it lives:
   They stay on this machine and are never exported, because people paste secrets into chats and an export refuses secrets.
 - Claude Code also keeps its own transcript of each session in its own folder (`~/.claude/projects`).
   Deleting a conversation here does not delete that copy.
-- `POST /api/chat` takes `{ conversation?, prompt, project?, tools?, skill? }` and answers with Server-Sent Events: `session`, `status`, `text`, `tool`, `limit`, `done` or `error`.
+- `POST /api/chat` takes `{ conversation?, prompt, project?, tools?, skill?, files? }` and answers with Server-Sent Events: `session`, `status`, `text`, `tool`, `limit`, `approval`, `approval_resolved`, `done` or `error`.
   `GET /api/chat/skills?project=` (the picker's list), `GET /api/chat/conversations`, `GET` and `DELETE /api/chat/conversations/:id`, and `GET` and `PUT /api/chat/instructions` are the rest.
   `GET /api/chat/conversations/:id/events` is the running turn from its first event (204 when idle), `POST /api/chat/conversations/:id/stop` ends it, and Dreamer has the same two under `/api/dreams/:id/`.
   `GET /api/working` lists everything that is generating, `POST /api/working/:id/stop` ends one and `POST /api/working/stop-all` ends all.

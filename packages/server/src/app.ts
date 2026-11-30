@@ -86,9 +86,11 @@ import { EventHub } from "./events";
 import { bearerAuth, hostOriginGuard } from "./guard";
 import { jsonBodyLimit, securityHeaders } from "./headers";
 import { registerChatRoutes } from "./chat";
+import { registerFileRoutes, type OpenMode } from "./files";
 import { registerDreamerRoutes } from "./dreamer";
 import { registerPresentationRoutes } from "./presentations";
 import { registerReferenceRoutes } from "./references";
+import type { Redeployer } from "./redeploy";
 import { registerSystemRoutes } from "./system";
 import { serveWeb } from "./static";
 
@@ -127,11 +129,15 @@ export interface AppOptions {
   onClose?: (stop: () => void) => void;
   /** Set to false to leave processes an earlier server left behind alone. Tests that share a folder with a live server use it. */
   sweepOrphans?: boolean;
+  /** Shows or opens a workspace file with the system. Tests replace it, so that no window opens. */
+  openFile?: (mode: OpenMode, abs: string) => Promise<void>;
   /** Dreamer, which shapes ideas and can bring one to the pipeline. Defaults to one on the same chat service and pipeline. */
   dreamer?: DreamerService;
   /** Reports the state of the background loop that follows firstmate. */
   supervisorStatus?: () => SupervisorStatus | null;
   version?: string;
+  /** Redeploys the checkout the server runs from. Only a server started from a checkout has one. */
+  redeployer?: Redeployer;
   /** Where to look for the outside tools whose versions are pinned. Tests point it at stand-ins. */
   tools?: DetectOptions;
   /** Where the export download is made. The system's temporary folder unless a test gives its own, so that tests do not count each other's folders. */
@@ -165,6 +171,9 @@ const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503>> = {
   "dream-not-found": 404,
   "dream-blocked": 409,
   "chat-blocked": 409,
+  "file-not-found": 404,
+  "file-blocked": 403,
+  "file-conflict": 409,
   "chat-unavailable": 503,
   "chat-failed": 502,
   "account-not-found": 404,
@@ -296,6 +305,8 @@ export function createApp(opts: AppOptions): Hono {
     c.json({
       ok: true,
       version: opts.version ?? "0.0.0",
+      // Changes with every start, so a page can tell that the server it asked to restart is the new one.
+      boot_id: opts.redeployer?.bootId ?? null,
       factory_id: home.manifest.id,
       schema_version: home.manifest.schema_version,
     }),
@@ -418,6 +429,7 @@ export function createApp(opts: AppOptions): Hono {
   registerReferenceRoutes(app, { home, capture: opts.captureScreenshot });
   const chatService = opts.chat ?? new ChatService({ home, login: claude.login, skills: ctx });
   registerChatRoutes(app, { home, skills: ctx, chat: chatService });
+  registerFileRoutes(app, { home, changes: chatService.approvals.changes, opener: opts.openFile });
   const presentations = opts.presentations ?? new PresentationService({ home, chat: chatService, skills: ctx });
   registerPresentationRoutes(app, { home, skills: ctx, presentations });
   const dreamer = opts.dreamer ?? new DreamerService({ home, chat: chatService, pipeline });
@@ -645,7 +657,7 @@ export function createApp(opts: AppOptions): Hono {
     return c.json({ settings: next.missions });
   });
 
-  registerSystemRoutes(app, { home, version: opts.version ?? "0.0.0", tools: opts.tools, downloadDir: opts.downloadDir });
+  registerSystemRoutes(app, { home, version: opts.version ?? "0.0.0", tools: opts.tools, downloadDir: opts.downloadDir, redeployer: opts.redeployer });
 
   app.all("/api/*", (c) => c.json({ error: "not found" }, 404));
 

@@ -31,7 +31,8 @@ afterEach(async () => {
   // Turns belong to the server and go on without a page: end them, and wait, before the folder they write to is removed.
   chatService.stopAll();
   for (let i = 0; i < 200 && chatService.running().length > 0; i++) await new Promise((r) => setTimeout(r, 10));
-  await rm(base, { recursive: true, force: true });
+  // A turn's last write can land while the folder is being removed: retry instead of failing on a half-empty folder.
+  await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 const headers = (extra: Record<string, string> = {}) => ({ host: HOST, authorization: `Bearer ${TOKEN}`, "content-type": "application/json", ...extra });

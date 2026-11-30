@@ -12,6 +12,13 @@ function parseAll(input: string[]): { events: ChatEvent[]; parser: StreamParser 
 }
 
 describe("StreamParser", () => {
+  it("starts a new paragraph for the words said after a tool ran, and not before the first words", () => {
+    const delta = (text: string) => JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text } } });
+    const textStart = JSON.stringify({ type: "stream_event", event: { type: "content_block_start", content_block: { type: "text", text: "" } } });
+    const { events } = parseAll([textStart, delta("I will write it."), textStart, delta("Done.")]);
+    expect(events.filter((e) => e.type === "text").map((e) => (e as { text: string }).text).join("")).toBe("I will write it.\n\nDone.");
+  });
+
   it("reads a real captured run: session, streamed text once, limit, then done with cost", () => {
     const { events, parser } = parseAll(lines(readFileSync(FIXTURE, "utf8")));
     expect(events.map((e) => e.type)).toEqual(["session", "status", "text", "limit", "done"]);
