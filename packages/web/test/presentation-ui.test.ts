@@ -1,6 +1,6 @@
 import type { Ask, BrandState, DeckFile, DeckMeta, DeckState } from "@factory/core";
 import { describe, expect, it } from "vitest";
-import { EMPTY_DRAFT, answerFor, applyState, candidatePath, contrastNote, contrastRatio, draftIsEmpty, effectiveRoles, fontLabel, hexProblem, normalizeHex, readableOn, selectionFor, backupLabel, deckFacts, filePath, lineDiff, optionsOf, previewsFor, stepsFor, visibleText, elapsedLabel, workingLine, workingIds } from "../src/presentation-ui";
+import { EMPTY_DRAFT, answerFor, applyState, candidatePath, contrastNote, contrastRatio, draftIsEmpty, effectiveRoles, fontLabel, hexProblem, normalizeHex, readableOn, selectionFor, backupLabel, deckFacts, filePath, lineDiff, optionsOf, previewsFor, stepsFor, visibleText, elapsedLabel, workingLine, workingIds, parseDeckMessage, clampSlide, slideChangePrefix, slideLabel, versionLabel } from "../src/presentation-ui";
 
 const single: Ask = { type: "single", question: "Scene?", options: ["landscape", { label: "city", description: "Dense" }] };
 const multi: Ask = { type: "multi", question: "Which slides?", options: ["team", "timeline"] };
@@ -9,9 +9,9 @@ const approve: Ask = { type: "approve", question: "Right?", gate: "brand" };
 
 describe("stepsFor", () => {
   it("marks the stages before the current one as done", () => {
-    expect(stepsFor("template").map((s) => s.state)).toEqual(["done", "done", "current", "todo"]);
-    expect(stepsFor("company").map((s) => s.state)).toEqual(["current", "todo", "todo", "todo"]);
-    expect(stepsFor("content").map((s) => s.label)).toEqual(["Company", "Brand book", "Template", "Content rounds"]);
+    expect(stepsFor("template").map((s) => s.state)).toEqual(["done", "done", "current", "todo", "todo"]);
+    expect(stepsFor("company").map((s) => s.state)).toEqual(["current", "todo", "todo", "todo", "todo"]);
+    expect(stepsFor("content").map((s) => s.label)).toEqual(["Company", "Brand book", "Template", "Slide plan", "Content rounds"]);
   });
 });
 
@@ -206,5 +206,29 @@ describe("the working indicator", () => {
   it("lists the working decks from the list answer, and none when it is missing", () => {
     expect(workingIds({ a: {}, b: {} })).toEqual(["a", "b"]);
     expect(workingIds(undefined)).toEqual([]);
+  });
+});
+
+describe("the review frame's messages", () => {
+  const msg = { factory: "deck", index: 1, total: 3, grid: false, flat: false };
+  it("are taken only in the shape the bridge sends", () => {
+    expect(parseDeckMessage(msg)).toEqual({ index: 1, total: 3, grid: false, flat: false });
+    for (const bad of [null, "x", 3, {}, { ...msg, factory: "other" }, { ...msg, index: "1" }, { ...msg, total: 1e9 }, { ...msg, index: -1 }, { ...msg, total: 1.5 }]) expect(parseDeckMessage(bad)).toBeNull();
+  });
+  it("keep the position inside the deck and bound the slide list", () => {
+    expect(parseDeckMessage({ ...msg, index: 9 })?.index).toBe(2);
+    expect(parseDeckMessage({ ...msg, total: 0, index: 4 })?.index).toBe(0);
+    const out = parseDeckMessage({ ...msg, slides: [{ id: "a", title: "T".repeat(500) }, { title: 3 }, null] });
+    expect(out?.slides).toEqual([{ id: "a", title: "T".repeat(140) }, { id: "2", title: "" }, { id: "3", title: "" }]);
+  });
+  it("name slides and versions for the person", () => {
+    expect(clampSlide(5, 3)).toBe(2);
+    expect(clampSlide(-1, 3)).toBe(0);
+    expect(clampSlide(1, 0)).toBe(0);
+    expect(slideChangePrefix("pricing")).toBe("On slide pricing: ");
+    expect(slideLabel({ id: "pricing", title: "Pricing" }, 3)).toBe("4 - pricing - Pricing");
+    expect(slideLabel({ id: "2", title: "" }, 1)).toBe("2");
+    expect(versionLabel("drafts/deck-v2.1.html")).toBe("v2.1");
+    expect(versionLabel("final/deck.html")).toBe("Final");
   });
 });

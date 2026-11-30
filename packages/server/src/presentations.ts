@@ -2,6 +2,8 @@ import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import {
   BrandSelectionSchema,
+  DOCUMENT_LIMITS,
+  DocumentPickSchema,
   FactoryError,
   type FactoryHome,
   GATES,
@@ -24,7 +26,12 @@ import {
 } from "@factory/core";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
+<<<<<<< HEAD
 import { viewTurn } from "./view-run";
+=======
+import { DECK_RUN_CSP, withBridge } from "./deck-bridge";
+import { DeckTickets } from "./deck-tickets";
+>>>>>>> 9beb0f4 (feat(web): working deck review, document picker and slide plan view for presentations)
 
 export interface PresentationRoutesOptions {
   home: FactoryHome;
@@ -37,6 +44,8 @@ const TurnBody = z
   .strict()
   .refine((b) => !(b.approve && b.changes), "Approve or ask for changes, not both");
 const ContentBody = z.object({ content: z.string().max(400_000) }).strict();
+const DocumentsBody = z.object({ documents: z.array(DocumentPickSchema).max(DOCUMENT_LIMITS.count) }).strict();
+const TicketBody = z.object({ path: z.string().min(1).max(300) }).strict();
 const RestoreBody = z.object({ id: z.string().min(1).max(80) }).strict();
 
 async function jsonBody<S extends z.ZodType>(c: Context, schema: S): Promise<z.output<S>> {
@@ -74,15 +83,41 @@ async function sendDeckFile(abs: string, rel: string): Promise<Response> {
   return new Response(new Uint8Array(await readFile(abs)), { headers });
 }
 
-/** A file from a deck folder, and nothing else: no `..`, no link that leads out, no type the worker's folder could use to run something. */
-async function serveDeckFile(home: FactoryHome, slug: string, rel: string): Promise<Response> {
+/** The real path of a file in a deck folder, and nothing else: no `..`, no link that leads out, no type the worker's folder could use to run something. */
+async function confineDeckFile(home: FactoryHome, slug: string, rel: string): Promise<string> {
   const notFound = () => new FactoryError("presentation-not-found", "There is no such file in this presentation");
   if (rel === "" || rel.includes("\0") || path.isAbsolute(rel) || rel.split("/").some((p) => p === ".." || p.startsWith("."))) throw notFound();
   if (!MIME[path.extname(rel).toLowerCase()]) throw notFound();
   const root = await realpath(deckDir(home, slug)).catch(() => null);
   const abs = root === null ? null : await realpath(path.join(root, rel)).catch(() => null);
   if (root === null || abs === null || !abs.startsWith(root + path.sep)) throw notFound();
-  return sendDeckFile(abs, rel);
+  return abs;
+}
+
+async function serveDeckFile(home: FactoryHome, slug: string, rel: string): Promise<Response> {
+  return sendDeckFile(await confineDeckFile(home, slug, rel), rel);
+}
+
+/**
+ * A deck page that runs, for the review frame. It is reached with a ticket (the frame cannot send the token) and only by GET. The page is the
+ * worker's output, so it gets no origin, no network and no storage: its script can change its own slides and nothing else.
+ */
+async function sendRunnableDeck(abs: string, rel: string): Promise<Response> {
+  const info = await lstat(abs);
+  if (!info.isFile() || info.size > MAX_FILE_BYTES) throw new FactoryError("presentation-not-found", "There is no such file in this presentation");
+  const html = withBridge(await readFile(abs, "utf8"));
+  return new Response(html, {
+    headers: {
+      "Content-Type": MIME[".html"] as string,
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": DECK_RUN_CSP,
+      // The page that frames it is ours, so it may be framed by us and by nobody else.
+      "X-Frame-Options": "SAMEORIGIN",
+      "Referrer-Policy": "no-referrer",
+      "Cache-Control": "private, no-store",
+      "Content-Disposition": `inline; filename="${path.basename(rel).replace(/[^A-Za-z0-9._-]/g, "_")}"`,
+    },
+  });
 }
 
 /**
@@ -91,6 +126,7 @@ async function serveDeckFile(home: FactoryHome, slug: string, rel: string): Prom
  */
 export function registerPresentationRoutes(app: Hono, opts: PresentationRoutesOptions): void {
   const { home, presentations, skills } = opts;
+  const tickets = new DeckTickets();
 
   app.get("/api/presentations", async (c) => c.json({ decks: await presentations.list(), skill: await skillHealth(skills), working: presentations.workingNow() }));
   app.post("/api/presentations", async (c) => {
@@ -141,6 +177,15 @@ export function registerPresentationRoutes(app: Hono, opts: PresentationRoutesOp
     return sendDeckFile(await candidateFile(deckDir(home, deck.slug), id), id);
   });
 
+  // The library's entries ranked for the deck's topic, and what is chosen now. `q` is what the person typed to look for something else.
+  app.get("/api/presentations/:id/documents/suggest", async (c) => c.json(await presentations.suggestDocuments(c.req.param("id"), (c.req.query("q") ?? "").slice(0, 200))));
+  // The chosen documents, copied into the deck. Refused while the worker is at it, like a brand edit.
+  app.put("/api/presentations/:id/documents", async (c) => c.json(await presentations.saveDocuments(c.req.param("id"), (await jsonBody(c, DocumentsBody)).documents)));
+
+  // The slide plan the worker wrote, and the person's changes to it: the order of the slides and which are in, and nothing else.
+  app.get("/api/presentations/:id/plan", async (c) => c.json(await presentations.plan(c.req.param("id"))));
+  app.put("/api/presentations/:id/plan", async (c) => c.json(await presentations.savePlan(c.req.param("id"), JSON.parse((await c.req.text()) || "{}"))));
+
   app.post("/api/presentations/:id/turn", async (c) => {
     // Everything that can be refused is refused here, with a proper status, before a stream starts.
     const run = await presentations.turn(c.req.param("id"), await jsonBody(c, TurnBody));
@@ -161,6 +206,21 @@ export function registerPresentationRoutes(app: Hono, opts: PresentationRoutesOp
     const id = c.req.param("id");
     await getDeck(home, id);
     return c.json({ stopped: presentations.stop(id) });
+  });
+
+  // Permission to look at one deck page in a frame that can run it. The path it returns carries the ticket, because a frame sends no token.
+  app.post("/api/presentations/:id/files-ticket", async (c) => {
+    const deck = await getDeck(home, c.req.param("id"));
+    const { path: rel } = await jsonBody(c, TicketBody);
+    if (path.extname(rel).toLowerCase() !== ".html") throw new FactoryError("presentation-not-found", "There is no such file in this presentation");
+    await confineDeckFile(home, deck.slug, rel);
+    return c.json({ url: `/deck-view/${tickets.issue({ deck: deck.id, file: rel })}/${encodeURIComponent(path.basename(rel))}` });
+  });
+  app.get("/deck-view/:ticket/*", async (c) => {
+    const scope = tickets.verify(c.req.param("ticket"));
+    if (scope === null) return c.json({ error: "This link has expired", code: "presentation-not-found" }, 404);
+    const deck = await getDeck(home, scope.deck);
+    return sendRunnableDeck(await confineDeckFile(home, deck.slug, scope.file), scope.file);
   });
 
   app.get("/api/presentations/:id/files/*", async (c) => {

@@ -6,7 +6,7 @@ import { type ChatView, EMPTY_VIEW, applyEvent, endTurn, fromStored, resumeTurn,
 import { DeckPreview } from "./DeckPreview";
 import { Markdown } from "./MarkdownView";
 import { NewDeckDialog } from "./NewDeckDialog";
-import { type TurnBody, deckFacts, stepsFor, visibleText, workingIds } from "./presentation-ui";
+import { type TurnBody, deckFacts, needsFromYou, stepsFor, visibleText, workingIds } from "./presentation-ui";
 import { workspaceHref } from "./route";
 import { errorMessage } from "./skills-ui";
 import { WorkerSettingsDialog } from "./WorkerSettingsDialog";
@@ -146,6 +146,7 @@ function DeckView({ project, id }: { project: string; id: string }) {
   // The view of the turn this page is reading. Closing it never stops the work: the server owns that, and only Stop ends it.
   const abort = useRef<AbortController | null>(null);
   const stopped = useRef(false);
+  const composer = useRef<HTMLTextAreaElement>(null);
   const end = useRef<HTMLDivElement>(null);
 
   // Working on the server, or being read here: either way nothing else may start, and the person is told.
@@ -279,6 +280,7 @@ function DeckView({ project, id }: { project: string; id: string }) {
   }
   const { deck, state } = data;
   const started = deck.conversation !== null;
+  const needs = needsFromYou(deck, state, ask, busyNow);
 
   return (
     <div className="space-y-4">
@@ -301,13 +303,34 @@ function DeckView({ project, id }: { project: string; id: string }) {
         </div>
       </header>
 
-      <ol className="steps w-full text-xs" aria-label="Progress">
-        {stepsFor(state.stage).map((s) => (
-          <li key={s.id} className={`step ${s.state === "todo" ? "" : "step-primary"}`} aria-current={s.state === "current" ? "step" : undefined} title={s.hint}>
-            {s.label}
+      <ol className="flex w-full items-start overflow-x-auto pb-1" aria-label="Progress">
+        {stepsFor(state.stage).map((s, i, all) => (
+          <li key={s.id} className="flex min-w-24 flex-1 flex-col items-center text-center text-xs" aria-current={s.state === "current" ? "step" : undefined} title={s.hint}>
+            <div className="flex w-full items-center">
+              <span className={`h-0.5 flex-1 ${i === 0 ? "opacity-0" : s.state === "todo" ? "bg-base-300" : "bg-primary"}`} aria-hidden="true" />
+              <span
+                className={`grid size-6 shrink-0 place-items-center rounded-full text-[0.7rem] font-bold ${s.state === "todo" ? "border border-base-300 bg-base-100" : s.state === "current" ? "bg-primary text-primary-content ring-4 ring-primary/25" : "bg-primary text-primary-content"}`}
+                aria-hidden="true"
+              >
+                {s.state === "done" ? "\u2713" : i + 1}
+              </span>
+              <span className={`h-0.5 flex-1 ${i === all.length - 1 ? "opacity-0" : s.state === "done" ? "bg-primary" : "bg-base-300"}`} aria-hidden="true" />
+            </div>
+            <span className={`mt-1 ${s.state === "current" ? "font-semibold" : "opacity-70"}`}>{s.label}</span>
+            <span className="sr-only">{s.state === "done" ? " (done)" : s.state === "current" ? " (now)" : " (later)"}</span>
           </li>
         ))}
       </ol>
+      {needs.length > 0 ? (
+        <section role="status" aria-label="What the worker needs from you" className="rounded-box border border-primary/40 bg-primary/5 p-3 text-sm">
+          <h2 className="mb-1 font-semibold">What I need from you</h2>
+          <ul className="list-disc space-y-0.5 pl-5">
+            {needs.map((n) => (
+              <li key={n.id}>{n.text}</li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
 
       {problem ? (
         <div role="alert" className="alert alert-error">
@@ -333,7 +356,7 @@ function DeckView({ project, id }: { project: string; id: string }) {
             ))}
             <div ref={end} />
           </div>
-          {ask !== null && !busyNow ? <AskForm key={JSON.stringify(ask)} ask={ask} busy={busyNow} onAnswer={(body, shown) => void turn(body, shown)} onPreview={setFocus} /> : null}
+          {ask !== null && !busyNow ? <AskForm key={JSON.stringify(ask)} ask={ask} deck={deck} busy={busyNow} onAnswer={(body, shown) => void turn(body, shown)} onPreview={setFocus} /> : null}
           {started ? (
             <form
               className="flex items-end gap-2"
@@ -346,6 +369,7 @@ function DeckView({ project, id }: { project: string; id: string }) {
                 className="textarea min-h-12 flex-1"
                 dir="auto"
                 rows={2}
+                ref={composer}
                 aria-label="Message to the worker"
                 placeholder={ask ? "Or answer in your own words" : "What should change?"}
                 value={draft}
@@ -381,7 +405,21 @@ function DeckView({ project, id }: { project: string; id: string }) {
               </dl>
             </div>
           </section>
-          <DeckPreview deck={deck} state={state} focus={focus} busy={busyNow} onApplied={(r) => setData({ deck: r.deck, state: r.state })} />
+          <DeckPreview
+            deck={deck}
+            state={state}
+            focus={focus}
+            busy={busyNow}
+            onApplied={(r) => setData({ deck: r.deck, state: r.state })}
+            onDeckChanged={(r) => setData({ deck: r.deck, state: r.state })}
+            onTell={(summary) => void turn({ prompt: summary }, summary)}
+            onGate={(body, shown) => void turn(body, shown)}
+            topic={deck.topic ?? ""}
+            onRequestChange={(prefix) => {
+              setDraft((d) => (d.startsWith(prefix) ? d : prefix + d));
+              composer.current?.focus();
+            }}
+          />
         </aside>
       </div>
 

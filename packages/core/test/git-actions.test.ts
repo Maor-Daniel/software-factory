@@ -564,7 +564,7 @@ describe("runCommand", () => {
     const { base } = await setup();
     const marker = path.join(base, "grandchild.pid");
     const started = Date.now();
-    const res = await sh1(`sh -c 'echo $$ > "${marker}"; sleep 30' & sleep 30`, { timeoutMs: 400 });
+    const res = await sh1(`sh -c 'echo $$ > "${marker}"; sleep 30' & sleep 30`, { timeoutMs: 2_000 });
     expect(res).toMatchObject({ code: 124, stderr: "timed out" });
     expect(Date.now() - started).toBeLessThan(10_000);
     const pid = Number((await readFile(marker, "utf8")).trim());

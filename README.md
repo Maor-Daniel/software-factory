@@ -428,15 +428,35 @@ The skill is not shipped with the factory: it is the one in your global skill fo
 Without the scripts, references and verify files the skill points to, the worker can talk about decks but cannot build one.
 The Presentations page lists them under "Skill setup" in the worker settings.
 
-- **New presentation** is a form for the company, its website, the meeting, the date and the deck language.
+- **New presentation** is a form for the company, its website, the meeting, a topic, the date and the deck language.
   The worker gets all of it in its first message, so it does not open with an interview.
+  The topic is what documents are ranked by.
 - **Questions are forms.**
   `claude -p` cannot stop and wait, so the worker ends a turn with a fenced `ask` block and the next turn starts with your answer.
-  The kinds are `single`, `multi`, `text` and `approve`.
-  `approve` is a gate (the brand book, then the template) with Approve and Request changes, and the approval is recorded.
+  The kinds are `single`, `multi`, `text`, `approve` and `documents`.
+  `approve` is a gate (the brand book, the template, then the slide plan) with Approve and Request changes, and the approval is recorded.
+  `documents` shows the document picker inside the question.
   A block that is not valid is shown as plain text and you answer in the box.
-- **The page** shows the stepper (Company, Brand book, Template, Content rounds), the facts about the deck, and the previews: the brand book, the contact sheet, the deck and every draft version.
-  The deck is the worker's own output and is not trusted: it is shown in a frame with no permissions.
+- **The page** shows the stepper (Company, Brand book, Template, Slide plan, Content rounds), a "What I need from you" box with the open gate, question or missing documents, the facts about the deck, and the tabs: Documents, Brand book, Slide plan, Contact sheet and Review.
+- **Review** runs the deck.
+  The deck is one HTML file whose own script shows one slide at a time, so it has to run to be looked at.
+  It is the worker's output and is not trusted, so it runs in a frame with no origin (`sandbox="allow-scripts"` without `allow-same-origin`), reached through a ticket that lasts two minutes and opens one file of one deck with a GET.
+  Its policy (`connect-src 'none'`, no form, no navigation, inline images and fonts only) leaves its script nothing to reach, and a small script of the factory's own is added so the page can ask for a slide by number.
+  You get the version switcher (every draft and the final deck), a filmstrip of slide ids and titles, Previous and Next, Grid, Flat and Full screen, and Request a change on a slide, which puts `On slide <id>:` in the message box.
+  The brand book page and the contact sheet are still shown from a local copy in a frame with no permissions.
+- **Documents** are chosen from the reference library, ranked by the deck's topic (or what you type), and never by a model.
+  The ranking reads names, tags, notes, paths and the one-line descriptions of the folder index, and says what matched.
+  What you choose is copied into `sources/documents/` in the deck folder, with a `MANIFEST.md`, because the worker can only read inside its folder.
+  Every choice is checked again on the server (the entry and file must exist, no links, only kinds the worker reads, size limits, and text that looks like a secret is left out and reported).
+  A copy is deleted with the deck.
+  The worker is told once, and a chosen file that changes in the library is copied again before its next turn.
+  Choosing is optional, and the page says so.
+- **The slide plan** is `sources/plan.json`, written by the worker after the template is approved: the slides in order, each with an id, a type, a title, a chapter (the stations of the journey) and its sources.
+  The Slide plan tab draws it as a journey, with the sources as chips (a document you chose, one you did not, a note, or none).
+  You can move slides inside a chapter and leave some out, then approve it or ask for changes.
+  Only the order and which slides are in can be changed from the page, and the file is validated every time it is read.
+  A deck made before plans existed never gets this step.
+  Your `mantis-client-deck` skill has no plan step, so the worker's prompt drives it: a prompt you edited keeps your edits, and Worker settings tells you when a newer default exists, with the changes and Reset.
 - **The brand book is editable.**
   You pick the colours, the logo and the tagline from what the worker found on the site, and the page is regenerated from your choices.
   The worker is told once, on its next turn, that the brand changed.

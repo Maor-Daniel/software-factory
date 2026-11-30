@@ -218,4 +218,77 @@ describe("presentations", () => {
     const state = (await json(await call("GET", `/api/presentations/${deck.id}`))).state;
     expect(state.files.map((f: { path: string }) => f.path)).toContain("final/deck.html");
   });
+
+  describe("the review frame", () => {
+    const deckHtml = '<body><div class="deck"><section class="slide" data-id="intro"><h1>Hi</h1></section></div><script>fetch("/x")</script></body>';
+    async function setup() {
+      await install(true);
+      const deck = await newDeck();
+      const other = await newDeck({ company: "Other" });
+      const dir = deckDir(home, deck.slug);
+      await mkdir(path.join(dir, "final"), { recursive: true });
+      await writeFile(path.join(dir, "final", "deck.html"), deckHtml);
+      await writeFile(path.join(dir, "final", "other.html"), "<p>o</p>");
+      await writeFile(path.join(base, "secret.html"), "secret");
+      await symlink(path.join(base, "secret.html"), path.join(dir, "leak.html"));
+      return { deck, other };
+    }
+    const ticketFor = async (id: string, file: string) => call("POST", `/api/presentations/${id}/files-ticket`, { path: file });
+    const open = (url: string, method = "GET") => app.request(url, { method, headers: { host: HOST } });
+
+    it("runs the deck from a ticketed address with a script policy that reaches nothing", async () => {
+      const { deck } = await setup();
+      const res = await ticketFor(deck.id, "final/deck.html");
+      expect(res.status).toBe(200);
+      const { url } = await json(res);
+      expect(url).toMatch(/^\/deck-view\/[\w-]+\.[\w-]+\/deck\.html$/);
+      // No token: the ticket is the permission, and it is only good for a GET.
+      const page = await open(url);
+      expect(page.status).toBe(200);
+      expect(page.headers.get("content-security-policy")).toBe("sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'");
+      expect(page.headers.get("x-frame-options")).toBe("SAMEORIGIN");
+      expect(page.headers.get("cache-control")).toContain("no-store");
+      expect(page.headers.get("x-content-type-options")).toBe("nosniff");
+      const html = await page.text();
+      expect(html).toContain('data-id="intro"');
+      expect(html).toContain('factory: "deck"');
+      expect(html.indexOf("factory:")).toBeGreaterThan(html.indexOf("fetch("));
+      expect((await open(url, "POST")).status).not.toBe(200);
+    });
+
+    it("refuses what the ticket was not issued for", async () => {
+      const { deck, other } = await setup();
+      const needsToken = await app.request(`/api/presentations/${deck.id}/files-ticket`, { method: "POST", headers: { host: HOST, "content-type": "application/json" }, body: JSON.stringify({ path: "final/deck.html" }) });
+      expect(needsToken.status).toBe(401);
+      for (const [id, file] of [
+        [deck.id, "final/missing.html"],
+        [deck.id, "leak.html"],
+        [deck.id, "../secret.html"],
+        [deck.id, "final/deck.png"],
+        [other.id, "final/deck.html"],
+      ] as const) {
+        expect((await ticketFor(id, file)).status, `${id} ${file}`).toBe(404);
+      }
+      const { url } = await json(await ticketFor(deck.id, "final/deck.html"));
+      const [, , ticket] = url.split("/");
+      // A ticket cannot be pointed at another file or deck by editing the address: only the signed scope counts.
+      const forged = `${ticket.split(".")[0]}.${"A".repeat(43)}`;
+      expect((await open(`/deck-view/${forged}/deck.html`)).status).toBe(404);
+      expect((await open("/deck-view/nonsense/deck.html")).status).toBe(404);
+      const swapped = await open(`/deck-view/${ticket}/other.html`);
+      expect(await swapped.text()).toContain('data-id="intro"');
+    });
+
+    it("lets a ticket lapse", async () => {
+      const { deck } = await setup();
+      const { url } = await json(await ticketFor(deck.id, "final/deck.html"));
+      const realNow = Date.now;
+      Date.now = () => realNow() + 3 * 60_000;
+      try {
+        expect((await open(url)).status).toBe(404);
+      } finally {
+        Date.now = realNow;
+      }
+    });
+  });
 });

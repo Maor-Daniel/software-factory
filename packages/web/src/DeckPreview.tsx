@@ -1,16 +1,19 @@
 import type { DeckMeta, DeckState } from "@factory/core";
 import { useEffect, useState } from "react";
 import { type Applied, BrandEditor } from "./BrandEditor";
-import { type BrandDraft, EMPTY_DRAFT, draftIsEmpty, extOf, filePath, previewsFor } from "./presentation-ui";
+import { DeckReview } from "./DeckReview";
+import { DocumentPicker } from "./DocumentPicker";
+import { PlanView } from "./PlanView";
+import { type TurnBody, type BrandDraft, EMPTY_DRAFT, draftIsEmpty, extOf, filePath, previewsFor } from "./presentation-ui";
 import { useBlobUrl } from "./useBlobUrl";
 
-type Tab = "deck" | "brand" | "sheet" | "versions";
+type Tab = "documents" | "plan" | "review" | "brand" | "sheet";
 
 /**
- * What the worker has made so far. The deck is the worker's own output and is not trusted: it is fetched with the token and shown from a
- * local copy inside a frame with no permissions at all, so nothing in it can run or reach the page.
+ * What the worker has made so far. The deck is the worker's own output and is not trusted: it runs in a frame with no origin (see DeckReview),
+ * and the brand book and contact sheet are fetched with the token and shown from a local copy.
  */
-export function DeckPreview({ deck, state, focus, busy = false, onApplied }: { deck: DeckMeta; state: DeckState; focus: string | null; busy?: boolean; onApplied?(result: Applied): void }) {
+export function DeckPreview({ deck, state, focus, busy = false, onApplied, onRequestChange, onDeckChanged, onTell, onGate, topic }: { deck: DeckMeta; state: DeckState; focus: string | null; busy?: boolean; onApplied?(result: Applied): void; onRequestChange?(prefix: string): void; onDeckChanged?(result: { deck: DeckMeta; state: DeckState }): void; onTell?(summary: string): void; onGate?(body: TurnBody, shown: string): void; topic?: string }) {
   const deckId = deck.id;
   const previews = previewsFor(state);
   // How the brand tab shows the brand: the page the worker made, or the editor. A draft outlives a switch between them and a visit to another tab.
@@ -29,16 +32,20 @@ export function DeckPreview({ deck, state, focus, busy = false, onApplied }: { d
     const t = setTimeout(() => setToast(null), toast.warn ? 9000 : 4000);
     return () => clearTimeout(t);
   }, [toast]);
+  const [reviewAt, setReviewAt] = useState<string | null>(null);
   const [chosen, setChosen] = useState<Tab | null>(null);
   const setTab = setChosen;
-  const [version, setVersion] = useState<string | null>(null);
 
-  const available: Record<Tab, boolean> = { deck: previews.deck !== null, brand: previews.brandBook !== null, sheet: previews.sheet !== null, versions: previews.versions.length > 0 };
+  // The drafts, oldest first, then the final deck: the newest is shown first.
+  const stamps = new Map(state.files.map((f) => [f.path, f.modified]));
+  const reviewable = [...previews.versions, ...(previews.deck ? [previews.deck.path] : [])].map((p) => ({ path: p, stamp: stamps.get(p) ?? "" }));
+  const available: Record<Tab, boolean> = { documents: true, plan: deck.template_approved || state.stage === "plan", review: reviewable.length > 0, brand: previews.brandBook !== null, sheet: previews.sheet !== null };
   const tabs: { id: Tab; label: string }[] = [
+    { id: "documents", label: `Documents${(deck.documents?.length ?? 0) > 0 ? ` (${deck.documents?.length})` : ""}` },
     { id: "brand", label: "Brand book" },
+    { id: "plan", label: "Slide plan" },
     { id: "sheet", label: "Contact sheet" },
-    { id: "deck", label: "Deck" },
-    { id: "versions", label: `Versions (${previews.versions.length})` },
+    { id: "review", label: "Review" },
   ];
 
   // A question that points at a file brings it up, so the person looks at what they are asked to approve.
@@ -46,27 +53,30 @@ export function DeckPreview({ deck, state, focus, busy = false, onApplied }: { d
     if (focus === null) return;
     if (focus === previews.brandBook?.path) setTab("brand");
     else if (focus === previews.sheet?.path) setTab("sheet");
-    else if (focus === previews.deck?.path) setTab("deck");
-    else if (state.versions.includes(focus)) (setTab("versions"), setVersion(focus));
-  }, [focus, previews.brandBook?.path, previews.sheet?.path, previews.deck?.path, state.versions]);
+    else if (focus === "sources/plan.json") setTab("plan");
+    else if (reviewable.some((v) => v.path === focus)) (setTab("review"), setReviewAt(focus));
+  }, [focus, previews.brandBook?.path, previews.sheet?.path, reviewable.map((v) => v.path).join("|")]);
 
   // Until the person picks one, show what the stage is about: the brand book, then the template's sheet, then the deck itself.
-  const wanted: Tab = state.stage === "template" ? "sheet" : state.stage === "content" ? "deck" : "brand";
-  const first = [wanted, ...tabs.map((t) => t.id)].find((t) => available[t]) ?? "deck";
+  const wanted: Tab = state.stage === "plan" ? "plan" : state.stage === "template" ? "sheet" : state.stage === "content" ? "review" : "brand";
+  const first = [wanted, ...tabs.map((t) => t.id)].find((t) => available[t]) ?? "review";
   const shown = chosen !== null && available[chosen] ? chosen : first;
-  const file = shown === "deck" ? previews.deck : shown === "brand" ? previews.brandBook : shown === "sheet" ? previews.sheet : null;
-  const versionPath = version ?? previews.versions[previews.versions.length - 1] ?? null;
+  const file = shown === "brand" ? previews.brandBook : shown === "sheet" ? previews.sheet : null;
 
   return (
     <section className="space-y-2" aria-label="Previews">
-      <div role="tablist" className="tabs tabs-border flex-nowrap overflow-x-auto">
+      <div role="tablist" className="tabs tabs-border tabs-sm flex-nowrap overflow-x-auto">
         {tabs.map((t) => (
           <button key={t.id} type="button" role="tab" aria-selected={shown === t.id} disabled={!available[t.id]} className={`tab whitespace-nowrap ${shown === t.id ? "tab-active" : ""}`} onClick={() => setTab(t.id)}>
             {t.label}
           </button>
         ))}
       </div>
-      {!Object.values(available).some(Boolean) ? <p className="rounded-box border border-dashed border-base-300 p-6 text-center text-sm opacity-60">Nothing to look at yet. The brand book appears here once the worker has built it.</p> : null}
+      {!(available.review || available.brand || available.sheet) && shown !== "documents" ? <p className="rounded-box border border-dashed border-base-300 p-6 text-center text-sm opacity-60">Nothing to look at yet. The brand book appears here once the worker has built it.</p> : null}
+      {/* Kept while another tab is open, so choices that are not saved yet are not lost by looking at the brand book. */}
+      <div hidden={shown !== "documents"}>
+        <DocumentPicker deck={deck} busy={busy} {...(topic ? { topic } : {})} {...(onTell ? { onTell } : {})} onSaved={(r) => onDeckChanged?.(r)} />
+      </div>
       {shown === "brand" ? (
         <div role="group" aria-label="Brand book view" className="join">
           <button type="button" className={`btn btn-sm join-item ${brandView === "edit" ? "btn-primary" : ""}`} aria-pressed={brandView === "edit"} onClick={() => setBrandView("edit")}>
@@ -89,19 +99,10 @@ export function DeckPreview({ deck, state, focus, busy = false, onApplied }: { d
             onApplied?.(result);
           }}
         />
-      ) : shown === "versions" ? (
-        <div className="space-y-2">
-          <ul className="flex flex-wrap gap-1">
-            {previews.versions.map((v) => (
-              <li key={v}>
-                <button type="button" className={`btn btn-xs ${versionPath === v ? "btn-primary" : ""}`} onClick={() => setVersion(v)}>
-                  {/deck-(v[\d.]+)\.html$/.exec(v)?.[1] ?? v}
-                </button>
-              </li>
-            ))}
-          </ul>
-          {versionPath ? <PreviewFile deckId={deckId} rel={versionPath} /> : null}
-        </div>
+      ) : shown === "plan" ? (
+        <PlanView deck={deck} busy={busy} onGate={(body, shown) => onGate?.(body, shown)} onSaved={(r) => onDeckChanged?.(r)} />
+      ) : shown === "review" ? (
+        <DeckReview deckId={deckId} versions={reviewable} initialPath={reviewAt} {...(onRequestChange ? { onRequestChange } : {})} />
       ) : file ? (
         <PreviewFile key={`${file.path}:${file.modified}`} deckId={deckId} rel={file.path} />
       ) : null}
@@ -121,6 +122,7 @@ function PreviewFile({ deckId, rel }: { deckId: string; rel: string }) {
   const ext = extOf(rel);
   if (failed) return <div role="alert" className="alert alert-error text-sm">This file could not be loaded.</div>;
   if (url === null) return <div className="py-10 text-center text-sm opacity-60">Loading...</div>;
+  // The brand book page is the worker's output too: it is shown from a local copy in a frame with no permissions at all.
   if (ext === ".html") return <iframe title={rel} src={url} sandbox="" referrerPolicy="no-referrer" className="h-[70vh] w-full rounded-box border border-base-300 bg-white" />;
   if (ext === ".pdf")
     return (

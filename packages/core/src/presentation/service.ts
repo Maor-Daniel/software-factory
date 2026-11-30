@@ -9,11 +9,13 @@ import { agentsJson, seedAgentPrompt } from "./agent";
 import { parseAsk } from "./ask";
 import { type BrandResult, type BrandSelection, type BrandState, applyBrandSelection, readBrand } from "./brand";
 import { hookSettings, writeConfineScript } from "./confine";
+import { DOCUMENTS_NOTE, type DocumentCandidate, type StageResult, candidatesFor, stageDocuments, stagedIsStale } from "./documents";
+import { PLAN_EDITED_NOTE, type PlanState, readPlan, savePlanEdits } from "./plan";
 import { scanDeck, versionsOf } from "./scan";
 import { deckSkillDir, skillHealth } from "./skill";
 import { BackgroundRuns, type Subscription } from "../runs";
 import { createDeck, deckDir, deleteDeck, getDeck, listDecks, saveDeck } from "./store";
-import { DECK_SKILL, type DeckMessage, type DeckMeta, type DeckState, type DeckWorking, type Gate, type NewDeckInput, type PresentationEvent, WORKER_AGENT } from "./types";
+import { DECK_SKILL, type DeckMessage, type DeckMeta, type DeckState, type DeckWorking, type DocumentPick, type Gate, type NewDeckInput, type PresentationEvent, WORKER_AGENT } from "./types";
 
 export interface DeckTurnInput {
   /** What the person typed. The first turn may leave it empty, because the form already said everything. */
@@ -48,7 +50,7 @@ export interface PresentationServiceOptions {
 }
 
 const LANGUAGE_NAME = { he: "Hebrew", en: "English" } as const;
-const GATE_NAME: Record<Gate, string> = { brand: "the brand book", template: "the template" };
+const GATE_NAME: Record<Gate, string> = { brand: "the brand book", template: "the template", plan: "the slide plan" };
 
 /** The tools of the worker. Writing is confined to the deck folder by the hook, and Bash to the scripts the skill names. */
 function toolsFor(skillDir: string): { tools: string[]; allowed: string[] } {
@@ -66,6 +68,7 @@ export function openingPrompt(deck: DeckMeta, note: string): string {
     `Website: ${deck.website === "" ? "not known yet" : deck.website}`,
     ...(deck.meeting === "" ? [] : [`Meeting: ${deck.meeting}`]),
     ...(deck.date === "" ? [] : [`Date: ${deck.date}`]),
+    ...(deck.topic === undefined || deck.topic === "" ? [] : [`Topic: ${deck.topic}`]),
     `Deck language: ${LANGUAGE_NAME[deck.language]}`,
     "The project folder is the current folder.",
   ];
@@ -129,7 +132,9 @@ export class PresentationService {
 
   async state(deck: DeckMeta, working: DeckWorking | null = this.working(deck.id)): Promise<DeckState> {
     const files = await scanDeck(deckDir(this.opts.home, deck.slug));
-    const stage = deck.conversation === null ? "company" : !deck.brand_approved ? "brand" : !deck.template_approved ? "template" : "content";
+    // The plan is a step only when the worker has written one, so a deck made before plans existed never moves back.
+    const stage: DeckState["stage"] =
+      deck.conversation === null ? "company" : !deck.brand_approved ? "brand" : !deck.template_approved ? "template" : deck.plan_approved === false && (await readPlan(deckDir(this.opts.home, deck.slug))).plan !== null ? "plan" : "content";
     return { stage, files, versions: versionsOf(files), working };
   }
 
@@ -164,6 +169,29 @@ export class PresentationService {
     });
   }
 
+  /** The slide plan the worker wrote, as far as it can be used. */
+  async plan(id: string): Promise<PlanState & { approved: boolean }> {
+    const deck = await getDeck(this.opts.home, id);
+    return { ...(await readPlan(deckDir(this.opts.home, deck.slug))), approved: deck.plan_approved === true };
+  }
+
+  /** The person's changes to the plan: the order of the slides, and which are in. The worker is told on its next turn. */
+  async savePlan(id: string, edits: unknown): Promise<{ deck: DeckMeta; state: DeckState } & PlanState> {
+    const { home } = this.opts;
+    let deck = await getDeck(home, id);
+    if (this.busy(id)) throw new FactoryError("chat-busy", "This presentation is still working");
+    if (deck.plan_approved === true) throw new FactoryError("presentation-blocked", "The plan is approved. Ask for changes instead, so the worker rebuilds what depends on it");
+    this.starting.add(id);
+    try {
+      const plan = await savePlanEdits(deckDir(home, deck.slug), edits);
+      deck = { ...deck, plan_edited: true, updated_at: new Date().toISOString() };
+      await saveDeck(home, deck);
+      return { plan, problem: null, deck, state: await this.state(deck) };
+    } finally {
+      this.starting.delete(id);
+    }
+  }
+
   /** The brand of a deck, for the editor. Null until the worker has made `brand.json`. */
   async brand(id: string): Promise<BrandState | null> {
     const deck = await getDeck(this.opts.home, id);
@@ -195,6 +223,34 @@ export class PresentationService {
         throw err;
       }
       await markEdited();
+      return { ...result, deck, state: await this.state(deck) };
+    } finally {
+      this.starting.delete(id);
+    }
+  }
+
+  /** The library's entries ranked for this deck's topic, or for what the person typed. Nothing is copied or changed. */
+  async suggestDocuments(id: string, query = ""): Promise<{ candidates: DocumentCandidate[]; chosen: DocumentPick[] }> {
+    const deck = await getDeck(this.opts.home, id);
+    return { candidates: await candidatesFor(this.opts.home, deck, query), chosen: deck.documents ?? [] };
+  }
+
+  /**
+   * The person's chosen documents, copied into the deck folder. Like a brand edit it counts as work on the deck: a turn cannot start in the
+   * middle, and the worker is told once on its next turn. Choosing none is allowed, and takes every earlier copy away.
+   */
+  async saveDocuments(id: string, picks: DocumentPick[]): Promise<{ deck: DeckMeta; state: DeckState } & StageResult> {
+    const { home } = this.opts;
+    let deck = await getDeck(home, id);
+    if (this.busy(id)) throw new FactoryError("chat-busy", "This presentation is still working");
+    this.starting.add(id);
+    try {
+      const result = await stageDocuments(home, deck, picks);
+      const kept = new Set(result.staged.map((s) => s.ref));
+      // What is saved is what was copied: a choice that was refused is not kept, or the page would say a document is in when it is not.
+      const copied = picks.filter((p) => kept.has(p.ref) && result.skipped.every((s) => !(s.ref === p.ref && s.path === (p.path ?? ""))));
+      deck = { ...deck, documents: copied, documents_edited: true, updated_at: new Date().toISOString() };
+      await saveDeck(home, deck);
       return { ...result, deck, state: await this.state(deck) };
     } finally {
       this.starting.delete(id);
@@ -237,9 +293,17 @@ export class PresentationService {
       const first = deck.conversation === null;
       if ((input.approve || input.changes) && first) throw new FactoryError("presentation-invalid", "There is nothing to approve yet");
       if (input.approve === "template" && !deck.brand_approved) throw new FactoryError("presentation-invalid", "Approve the brand book before the template");
+      if (input.approve === "plan") {
+        if (!deck.template_approved) throw new FactoryError("presentation-invalid", "Approve the template before the plan");
+        if ((await readPlan(deckDir(home, deck.slug))).plan === null) throw new FactoryError("presentation-invalid", "There is no plan to approve yet");
+      }
       const answer = answerPrompt(input);
       if (!first && answer === "") throw new FactoryError("chat-invalid", "Type something to answer");
-      const text = !first && deck.brand_edited ? `${BRAND_EDITED_NOTE}\n\n${answer}` : answer;
+      // A chosen file that changed in the library is copied again first, so the worker never reads an old copy.
+      const stale = !first && (deck.documents?.length ?? 0) > 0 && !deck.documents_edited && (await stagedIsStale(home, deck));
+      if (stale) await stageDocuments(home, deck, deck.documents);
+      const notes = [...(!first && deck.brand_edited ? [BRAND_EDITED_NOTE] : []), ...(deck.documents_edited || stale ? [DOCUMENTS_NOTE] : []), ...(!first && deck.plan_edited ? [PLAN_EDITED_NOTE] : [])];
+      const text = notes.length === 0 ? answer : `${notes.join("\n\n")}\n\n${answer}`;
       if (input.changes && (input.prompt ?? "").trim() === "") throw new FactoryError("chat-invalid", "Say what should change");
 
       const worker = { ...(await this.worker(deck)), timeoutMs: TURN_CEILING_MS };
@@ -247,10 +311,15 @@ export class PresentationService {
         ...(first ? { prompt: openingPrompt(deck, text), skill: DECK_SKILL } : { conversation: deck.conversation as string, prompt: text }),
         worker,
       });
+      const planApproved = input.approve === "plan" ? true : input.approve === "template" && deck.plan_approved === undefined ? false : deck.plan_approved;
       deck = {
         ...deck,
         conversation: run.conversation.id,
         brand_edited: false,
+        documents_edited: false,
+        plan_edited: false,
+        // A deck that was already past its template when plans came in has no flag, and so never has a plan step put in front of it.
+        ...(planApproved === undefined ? {} : { plan_approved: planApproved }),
         brand_approved: deck.brand_approved || input.approve === "brand",
         template_approved: deck.template_approved || input.approve === "template",
         updated_at: new Date().toISOString(),

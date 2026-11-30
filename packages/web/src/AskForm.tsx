@@ -1,4 +1,5 @@
-import type { Ask } from "@factory/core";
+import type { Ask, DeckMeta } from "@factory/core";
+import { DocumentPicker } from "./DocumentPicker";
 import { useState } from "react";
 import { type Answer, type TurnBody, answerFor, optionsOf } from "./presentation-ui";
 
@@ -8,12 +9,14 @@ interface Props {
   onAnswer(body: TurnBody, shown: string): void;
   /** Looks at the file this question points at, for example the brand book page. */
   onPreview?(path: string): void;
+  /** For a question about documents: the deck whose library choices the form saves. */
+  deck?: DeckMeta;
   /** More buttons beside the answer button, such as "Not sure". */
   actions?: React.ReactNode;
 }
 
 /** The worker's question as a form. Every answer goes back as the next turn, in the person's own words. */
-export function AskForm({ ask, busy, onAnswer, onPreview, actions }: Props) {
+export function AskForm({ ask, busy, onAnswer, onPreview, actions, deck }: Props) {
   const [picked, setPicked] = useState<string[]>([]);
   const [other, setOther] = useState("");
   const [text, setText] = useState("");
@@ -33,6 +36,27 @@ export function AskForm({ ask, busy, onAnswer, onPreview, actions }: Props) {
   function toggle(label: string) {
     if (ask.type === "single") setPicked([label]);
     else setPicked((p) => (p.includes(label) ? p.filter((x) => x !== label) : [...p, label]));
+  }
+
+  if (ask.type === "documents") {
+    return (
+      <div className="space-y-3 rounded-box border border-primary/40 bg-primary/5 p-3" aria-label="The worker asks">
+        <p className="font-medium" dir="auto">
+          {ask.question}
+        </p>
+        {deck ? (
+          <DocumentPicker deck={deck} busy={busy} answers {...(ask.topic ? { topic: ask.topic } : {})} onTell={(summary) => onAnswer({ prompt: summary }, summary)} />
+        ) : (
+          <p className="text-sm opacity-70">Open the Documents tab to choose.</p>
+        )}
+        <div className="flex gap-2">
+          <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onAnswer({ prompt: "I will not choose documents. Use only what I tell you." }, "No documents")}>
+            Skip documents
+          </button>
+          {actions}
+        </div>
+      </div>
+    );
   }
 
   return (
