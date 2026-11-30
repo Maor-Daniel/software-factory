@@ -6,7 +6,7 @@
 export const GLOBAL_PAGES = ["workspaces", "status", "chat", "dreamer", "projects", "pipeline", "skills", "claude", "activity", "workspace", "changes", "references", "settings"] as const;
 export type GlobalPage = (typeof GLOBAL_PAGES)[number];
 
-export const WORKSPACE_PAGES = ["overview", "chat", "pipeline", "presentations"] as const;
+export const WORKSPACE_PAGES = ["overview", "chat", "files", "pipeline", "presentations"] as const;
 export type WorkspacePage = (typeof WORKSPACE_PAGES)[number];
 
 /** A global page may name one thing inside it (a dream), and then `id` is there. A page with nothing named has no `id` at all. */

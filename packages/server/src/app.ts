@@ -109,6 +109,7 @@ import { EventHub } from "./events";
 import { bearerAuth, hostOriginGuard } from "./guard";
 import { jsonBodyLimit, securityHeaders } from "./headers";
 import { registerChatRoutes as registerFactoryChatRoutes } from "./chat";
+import { registerFileRoutes, type OpenMode } from "./files";
 import { registerDreamerRoutes } from "./dreamer";
 import { registerPresentationRoutes } from "./presentations";
 import { registerReferenceRoutes } from "./references";
@@ -157,6 +158,8 @@ export interface AppOptions {
   onClose?: (stop: () => void) => void;
   /** Set to false to leave processes an earlier server left behind alone. Tests that share a folder with a live server use it. */
   sweepOrphans?: boolean;
+  /** Shows or opens a workspace file with the system. Tests replace it, so that no window opens. */
+  openFile?: (mode: OpenMode, abs: string) => Promise<void>;
   /** Dreamer, which shapes ideas and can bring one to the pipeline. Defaults to one on the same chat service and pipeline. */
   dreamer?: DreamerService;
   /** Reports the state of the background loop that follows firstmate. */
@@ -222,6 +225,9 @@ const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503 | 504>> = {
   "dream-not-found": 404,
   "dream-blocked": 409,
   "chat-blocked": 409,
+  "file-not-found": 404,
+  "file-blocked": 403,
+  "file-conflict": 409,
   "chat-failed": 502,
   "account-not-found": 404,
   "account-exists": 409,
@@ -521,6 +527,7 @@ export function createApp(opts: AppOptions): Hono {
   registerInterviewRoutes(app, { interviews });
   const chatService = opts.chat ?? new FactoryChatService({ home, login: claude.login, skills: ctx });
   registerFactoryChatRoutes(app, { home, skills: ctx, chat: chatService });
+  registerFileRoutes(app, { home, changes: chatService.approvals.changes, opener: opts.openFile });
   const presentations = opts.presentations ?? new PresentationService({ home, chat: chatService, skills: ctx });
   registerPresentationRoutes(app, { home, skills: ctx, presentations });
   const dreamer = opts.dreamer ?? new DreamerService({ home, chat: chatService, pipeline });

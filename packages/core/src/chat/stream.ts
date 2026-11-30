@@ -70,6 +70,8 @@ export class StreamParser {
     if (ev.type === "content_block_start" && isObj(ev.content_block) && ev.content_block.type === "tool_use") {
       return this.toolStart(ev.content_block);
     }
+    // A new piece of text after an earlier one (the words said after a tool ran) starts a new paragraph, instead of running on from the last word.
+    if (ev.type === "content_block_start" && isObj(ev.content_block) && ev.content_block.type === "text" && this.sawText) return [{ type: "text", text: "\n\n" }];
     return [];
   }
 

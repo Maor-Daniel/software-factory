@@ -8,14 +8,48 @@ export type ChatEvent =
   | { type: "tool"; id: string; name: string; status: "running" | "done" | "failed" }
   | { type: "limit"; status: string; kind: string | null; resets_at: number | null }
   | { type: "done"; cost_usd: number | null; input_tokens: number | null; output_tokens: number | null; stop_reason: string | null }
+  | { type: "approval"; approval: ApprovalView }
+  | ({ type: "approval_resolved" } & ChatChange)
   | { type: "error"; code: "chat-unavailable" | "chat-failed" | "chat-busy"; message: string };
 
 /** Which tools the model may use in a chat. Read-only is the default: a question should not edit files or run commands. */
-export const CHAT_TOOL_MODES = ["read-only", "none"] as const;
+export const CHAT_TOOL_MODES = ["read-only", "ask-edit", "none"] as const;
 export type ChatToolMode = (typeof CHAT_TOOL_MODES)[number];
+
+/** A change Claude asks to make to a file, waiting for a person to say yes or no. */
+export interface ApprovalView {
+  /** The tool call's id. */
+  id: string;
+  conversation: string;
+  tool: "Write" | "Edit";
+  /** Relative to the project folder. */
+  path: string;
+  /** The file is there now. */
+  exists: boolean;
+  /** The file as it is now, or null when it is new. */
+  before: string | null;
+  /** The file as it would be if this is allowed. */
+  after: string;
+  /** Why the change cannot be made as asked, when it cannot. */
+  problem?: string;
+  at: string;
+}
+
+/** What became of one change Claude asked to make. Kept with the answer, so the thread can show it again later. */
+export interface ChatChange {
+  id: string;
+  path: string;
+  outcome: "saved" | "denied" | "expired" | "failed";
+  /** The record to undo it with, when it was saved. */
+  change?: string;
+  action?: "created" | "edited";
+}
 
 /** What `read-only` allows: look at files, search, and read the web. Nothing that writes or runs. */
 export const READ_ONLY_TOOLS = ["Read", "Grep", "Glob", "WebSearch", "WebFetch"] as const;
+
+/** What `ask-edit` adds: Write and Edit, each of which waits for a person's yes. */
+export const EDIT_TOOLS = ["Write", "Edit"] as const;
 
 /** What kind of conversation this is. A worker's conversation (a presentation, a dream) is kept apart from the chats people start themselves. */
 export const CHAT_KINDS = ["chat", "presentation", "dreamer"] as const;
@@ -49,6 +83,10 @@ export interface FactoryChatMessage {
   at: string;
   /** The skill the person picked for this message. `text` stays what they typed: the skill is only a prefix Claude Code resolves. */
   skill?: string;
+  /** The project files the person attached to this message, relative to the project folder. */
+  files?: string[];
+  /** On an answer: what happened to the changes Claude asked to make while writing it. */
+  changes?: ChatChange[];
 }
 
 export interface ChatMeta {

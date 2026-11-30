@@ -14,6 +14,6 @@ export async function tempDir(prefix = "sf-test-"): Promise<string> {
 
 export function cleanupTempDirs(): void {
   afterEach(async () => {
-    await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+    await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })));
   });
 }

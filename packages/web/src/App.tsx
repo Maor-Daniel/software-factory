@@ -17,6 +17,7 @@ import { type GlobalPage, type Route, type WorkspacePage, globalHref, parseRoute
 import { Workspace } from "./Workspace";
 import { Presentations } from "./Presentations";
 import { RunningPanel, useRunning } from "./Running";
+import { Files } from "./Files";
 import { WorkspaceHeader, WorkspaceOverview, Workspaces } from "./Workspaces";
 
 interface NavItem {
@@ -54,6 +55,7 @@ const NAV: { heading: string | null; items: NavItem[] }[] = [
 const WORKSPACE_NAV: { label: string; page: WorkspacePage }[] = [
   { label: "Overview", page: "overview" },
   { label: "Chat", page: "chat" },
+  { label: "Files", page: "files" },
   { label: "Pipeline", page: "pipeline" },
   { label: "Presentations", page: "presentations" },
 ];
@@ -100,6 +102,7 @@ function Screen({ route }: { route: Route }) {
       <WorkspaceHeader project={project} current={page} />
       {page === "overview" ? <WorkspaceOverview project={project} /> : null}
       {page === "chat" ? <Chat key={project} workspace={project} conversationId={id} onNavigate={(next) => window.location.assign(workspaceHref(project, "chat", next))} /> : null}
+      {page === "files" ? <Files key={project} project={project} /> : null}
       {page === "pipeline" ? <Pipeline key={project} workspace={project} /> : null}
       {page === "presentations" ? <Presentations project={project} deckId={id} /> : null}
     </>

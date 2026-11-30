@@ -29,7 +29,8 @@ const MetaSchema = z.object({
   turns: z.number().int(),
   kind: z.enum(CHAT_KINDS).optional(),
 });
-const MessageSchema = z.object({ role: z.enum(["user", "assistant"]), text: z.string(), at: z.string(), skill: z.string().optional() });
+const ChangeSchema = z.object({ id: z.string(), path: z.string(), outcome: z.enum(["saved", "denied", "expired", "failed"]), change: z.string().optional(), action: z.enum(["created", "edited"]).optional() });
+const MessageSchema = z.object({ role: z.enum(["user", "assistant"]), text: z.string(), at: z.string(), skill: z.string().optional(), files: z.array(z.string()).optional(), changes: z.array(ChangeSchema).optional() });
 
 export function isConversationId(id: string): boolean {
   return ID.test(id);

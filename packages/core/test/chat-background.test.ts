@@ -112,14 +112,16 @@ describe("chat in the background", () => {
   });
 
   it("keeps a silent turn alive while any tool is still running, even after another finished", async () => {
-    const { service, slow, fake } = await setup({ idleMs: 300 });
+    // The idle limit is well above how long a busy machine can take to start the process, so only a tool that is really running can keep it alive.
+    const { service, slow, fake } = await setup({ idleMs: 1500 });
     await slow(true);
     await fake.say([
       { type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Read", input: {} }, { type: "tool_use", id: "t2", name: "Bash", input: {} }] } },
       { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] } },
     ]);
     const run = await service.start({ prompt: "hello" });
-    await new Promise((r) => setTimeout(r, 1000));
+    for (let i = 0; i < 400 && service.working(run.conversation.id)?.activity !== "Bash"; i++) await new Promise((r) => setTimeout(r, 25));
+    await new Promise((r) => setTimeout(r, 2200));
     expect(service.working(run.conversation.id)).toMatchObject({ activity: "Bash" });
     service.stop(run.conversation.id);
     const events = await read(run.events);

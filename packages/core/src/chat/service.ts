@@ -5,14 +5,18 @@ import { FactoryError } from "../errors";
 import type { FactoryHome } from "../home";
 import { getLocalPaths } from "../projects";
 import { type SkillsContext, listChatSkills } from "../skills";
+import { checkAttachments } from "../files/service";
+import { ApprovalBroker, type Watcher, approvalSettings, writeApprovalHook } from "./approvals";
 import { PidRegistry } from "./pids";
 import { seededPrompt } from "./seed";
 import { StreamParser } from "./stream";
 import { type ChatSpawn, spawnStreaming } from "./spawn-stream";
 import { appendMessage, createConversation, deriveTitle, getConversation, readInstructions, readMessages, saveMeta } from "./store";
-import { type ChatEvent, type ChatKind, type ChatMeta, type ChatToolMode, type ChatWorkerSpec, READ_ONLY_TOOLS } from "./types";
+import { type ChatChange, type ChatEvent, type ChatKind, type ChatMeta, type ChatToolMode, type ChatWorkerSpec, EDIT_TOOLS, READ_ONLY_TOOLS } from "./types";
 
 export const FACTORY_CHAT_MAX_PROMPT_CHARS = 50_000;
+/** The most project files one message can carry. */
+export const MAX_ATTACHED_FILES = 10;
 /** At most this many generations at once, chat and workers together, so they cannot use up the subscription's window. */
 export const MAX_CONCURRENT_CHATS = 3;
 /** At most this many at once for one project, so one project cannot take every place and starve the others. */
@@ -30,6 +34,8 @@ export interface ChatSendInput {
   tools?: ChatToolMode;
   /** A skill to run this message with, by name. It must be one `listChatSkills` offers for the conversation's project. */
   skill?: string;
+  /** Project files to put in front of Claude with this message, relative to the project folder. They must be ordinary files inside it. */
+  files?: string[];
   /** Set only by factory code (the presentation and dreamer workers): runs the turn as an agent with its own tools and folder. */
   worker?: ChatWorkerSpec;
 }
@@ -55,6 +61,8 @@ export interface ChatWorking {
   since: string;
   /** The tool in use, or null. */
   activity: string | null;
+  /** How many changes Claude is waiting for a yes or no on. */
+  approvals: number;
 }
 
 /** One generation that is running, whoever started it. */
@@ -65,6 +73,7 @@ export interface RunningTurn {
   title: string;
   since: string;
   activity: string | null;
+  approvals: number;
 }
 
 interface ActiveTurn {
@@ -94,10 +103,21 @@ export interface ChatServiceOptions {
   maxPerProject?: number;
   /** How long a turn may be silent before it is ended as stuck. */
   idleMs?: number;
+  /** Holds the changes waiting for a person's yes. One is made when none is given. */
+  approvals?: ApprovalBroker;
+}
+
+/** Said to Claude in a chat that may change files, so it explains a change in words the person can judge, and does not argue with a no. */
+export const EDIT_NOTE =
+  "You may create and edit files in this project with the Write and Edit tools. Each change is shown to the person, who allows or declines it before anything is saved, so say in plain words what a change is for. If a change is declined, do not try to make it again unless they ask. You cannot run commands in this chat.";
+
+/** The line that tells Claude which files the person attached. Appended, so a skill's `/name` stays first. */
+export function attachedFilesNote(files: string[]): string {
+  return files.length === 0 ? "" : `\n\nThe person attached these files from the project folder (paths relative to it). Read them if they are relevant:\n${files.map((f) => `- ${f}`).join("\n")}`;
 }
 
 /** The arguments for one turn. Pure, so the choices that matter (resume, tools, instructions) can be tested without a process. */
-export function buildChatArgs(opts: { prompt: string; resume: string | null; tools: ChatToolMode; instructions: string; skill?: string | null; worker?: ChatWorkerSpec | null }): string[] {
+export function buildChatArgs(opts: { prompt: string; resume: string | null; tools: ChatToolMode; instructions: string; skill?: string | null; worker?: ChatWorkerSpec | null; approvalSettings?: string }): string[] {
   const args = ["-p", "--output-format", "stream-json", "--include-partial-messages", "--verbose"];
   if (opts.resume) args.push("--resume", opts.resume);
   // Appended, never replacing: Claude Code keeps its own behaviour and the user's CLAUDE.md, skills and agents load as they always do.
@@ -110,6 +130,10 @@ export function buildChatArgs(opts: { prompt: string; resume: string | null; too
     for (const dir of w.addDirs ?? []) args.push("--add-dir", dir);
     // What is not allowed here is refused rather than asked about, as -p cannot ask. The hook in the settings narrows Bash and writes further.
     args.push("--tools", w.tools.join(","), "--allowedTools", w.allowedTools.join(","));
+  } else if (opts.tools === "ask-edit") {
+    // Write and Edit are offered but never allowed outright: the hook in the settings holds each one until a person answers, and refuses it if nobody does.
+    if (opts.approvalSettings === undefined) throw new Error("A chat that may edit files needs its approval hook");
+    args.push("--settings", opts.approvalSettings, "--tools", [...READ_ONLY_TOOLS, ...EDIT_TOOLS].join(","), "--allowedTools", READ_ONLY_TOOLS.join(","));
   } else if (opts.tools === "none") args.push("--tools", "");
   else args.push("--tools", READ_ONLY_TOOLS.join(","), "--allowedTools", READ_ONLY_TOOLS.join(","));
   // A chosen skill goes in as `/name text`, which Claude Code resolves itself, so supporting files and frontmatter behave as in the terminal.
@@ -133,11 +157,14 @@ export class FactoryChatService {
   private readonly bin: string;
   private readonly spawn: ChatSpawn;
   private readonly pids: PidRegistry;
+  /** The changes Claude has asked to make and nobody has answered yet. */
+  readonly approvals: ApprovalBroker;
 
   constructor(private readonly opts: ChatServiceOptions) {
     this.bin = opts.bin ?? "claude";
     this.spawn = opts.spawn ?? spawnStreaming;
     this.pids = new PidRegistry(opts.home);
+    this.approvals = opts.approvals ?? new ApprovalBroker(opts.home);
   }
 
   private get maxConcurrent(): number {
@@ -146,13 +173,13 @@ export class FactoryChatService {
 
   /** Every turn that is generating now, for the panel that lists and stops them. */
   running(): RunningTurn[] {
-    return [...this.active.entries()].map(([conversation, t]) => ({ conversation, kind: t.kind, project: t.project, title: t.title, since: new Date(t.startedAt).toISOString(), activity: t.activity }));
+    return [...this.active.entries()].map(([conversation, t]) => ({ conversation, kind: t.kind, project: t.project, title: t.title, since: new Date(t.startedAt).toISOString(), activity: t.activity, approvals: this.approvals.pending(conversation).length }));
   }
 
   /** What a chat is doing, or null when it is idle. */
   working(id: string): ChatWorking | null {
     const t = this.active.get(id);
-    return t ? { since: new Date(t.startedAt).toISOString(), activity: t.activity } : null;
+    return t ? { since: new Date(t.startedAt).toISOString(), activity: t.activity, approvals: this.approvals.pending(id).length } : null;
   }
 
   /** The conversations that are generating now, by id. */
@@ -221,15 +248,27 @@ export class FactoryChatService {
     if (skill !== null) await this.assertSkill(skill, project);
     const worker = input.worker ?? null;
     const cwd = worker ? worker.cwd : await this.workingDir(project);
+    const wanted = input.files ?? [];
+    if (wanted.length > MAX_ATTACHED_FILES) throw new FactoryError("chat-invalid", `At most ${MAX_ATTACHED_FILES} files can be attached to one message`);
+    if (wanted.length > 0 && (worker || project === null)) throw new FactoryError("chat-invalid", "Files can only be attached in a chat that belongs to a project");
+    const files = wanted.length > 0 ? await checkAttachments(cwd, wanted) : [];
     const conversation = meta ?? (await createConversation(home, { prompt, project, tools: input.tools ?? "read-only", kind: worker?.kind }));
     if ((conversation.kind ?? "chat") !== (worker?.kind ?? "chat")) throw new FactoryError("chat-invalid", "This conversation does not belong to that worker");
     // A conversation keeps the tools it started with: widening them mid-way would surprise whoever opened it.
     const tools = conversation.tools;
-    const instructions = worker?.skipInstructions ? "" : await readInstructions(home);
+    if (tools === "ask-edit" && (worker || project === null)) throw new FactoryError("chat-invalid", "Claude can only change files in a chat that belongs to a project");
+    let instructions = worker?.skipInstructions ? "" : await readInstructions(home);
+    let approval: { dir: string; settingsJson: string } | null = null;
+    if (tools === "ask-edit" && !worker) {
+      instructions = [instructions.trim(), EDIT_NOTE].filter((t) => t !== "").join("\n\n");
+      const dir = this.approvals.dirFor(conversation.id);
+      approval = { dir, settingsJson: approvalSettings(await writeApprovalHook(home), cwd, dir) };
+    }
+    const toClaude = prompt + attachedFilesNote(files);
 
     const controller = new AbortController();
     this.active.set(conversation.id, { kind: conversation.kind ?? "chat", project: conversation.project, title: conversation.title, startedAt: Date.now(), activity: null, running: new Map(), abort: () => controller.abort() });
-    const args = buildChatArgs({ prompt, resume: conversation.session_id, tools, instructions, skill, worker });
+    const args = buildChatArgs({ prompt: toClaude, resume: conversation.session_id, tools, instructions, skill, worker, approvalSettings: approval?.settingsJson });
     const state = { started: false };
     return {
       conversation,
@@ -238,7 +277,7 @@ export class FactoryChatService {
         // Events nobody ever started reading never reach the cleanup at the end of the run, so the place is given back here.
         if (!state.started) this.active.delete(conversation.id);
       },
-      events: this.run({ conversation, prompt, skill, args, cwd, env: withoutApiEnv(env), signal: controller.signal, state, timeoutMs: worker?.timeoutMs ?? this.opts.timeoutMs, tools, instructions, worker }),
+      events: this.run({ conversation, prompt, toClaude, skill, files, args, cwd, env: withoutApiEnv(env), signal: controller.signal, state, timeoutMs: worker?.timeoutMs ?? this.opts.timeoutMs, tools, instructions, worker, approval }),
     };
   }
 
@@ -277,7 +316,7 @@ export class FactoryChatService {
     return checkout;
   }
 
-  private async *run(job: { conversation: ChatMeta; prompt: string; skill: string | null; args: string[]; cwd: string; env: NodeJS.ProcessEnv; signal: AbortSignal; state: { started: boolean }; timeoutMs: number | undefined; tools: ChatToolMode; instructions: string; worker: ChatWorkerSpec | null }): AsyncGenerator<ChatEvent> {
+  private async *run(job: { conversation: ChatMeta; prompt: string; toClaude: string; skill: string | null; files: string[]; approval: { dir: string; settingsJson: string } | null; args: string[]; cwd: string; env: NodeJS.ProcessEnv; signal: AbortSignal; state: { started: boolean }; timeoutMs: number | undefined; tools: ChatToolMode; instructions: string; worker: ChatWorkerSpec | null }): AsyncGenerator<ChatEvent> {
     const { home } = this.opts;
     const { conversation: meta } = job;
     job.state.started = true;
@@ -297,14 +336,18 @@ export class FactoryChatService {
     let finished = false;
     let lost = false;
     let pidOfRun: number | null = null;
+    let watcher: Watcher | null = null;
+    let changes: ChatChange[] = [];
     const pidWrites: Promise<void>[] = [];
+    const settling: Promise<void>[] = [];
     let resumed = meta.session_id !== null;
     const idleMs = this.opts.idleMs ?? IDLE_LIMIT_MS;
 
     try {
       // What was said before this message, read before it is stored: it is what a fresh session is given if the old one is gone.
       const before = resumed ? await readMessages(home, meta.id).catch(() => []) : [];
-      await appendMessage(home, meta.id, { role: "user", text: job.prompt, at: new Date().toISOString(), ...(job.skill ? { skill: job.skill } : {}) });
+      await appendMessage(home, meta.id, { role: "user", text: job.prompt, at: new Date().toISOString(), ...(job.skill ? { skill: job.skill } : {}), ...(job.files.length > 0 ? { files: job.files } : {}) });
+      if (job.approval) watcher = this.approvals.watch({ conversation: meta.id, root: job.cwd, dir: job.approval.dir, emit: push });
       yield { type: "session", conversation: meta.id, session_id: sessionId };
 
       let args = job.args;
@@ -336,6 +379,12 @@ export class FactoryChatService {
                   if (e.status === "running") turn.running.set(e.id, e.name);
                   else turn.running.delete(e.id);
                   turn.activity = [...turn.running.values()].at(-1) ?? null;
+                }
+                // A change the person allowed is on disk once its tool reports back: that is when it is recorded, and the card is resolved.
+                if (e.status !== "running" && watcher) {
+                  const w = watcher;
+                  const ok = e.status === "done";
+                  settling.push(w.poll().then(() => w.toolFinished(e.id, ok)));
                 }
               }
               if (e.type === "text") answer += e.text;
@@ -376,12 +425,15 @@ export class FactoryChatService {
           wake = null;
         }
         result = await finish;
+        // A change the person allowed is settled once its tool has reported back. Its card is resolved before the stream ends, not after.
+        await Promise.allSettled(settling);
+        for (let next = queue.shift(); next; next = queue.shift()) yield next;
         const staleSession = resumed && attempt === 0 && !finished && result.ended === null && (lost || LOST_SESSION.test(result.stderr));
         if (!staleSession) break;
         // Claude Code no longer has the session (it cleans old ones). Start a fresh one, told what was said, so the person is not sent away.
         resumed = false;
         sessionId = null;
-        args = buildChatArgs({ prompt: seededPrompt(before, job.prompt), resume: null, tools: job.tools, instructions: job.instructions, skill: job.skill, worker: job.worker });
+        args = buildChatArgs({ prompt: seededPrompt(before, job.prompt) + attachedFilesNote(job.files), resume: null, tools: job.tools, instructions: job.instructions, skill: job.skill, worker: job.worker, approvalSettings: job.approval?.settingsJson });
         yield { type: "status", status: "continuing from the saved transcript" };
       }
       if (result === null) return;
@@ -397,7 +449,12 @@ export class FactoryChatService {
       // Kept busy until the words are on disk: a page that sees the turn end and reads the conversation must find the answer there.
       try {
         await Promise.all(pidWrites);
-        await this.record(meta, job.prompt, answer, sessionId, cost);
+        await Promise.allSettled(settling);
+        if (watcher) {
+          await watcher.stop();
+          changes = watcher.outcomes;
+        }
+        await this.record(meta, job.prompt, answer, sessionId, cost, changes);
       } finally {
         this.active.delete(meta.id);
       }
@@ -405,12 +462,12 @@ export class FactoryChatService {
   }
 
   /** Keeps what was said, even when the turn did not end well, and the session the next turn resumes. */
-  private async record(meta: ChatMeta, prompt: string, answer: string, sessionId: string | null, cost: number): Promise<void> {
+  private async record(meta: ChatMeta, prompt: string, answer: string, sessionId: string | null, cost: number, changes: ChatChange[] = []): Promise<void> {
     const { home } = this.opts;
     const now = new Date().toISOString();
     try {
       await getConversation(home, meta.id);
-      if (answer !== "") await appendMessage(home, meta.id, { role: "assistant", text: answer, at: now });
+      if (answer !== "" || changes.length > 0) await appendMessage(home, meta.id, { role: "assistant", text: answer, at: now, ...(changes.length > 0 ? { changes } : {}) });
       await saveMeta(home, {
         ...meta,
         title: meta.turns === 0 ? deriveTitle(prompt) : meta.title,
