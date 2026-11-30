@@ -1,4 +1,4 @@
-import type { DreamMeta, Project, PromoteResult } from "@factory/core";
+import type { DreamMeta, Inventory, Project, PromoteResult } from "@factory/core";
 import { useEffect, useRef, useState } from "react";
 import { api, send } from "./api";
 import { errorMessage } from "./skills-ui";
@@ -18,6 +18,8 @@ export function PromoteDialog({ dream, draft, onClose, onPromoted }: Props) {
   const [project, setProject] = useState("");
   const [title, setTitle] = useState(draft.title);
   const [idea, setIdea] = useState(draft.idea);
+  const [skills, setSkills] = useState<string[]>([]);
+  const [pickedSkills, setPickedSkills] = useState<string[]>([]);
   const [start, setStart] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -37,6 +39,17 @@ export function PromoteDialog({ dream, draft, onClose, onPromoted }: Props) {
     );
   }, []);
 
+  // Skills the factory manages for the chosen project or globally, which the worker can be told to follow, as in a new item.
+  useEffect(() => {
+    api<Inventory>("/api/skills")
+      .then((inv) => {
+        const names = [...new Set(inv.rows.filter((r) => r.source === "factory" && r.valid && (r.scope.kind === "global" || r.scope.project === project)).map((r) => r.name))].sort();
+        setSkills(names);
+        setPickedSkills((picked) => picked.filter((n) => names.includes(n)));
+      })
+      .catch(() => undefined);
+  }, [project]);
+
   // A local-only project has no pull request stages, which the pipeline cannot run yet, so it cannot receive an item.
   const usable = (projects ?? []).filter((p) => p.delivery_mode !== "local-only");
   const skipped = (projects ?? []).filter((p) => p.delivery_mode === "local-only");
@@ -49,7 +62,7 @@ export function PromoteDialog({ dream, draft, onClose, onPromoted }: Props) {
     setBusy(true);
     setError(null);
     try {
-      onPromoted(await send<PromoteResult>("POST", `/api/dreams/${encodeURIComponent(dream.id)}/promote`, { project, title: title.trim(), idea: idea.trim(), start }));
+      onPromoted(await send<PromoteResult>("POST", `/api/dreams/${encodeURIComponent(dream.id)}/promote`, { project, title: title.trim(), idea: idea.trim(), skills: pickedSkills, start }));
     } catch (err) {
       setError(errorMessage(err));
       setBusy(false);
@@ -92,6 +105,23 @@ export function PromoteDialog({ dream, draft, onClose, onPromoted }: Props) {
             Edit anything that is wrong. What you see here is exactly what is sent.
           </span>
         </label>
+
+        {skills.length > 0 ? (
+          <fieldset className="space-y-1">
+            <legend className="mb-1 text-sm font-medium">Skills to follow</legend>
+            {skills.map((name) => (
+              <label key={name} className="flex cursor-pointer items-center gap-3 text-sm">
+                <input
+                  type="checkbox"
+                  className="checkbox checkbox-sm"
+                  checked={pickedSkills.includes(name)}
+                  onChange={() => setPickedSkills((p) => (p.includes(name) ? p.filter((n) => n !== name) : [...p, name]))}
+                />
+                {name}
+              </label>
+            ))}
+          </fieldset>
+        ) : null}
 
         <label className="flex cursor-pointer items-start gap-3 text-sm">
           <input type="checkbox" className="checkbox checkbox-sm mt-0.5" checked={start} onChange={(e) => setStart(e.target.checked)} />

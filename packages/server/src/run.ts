@@ -125,7 +125,10 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
     keeper.start();
   }
 
+  // Whatever the app runs in the background must end with the server: a worker must not go on, unseen, after Ctrl+C.
+  const closers: (() => void)[] = [];
   const app = createApp({
+    onClose: (stop) => closers.push(stop),
     home: opts.home,
     token,
     allowedHosts,
@@ -168,6 +171,7 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
       await new Promise<void>((resolve) => {
         keeper.stop();
         supervisor.stop();
+        for (const stop of closers) stop();
         server.close(() => resolve());
         // Open SSE streams would keep close() waiting forever.
         (server as { closeAllConnections?: () => void }).closeAllConnections?.();

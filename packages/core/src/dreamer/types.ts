@@ -101,6 +101,8 @@ export const PromoteSchema = z
     project: z.string().trim().min(1).max(100),
     title: z.string().trim().min(1).max(200),
     idea: z.string().trim().min(1).max(20_000),
+    /** Names of skills the worker should follow, as in a new item. */
+    skills: z.array(z.string().trim().min(1).max(100)).max(50).default([]),
     start: z.boolean().default(false),
   })
   .strict();

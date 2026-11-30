@@ -1,6 +1,6 @@
 import type { ChatEvent } from "@factory/core";
 import { describe, expect, it } from "vitest";
-import { EMPTY_VIEW, applyEvent, costText, endTurn, fromStored, limitText, matchSkills, nearBottom, slashQuery, startTurn, toolLabel } from "../src/factory-chat-ui";
+import { EMPTY_VIEW, applyEvent, costText, endTurn, fromStored, limitText, matchSkills, resumeTurn, nearBottom, slashQuery, startTurn, toolLabel } from "../src/factory-chat-ui";
 
 const fold = (events: ChatEvent[], from = startTurn(EMPTY_VIEW, "hi")) => events.reduce(applyEvent, from);
 
@@ -122,5 +122,16 @@ describe("skills in the chat box", () => {
       { role: "user", text: "old", at: "t" },
     ]);
     expect(v.messages.map((m) => m.skill)).toEqual(["review", null]);
+  });
+});
+
+describe("resumeTurn", () => {
+  it("shows an empty answer that fills from the first event, once", () => {
+    const stored = fromStored("c", [{ role: "user", text: "go", at: "t" }]);
+    const resumed = resumeTurn(stored);
+    expect(resumed).toMatchObject({ busy: true });
+    expect(resumed.messages.at(-1)).toMatchObject({ role: "assistant", text: "", streaming: true });
+    expect(resumeTurn(resumed).messages).toHaveLength(resumed.messages.length);
+    expect(applyEvent(resumed, { type: "text", text: "Hi" }).messages.at(-1)).toMatchObject({ text: "Hi" });
   });
 });

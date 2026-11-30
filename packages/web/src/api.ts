@@ -129,7 +129,7 @@ export function subscribe(
 /**
  * POST and read the answer as it is written. The server replies with Server-Sent Events, and EventSource can neither POST nor send the token,
  * so this reads the body with fetch. A refusal (not signed in, busy, a bad message) comes back as an ordinary error before any event.
- * Aborting `signal` closes the connection, and the server ends the generation behind it.
+ * Aborting `signal` closes this view of the answer. Whether the work behind it goes on is up to the caller's server.
  */
 export async function postStream(path: string, body: unknown, onMessage: (m: SseMessage) => void, signal: AbortSignal): Promise<void> {
   const res = await fetch(path, { method: "POST", headers: { ...authHeaders(), "Content-Type": "application/json" }, body: JSON.stringify(body), signal });
@@ -142,4 +142,23 @@ export async function postStream(path: string, body: unknown, onMessage: (m: Sse
     if (done) break;
     for (const m of parser.push(decoder.decode(value, { stream: true }))) onMessage(m);
   }
+}
+
+/**
+ * GET and read a stream that is already running on the server, from its first event. Returns false when there is none (204): the work is
+ * done or never started. Aborting `signal` only closes this view, and the work on the server goes on.
+ */
+export async function getStream(path: string, onMessage: (m: SseMessage) => void, signal: AbortSignal): Promise<boolean> {
+  const res = await fetch(path, { headers: authHeaders(), signal });
+  if (res.status === 204) return false;
+  if (!res.ok || !res.body) return parse<never>(res).then(() => false);
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  const parser = new SseParser();
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    for (const m of parser.push(decoder.decode(value, { stream: true }))) onMessage(m);
+  }
+  return true;
 }

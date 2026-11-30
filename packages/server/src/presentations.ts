@@ -6,6 +6,7 @@ import {
   type FactoryHome,
   GATES,
   NewDeckSchema,
+  type PresentationEvent,
   type PresentationService,
   type SkillsContext,
   candidateFile,
@@ -85,6 +86,25 @@ async function serveDeckFile(home: FactoryHome, slug: string, rel: string): Prom
   return sendDeckFile(abs, rel);
 }
 
+const HEARTBEAT_MS = 15_000;
+
+/** Streams a view of a running turn. Leaving only stops the view, and a comment goes out now and then so a quiet stretch does not look like a dead connection. */
+function viewTurn(c: Context, events: AsyncIterable<PresentationEvent> & { close(): void }): Response {
+  return streamSSE(c, async (stream) => {
+    stream.onAbort(() => events.close());
+    const beat = setInterval(() => void stream.write(": keep-alive\n\n").catch(() => events.close()), HEARTBEAT_MS);
+    try {
+      for await (const event of events) {
+        if (stream.aborted) break;
+        await stream.writeSSE({ event: event.type, data: JSON.stringify(event) });
+      }
+    } finally {
+      clearInterval(beat);
+      events.close();
+    }
+  });
+}
+
 /**
  * Presentations: decks made with the presentation worker. A turn is streamed like a chat answer, and ends with the question the worker
  * asked (`ask`) and the deck's state. The worker's prompt and the skill it follows are edited here too.
@@ -92,7 +112,7 @@ async function serveDeckFile(home: FactoryHome, slug: string, rel: string): Prom
 export function registerPresentationRoutes(app: Hono, opts: PresentationRoutesOptions): void {
   const { home, presentations, skills } = opts;
 
-  app.get("/api/presentations", async (c) => c.json({ decks: await presentations.list(), skill: await skillHealth(skills) }));
+  app.get("/api/presentations", async (c) => c.json({ decks: await presentations.list(), skill: await skillHealth(skills), working: presentations.workingNow() }));
   app.post("/api/presentations", async (c) => {
     const input = NewDeckSchema.parse(JSON.parse((await c.req.text()) || "{}"));
     return c.json({ deck: await presentations.create(input) }, 201);
@@ -144,18 +164,23 @@ export function registerPresentationRoutes(app: Hono, opts: PresentationRoutesOp
   app.post("/api/presentations/:id/turn", async (c) => {
     // Everything that can be refused is refused here, with a proper status, before a stream starts.
     const run = await presentations.turn(c.req.param("id"), await jsonBody(c, TurnBody));
-    return streamSSE(c, async (stream) => {
-      // A closed tab ends the generation and the process behind it.
-      stream.onAbort(() => run.abort());
-      try {
-        for await (const event of run.events) {
-          if (stream.aborted) break;
-          await stream.writeSSE({ event: event.type, data: JSON.stringify(event) });
-        }
-      } finally {
-        run.abort();
-      }
-    });
+    // The turn belongs to the server: this stream is only a view of it. A closed tab or another page ends the view, never the work.
+    return viewTurn(c, run.events);
+  });
+
+  // The turn that is running for a deck, from its first event, for a page that was closed or reloaded meanwhile. 204 when the deck is idle.
+  app.get("/api/presentations/:id/events", async (c) => {
+    const id = c.req.param("id");
+    await getDeck(home, id);
+    const events = presentations.watch(id);
+    return events === null ? c.body(null, 204) : viewTurn(c, events);
+  });
+
+  // The only way to end a turn by hand. It ends the process behind it too.
+  app.post("/api/presentations/:id/stop", async (c) => {
+    const id = c.req.param("id");
+    await getDeck(home, id);
+    return c.json({ stopped: presentations.stop(id) });
   });
 
   app.get("/api/presentations/:id/files/*", async (c) => {

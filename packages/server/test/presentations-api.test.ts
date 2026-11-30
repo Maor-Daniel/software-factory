@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { FactoryChatService, ClaudeLoginReader, DECK_SKILL, DEFAULT_AGENT_PROMPT, FactoryHome, SKILL_REQUIRED_FILES, deckDir } from "@factory/core";
@@ -106,6 +106,41 @@ describe("presentations", () => {
 
     expect((await call("DELETE", `/api/presentations/${deck.id}`)).status).toBe(200);
     expect((await call("GET", `/api/presentations/${deck.id}`)).status).toBe(404);
+  });
+
+  it("keeps the worker going when the stream is closed, replays it on /events, and ends it only on /stop", async () => {
+    await install(true);
+    const deck = await newDeck();
+    // Idle: nothing to watch.
+    expect((await call("GET", `/api/presentations/${deck.id}/events`)).status).toBe(204);
+    expect((await call("GET", `/api/presentations/00000000-0000-0000-0000-000000000000/events`)).status).toBe(404);
+
+    await writeFile(path.join(fake.dir, "slow"), "");
+    const res = await call("POST", `/api/presentations/${deck.id}/turn`, {});
+    expect(res.status).toBe(200);
+    // The tab closes: the stream is cancelled and the turn must not care.
+    await res.body?.cancel();
+    await new Promise((r) => setTimeout(r, 400));
+
+    const list = await json(await call("GET", "/api/presentations"));
+    expect(Object.keys(list.working)).toEqual([deck.id]);
+    expect((await json(await call("GET", `/api/presentations/${deck.id}`))).state.working).toMatchObject({ activity: null });
+    const pid = Number((await readFile(path.join(fake.dir, "pid"), "utf8")).trim());
+    expect(() => process.kill(pid, 0)).not.toThrow();
+    expect((await call("POST", `/api/presentations/${deck.id}/turn`, { prompt: "again" })).status).toBe(409);
+
+    // A new page attaches and sees the turn from its first event, until Stop ends it.
+    const watching = await call("GET", `/api/presentations/${deck.id}/events`);
+    expect(watching.status).toBe(200);
+    const seen = events(watching);
+    expect((await json(await call("POST", `/api/presentations/${deck.id}/stop`))).stopped).toBe(true);
+    const got = await seen;
+    expect(got[0]?.event).toBe("session");
+    expect(got.at(-1)).toMatchObject({ event: "deck", data: { state: { working: null } } });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(() => process.kill(pid, 0)).toThrow();
+    expect((await json(await call("POST", `/api/presentations/${deck.id}/stop`))).stopped).toBe(false);
+    expect((await json(await call("GET", "/api/presentations"))).working).toEqual({});
   });
 
   it("refuses bad turns with a status before any stream starts", async () => {

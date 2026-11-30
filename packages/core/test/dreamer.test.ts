@@ -447,6 +447,14 @@ describe("promotion", () => {
     expect(pipeline.created).toEqual([{ project: "acme", title: "Invoice triage", idea: "The text the person confirmed" }]);
     expect(pipeline.started).toEqual([]);
     expect(r).toMatchObject({ item: "w-0000abcd", project: "acme", created: true, start_error: null });
+  });
+
+  it("passes the chosen skills to the item, once each", async () => {
+    const { service, pipeline } = await setup();
+    const dream = await readyDream(service);
+    await service.promote(dream.id, { project: "acme", title: "A", idea: "x", skills: ["review", "tdd", "review"] });
+    expect(pipeline.created[0]).toMatchObject({ skills: ["review", "tdd"] });
+    await expect(service.promote((await readyDream(service)).id, { project: "acme", title: "A", idea: "x", skills: [""] })).rejects.toMatchObject({ code: "dream-invalid" });
     expect((await service.get(dream.id)).dream.promoted).toMatchObject({ item: "w-0000abcd", project: "acme" });
   });
 

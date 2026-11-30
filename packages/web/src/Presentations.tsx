@@ -1,15 +1,16 @@
-import type { Ask, DeckMessage, DeckMeta, DeckState, PresentationEvent, SkillHealth } from "@factory/core";
+import type { Ask, DeckMessage, DeckMeta, DeckState, DeckWorking, PresentationEvent, SkillHealth } from "@factory/core";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, postStream, send } from "./api";
+import { api, getStream, postStream, send } from "./api";
 import { AskForm } from "./AskForm";
-import { type ChatView, EMPTY_VIEW, applyEvent, endTurn, fromStored, startTurn, toolLabel } from "./factory-chat-ui";
+import { type ChatView, EMPTY_VIEW, applyEvent, endTurn, fromStored, resumeTurn, startTurn, toolLabel } from "./factory-chat-ui";
 import { DeckPreview } from "./DeckPreview";
 import { Markdown } from "./MarkdownView";
 import { NewDeckDialog } from "./NewDeckDialog";
-import { type TurnBody, deckFacts, stepsFor, visibleText } from "./presentation-ui";
+import { type TurnBody, deckFacts, stepsFor, visibleText, workingIds } from "./presentation-ui";
 import { workspaceHref } from "./route";
 import { errorMessage } from "./skills-ui";
 import { WorkerSettingsDialog } from "./WorkerSettingsDialog";
+import { WorkingBanner } from "./WorkingBanner";
 
 const EVENTS = new Set(["session", "status", "text", "tool", "limit", "done", "error", "ask", "deck"]);
 
@@ -40,18 +41,26 @@ function SkillNotice({ skill }: { skill: SkillHealth | null }) {
 
 function DeckList({ project }: { project: string }) {
   const [decks, setDecks] = useState<DeckMeta[] | null>(null);
+  const [working, setWorking] = useState<Record<string, DeckWorking>>({});
   const [skill, setSkill] = useState<SkillHealth | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [settings, setSettings] = useState(false);
 
   const load = useCallback(() => {
-    api<{ decks: DeckMeta[]; skill: SkillHealth }>("/api/presentations").then(
-      (r) => (setDecks(r.decks), setSkill(r.skill)),
+    api<{ decks: DeckMeta[]; skill: SkillHealth; working?: Record<string, DeckWorking> }>("/api/presentations").then(
+      (r) => (setDecks(r.decks), setSkill(r.skill), setWorking(r.working ?? {})),
       (err) => setError(errorMessage(err)),
     );
   }, []);
   useEffect(load, [load]);
+  // Only while a deck is working is the list asked again, so an idle page costs nothing.
+  const anyWorking = workingIds(working).length > 0;
+  useEffect(() => {
+    if (!anyWorking) return;
+    const t = setInterval(load, 5000);
+    return () => clearInterval(t);
+  }, [anyWorking, load]);
 
   return (
     <div className="space-y-5">
@@ -96,6 +105,12 @@ function DeckList({ project }: { project: string }) {
                   {[d.meeting, d.date].filter((x) => x !== "").join(" - ") || d.website || "No meeting yet"}
                 </p>
                 <div className="mt-1 flex flex-wrap gap-1">
+                  {working[d.id] ? (
+                    <span className="badge badge-sm badge-primary badge-soft" role="status">
+                      <span className="loading loading-spinner loading-xs mr-1" aria-hidden="true" />
+                      Working
+                    </span>
+                  ) : null}
                   <span className="badge badge-sm badge-ghost">{d.conversation === null ? "Not started" : d.template_approved ? "Content rounds" : d.brand_approved ? "Template" : "Brand book"}</span>
                   <span className="badge badge-sm badge-ghost">{new Date(d.updated_at).toLocaleDateString()}</span>
                 </div>
@@ -126,8 +141,58 @@ function DeckView({ project, id }: { project: string; id: string }) {
   const [skill, setSkill] = useState<SkillHealth | null>(null);
   const [settings, setSettings] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [localSince, setLocalSince] = useState(() => Date.now());
+  const [stopping, setStopping] = useState(false);
+  // The view of the turn this page is reading. Closing it never stops the work: the server owns that, and only Stop ends it.
   const abort = useRef<AbortController | null>(null);
+  const stopped = useRef(false);
   const end = useRef<HTMLDivElement>(null);
+
+  // Working on the server, or being read here: either way nothing else may start, and the person is told.
+  const busyNow = view.busy || data?.state.working != null;
+
+  /** Reads a stream of the turn into the page, and settles what the page shows when it ends. `open` says where the events come from. */
+  const follow = useCallback(
+    async (open: (onMessage: (m: { event: string; data: string }) => void, signal: AbortSignal) => Promise<unknown>, onRefused?: (err: unknown) => void) => {
+      const controller = new AbortController();
+      abort.current = controller;
+      stopped.current = false;
+      let finished = false;
+      let failed = false;
+      try {
+        const opened = await open((m) => {
+          if (!EVENTS.has(m.event)) return;
+          const event = JSON.parse(m.data) as PresentationEvent;
+          if (event.type === "ask") return setAsk(event.ask);
+          if (event.type === "deck") return setData({ deck: event.deck, state: event.state });
+          if (event.type === "done" || event.type === "error") finished = true;
+          setView((v) => applyEvent(v, event));
+        }, controller.signal);
+        if (opened === false) setView((v) => endTurn(v, null));
+        else if (!finished) failed = true;
+        if (failed) setData((d) => (d ? { ...d, state: { ...d.state, working: null } } : d));
+        if (opened !== false && !finished) setView((v) => endTurn(v, stopped.current ? null : "The connection ended before the answer was complete"));
+      } catch (err) {
+        if (controller.signal.aborted) setView((v) => endTurn(v, null));
+        else {
+          failed = true;
+          if (onRefused) onRefused(err);
+          else {
+            setData((d) => (d ? { ...d, state: { ...d.state, working: null } } : d));
+            setView((v) => endTurn(v, errorMessage(err)));
+          }
+        }
+      } finally {
+        if (abort.current === controller) abort.current = null;
+        setStopping(false);
+        // Not before the end: what the worker said is only on disk once the turn is over.
+        // After a failed or cut stream the page stays as it is: reloading it re-attaches, so a dead connection cannot spin.
+        if (!controller.signal.aborted && !failed) await load();
+      }
+    },
+    // biome-ignore lint/correctness/useExhaustiveDependencies: `load` and `follow` call each other, and both only depend on `id`
+    [id],
+  );
 
   const load = useCallback(async () => {
     try {
@@ -136,15 +201,20 @@ function DeckView({ project, id }: { project: string; id: string }) {
       setView((v) => ({ ...fromStored(got.deck.conversation ?? "", got.messages), busy: v.busy }));
       const last = got.messages[got.messages.length - 1];
       setAsk(last?.role === "assistant" ? (last.ask ?? null) : null);
+      // The worker was started before this page was opened (a reload, another page, another tab): watch it from its first event.
+      if (got.state.working && abort.current === null) {
+        setView((v) => resumeTurn({ ...v, busy: true }));
+        void follow((onMessage, signal) => getStream(`/api/presentations/${encodeURIComponent(id)}/events`, onMessage, signal));
+      }
     } catch (err) {
       setProblem(errorMessage(err));
     }
-  }, [id]);
+  }, [id, follow]);
 
   useEffect(() => {
     void load();
     api<{ skill: SkillHealth }>("/api/presentations").then((r) => setSkill(r.skill), () => undefined);
-    // Leaving the page ends the turn, and the process behind it.
+    // Leaving the page closes this view of the turn. The worker keeps going on the server.
     return () => abort.current?.abort();
   }, [load]);
 
@@ -158,40 +228,33 @@ function DeckView({ project, id }: { project: string; id: string }) {
   }, [ask]);
 
   async function turn(body: TurnBody, shown: string) {
-    if (view.busy) return;
+    if (busyNow) return;
     setProblem(null);
     setAsk(null);
     setDraft("");
-    const controller = new AbortController();
-    abort.current = controller;
+    setLocalSince(Date.now());
     setView((v) => startTurn(v, shown));
-    let finished = false;
-    try {
-      await postStream(
-        `/api/presentations/${encodeURIComponent(id)}/turn`,
-        body,
-        (m) => {
-          if (!EVENTS.has(m.event)) return;
-          const event = JSON.parse(m.data) as PresentationEvent;
-          if (event.type === "ask") return setAsk(event.ask);
-          if (event.type === "deck") return setData({ deck: event.deck, state: event.state });
-          if (event.type === "done" || event.type === "error") finished = true;
-          setView((v) => applyEvent(v, event));
-        },
-        controller.signal,
-      );
-      if (!finished) setView((v) => endTurn(v, "The connection ended before the answer was complete"));
-    } catch (err) {
-      if (controller.signal.aborted) setView((v) => endTurn(v, null));
-      else {
+    await follow(
+      (onMessage, signal) => postStream(`/api/presentations/${encodeURIComponent(id)}/turn`, body, onMessage, signal),
+      (err) => {
         // Refused before anything was written: what the person said goes back in the box.
         setView((v) => ({ ...v, busy: false, status: null, messages: v.messages.slice(0, -2) }));
         setDraft(body.prompt ?? "");
         setProblem(errorMessage(err));
-      }
-    } finally {
-      if (abort.current === controller) abort.current = null;
-      await load();
+      },
+    );
+  }
+
+  /** The only way to end the worker's turn: it ends the process on the server too. */
+  async function stop() {
+    stopped.current = true;
+    setStopping(true);
+    try {
+      await send("POST", `/api/presentations/${encodeURIComponent(id)}/stop`);
+      if (abort.current === null) setStopping(false);
+    } catch (err) {
+      setStopping(false);
+      setProblem(errorMessage(err));
     }
   }
 
@@ -232,7 +295,7 @@ function DeckView({ project, id }: { project: string; id: string }) {
           <button type="button" className="btn btn-sm" onClick={() => setSettings(true)}>
             Worker settings
           </button>
-          <button type="button" className="btn btn-sm btn-ghost text-error" disabled={view.busy} onClick={() => setDeleting(true)}>
+          <button type="button" className="btn btn-sm btn-ghost text-error" disabled={busyNow} onClick={() => setDeleting(true)}>
             Delete
           </button>
         </div>
@@ -252,10 +315,11 @@ function DeckView({ project, id }: { project: string; id: string }) {
         </div>
       ) : null}
       <SkillNotice skill={skill} />
+      {busyNow ? <WorkingBanner since={state.working ? Date.parse(state.working.since) : localSince} activity={runningTool(view) ?? state.working?.activity ?? null} stopping={stopping} onStop={() => void stop()} /> : null}
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
         <section className="min-w-0 space-y-3" aria-label="Conversation">
-          {!started && !view.busy ? (
+          {!started && !busyNow ? (
             <div className="rounded-box border border-dashed border-base-300 p-6 text-center">
               <p className="mb-3 text-sm opacity-70">Everything the worker needs to begin is in the panel. It will follow the skill and come back with questions.</p>
               <button type="button" className="btn btn-primary" onClick={() => void turn({}, `Start the deck for ${deck.company}`)}>
@@ -269,7 +333,7 @@ function DeckView({ project, id }: { project: string; id: string }) {
             ))}
             <div ref={end} />
           </div>
-          {ask !== null && !view.busy ? <AskForm key={JSON.stringify(ask)} ask={ask} busy={view.busy} onAnswer={(body, shown) => void turn(body, shown)} onPreview={setFocus} /> : null}
+          {ask !== null && !busyNow ? <AskForm key={JSON.stringify(ask)} ask={ask} busy={busyNow} onAnswer={(body, shown) => void turn(body, shown)} onPreview={setFocus} /> : null}
           {started ? (
             <form
               className="flex items-end gap-2"
@@ -285,24 +349,18 @@ function DeckView({ project, id }: { project: string; id: string }) {
                 aria-label="Message to the worker"
                 placeholder={ask ? "Or answer in your own words" : "What should change?"}
                 value={draft}
-                disabled={view.busy}
+                disabled={busyNow}
                 onChange={(e) => setDraft(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
-                    if (draft.trim() !== "" && !view.busy) void turn({ prompt: draft.trim() }, draft.trim());
+                    if (draft.trim() !== "" && !busyNow) void turn({ prompt: draft.trim() }, draft.trim());
                   }
                 }}
               />
-              {view.busy ? (
-                <button type="button" className="btn btn-sm" onClick={() => abort.current?.abort()}>
-                  Stop
-                </button>
-              ) : (
-                <button type="submit" className="btn btn-sm btn-primary" disabled={draft.trim() === ""}>
-                  Send
-                </button>
-              )}
+              <button type="submit" className="btn btn-sm btn-primary" disabled={busyNow || draft.trim() === ""}>
+                Send
+              </button>
             </form>
           ) : null}
         </section>
@@ -323,7 +381,7 @@ function DeckView({ project, id }: { project: string; id: string }) {
               </dl>
             </div>
           </section>
-          <DeckPreview deck={deck} state={state} focus={focus} busy={view.busy} onApplied={(r) => setData({ deck: r.deck, state: r.state })} />
+          <DeckPreview deck={deck} state={state} focus={focus} busy={busyNow} onApplied={(r) => setData({ deck: r.deck, state: r.state })} />
         </aside>
       </div>
 
@@ -348,6 +406,12 @@ function DeckView({ project, id }: { project: string; id: string }) {
       ) : null}
     </div>
   );
+}
+
+/** The tool the worker is using in the answer that is being written, if any. */
+function runningTool(view: ChatView): string | null {
+  const last = view.messages[view.messages.length - 1];
+  return last?.tools.find((t) => t.status === "running")?.name ?? null;
 }
 
 /** A message in a worker's conversation. `visible` says how much of a streaming message to show: a worker hides its own fenced blocks. */

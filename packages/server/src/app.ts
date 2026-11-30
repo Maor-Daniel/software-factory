@@ -152,6 +152,8 @@ export interface AppOptions {
   chat?: FactoryChatService;
   /** The presentation worker. Defaults to one that runs on the same chat service. */
   presentations?: PresentationService;
+  /** Called with whatever must be ended when the server shuts down, such as the turns that run in the background. */
+  onClose?: (stop: () => void) => void;
   /** Dreamer, which shapes ideas and can bring one to the pipeline. Defaults to one on the same chat service and pipeline. */
   dreamer?: DreamerService;
   /** Reports the state of the background loop that follows firstmate. */
@@ -512,7 +514,9 @@ export function createApp(opts: AppOptions): Hono {
   registerInterviewRoutes(app, { interviews });
   const chatService = opts.chat ?? new FactoryChatService({ home, login: claude.login, skills: ctx });
   registerFactoryChatRoutes(app, { home, skills: ctx, chat: chatService });
-  registerPresentationRoutes(app, { home, skills: ctx, presentations: opts.presentations ?? new PresentationService({ home, chat: chatService, skills: ctx }) });
+  const presentations = opts.presentations ?? new PresentationService({ home, chat: chatService, skills: ctx });
+  opts.onClose?.(() => presentations.stopAll());
+  registerPresentationRoutes(app, { home, skills: ctx, presentations });
   registerDreamerRoutes(app, { home, dreamer: opts.dreamer ?? new DreamerService({ home, chat: chatService, pipeline }) });
 
   // ---- skills ---------------------------------------------------------------

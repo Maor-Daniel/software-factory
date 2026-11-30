@@ -90,6 +90,13 @@ export function applyEvent(view: ChatView, event: ChatEvent): ChatView {
   }
 }
 
+/** A turn that began elsewhere (before a reload, in another tab) is now being watched: its answer is empty and filling up again from the first event. */
+export function resumeTurn(view: ChatView): ChatView {
+  const last = view.messages[view.messages.length - 1];
+  const waiting: UiMessage = { key: nextKey(), role: "assistant", text: "", skill: null, tools: [], error: null, streaming: true };
+  return { ...view, busy: true, status: null, messages: last?.role === "assistant" && last.streaming ? view.messages : [...view.messages, waiting] };
+}
+
 /** The answer ended without a done or error: the connection dropped, or the person stopped it. */
 export function endTurn(view: ChatView, error: string | null): ChatView {
   return lastAnswer({ ...view, busy: false, status: null }, (m) => ({ ...m, streaming: false, error: m.error ?? error }));

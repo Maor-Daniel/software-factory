@@ -646,7 +646,10 @@ The Presentations page lists them under "Skill setup" in the worker settings.
   Each deck is a project folder for the skill in `<factory home>/.local/presentations/projects/<slug>/`, with a record in `.local/presentations/meta/`.
   Nothing is in a project checkout, nothing is exported, and the worker's conversation is not in the Chat page.
 - **What the worker may do.**
-  It runs through the same chat engine, so it shares the three generation slots and stops when you close the page.
+  It runs through the same chat engine, so it shares the three generation slots.
+  A turn belongs to the server, so closing the tab or going to another page does not stop it, and the page picks it up again when you return.
+  While a turn runs, a Working banner shows what the worker is doing, and Stop on it ends the turn and the process behind it.
+  Stopping the server also ends it.
   It can read, search, write and edit files, read web pages and run `python3 -I`, `node` and the skill's own scripts, with the deck folder as its working directory.
   A hook refuses writes outside the deck folder, reads, searches and file patterns that reach outside the deck and skill folders, and commands that name a path outside them.
   A command can still hide a path inside a script it runs, so the allowlist and the working folder are the other two layers, and this is not a sandbox.
@@ -703,7 +706,7 @@ It is for the moment before there is a work item: an idea has no project yet, so
   If a reply is cut off before its `dream` block (for example when you close the page), the next turn tells Dreamer that its state is behind, so it reads the conversation and records what you said instead of asking again.
   You can edit the brief yourself at any time, and Dreamer sees your edit on the next turn.
 - **Bringing it to the pipeline is your click.**
-  When the dream is ready, **Bring to the pipeline** asks for a project, a title and the idea text.
+  When the dream is ready, **Bring to the pipeline** asks for a project, a title, the idea text and, as in a new item, the skills the worker should follow.
   You see exactly the text that is sent, and topics Dreamer only assumed are listed under "Assumed, not confirmed", so a later stage does not read a guess as a fact.
   It creates a work item in the project, and starts the Plan stage only if you tick **Start planning now**.
   Doing it twice never makes a second item.
