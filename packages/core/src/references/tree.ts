@@ -111,6 +111,8 @@ export interface EntryFile {
   name: string;
   bytes: number;
   kind: TreeKind;
+  /** Last change, in milliseconds since the epoch. */
+  mtimeMs: number;
 }
 
 export interface EntryFolder {
@@ -162,7 +164,7 @@ export async function walkTree(rootAbs: string, opts: { maxFiles?: number } = {}
         const info = await lstat(path.join(abs, e.name)).catch(() => null);
         if (!info?.isFile()) continue;
         seen++;
-        folder.files.push({ path: childRel, name: e.name, bytes: info.size, kind });
+        folder.files.push({ path: childRel, name: e.name, bytes: info.size, kind, mtimeMs: Math.floor(info.mtimeMs) });
       }
     }
     folder.count = folder.files.length + folder.folders.reduce((n, f) => n + f.count, 0);

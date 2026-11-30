@@ -4,11 +4,10 @@ import {
   FactoryError,
   type FactoryHome,
   addFileToEntry,
-  buildWorkspaceIndex,
+  describeEntry,
   createFolderReference,
   removeFileFromEntry,
   treeFilePath,
-  walkTree,
   MAX_UPLOAD_BYTES,
   type Reference,
   captureScreenshot,
@@ -168,12 +167,12 @@ export function registerReferenceRoutes(app: Hono, opts: ReferenceRoutesOptions)
 
   app.get("/api/references/:id/files", async (c) => serveTreeFile(home, c.req.param("id"), c.req.query("path")));
 
-  /** The folders and files of an entry as they are on disk now, and the index a model is handed for it. */
+  /** The folders and files of an entry as they are on disk now, the same files described for a person to browse, and the index a model is handed for them. */
   app.get("/api/references/:id/tree", async (c) => {
     const ref = await getReference(home, c.req.param("id"));
     if (ref.tree !== true) throw new FactoryError("reference-invalid", "Only a folder entry has a tree");
-    const walked = await walkTree(referenceFilePath(home, ref.id));
-    return c.json({ tree: walked.root, truncated: walked.truncated, index: await buildWorkspaceIndex(home, ref) });
+    const { walked, catalog, index } = await describeEntry(home, ref);
+    return c.json({ tree: walked.root, truncated: walked.truncated, index, catalog });
   });
 
   app.put("/api/references/:id", async (c) => c.json({ reference: await updateReference(home, c.req.param("id"), await jsonBody(c, PatchBody)) }));

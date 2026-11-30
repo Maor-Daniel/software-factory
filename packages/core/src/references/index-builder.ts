@@ -1,49 +1,10 @@
-import { readFile } from "node:fs/promises";
-import path from "node:path";
 import type { FactoryHome } from "../home";
 import type { Reference } from "../schemas";
-import { describeFile, describeText } from "./describe";
+import { type FileCatalog, catalogFromWalk, cleanDescription, formatBytes } from "./catalog";
 import { referenceFilePath } from "./store";
 import { TREE_LIMITS, type EntryFile, type EntryFolder, type WalkedEntry, walkTree } from "./tree";
 
-const MAX_DESCRIPTION = 120;
-const README = new Set(["readme.md", "readme.txt", "readme", "index.md"]);
-
-/**
- * A description is text from an uploaded file, so it is untrusted. It is cut down to one short line, with nothing that could start a heading,
- * a code fence, a field break or a tag, and the marker of the block it sits in cannot appear in it at all.
- */
-export function cleanDescription(text: string, max = MAX_DESCRIPTION): string {
-  const one = text
-    // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are exactly what is being removed
-    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]+/g, " ")
-    .replace(/[<>]/g, (c) => (c === "<" ? "‹" : "›"))
-    .replace(/`/g, "'")
-    .replace(/\|/g, "/")
-    .replace(/\s+/g, " ")
-    .replace(/^[#>\-*+=~\s]+/, "")
-    .trim();
-  return one.length > max ? `${one.slice(0, max - 3).trimEnd()}...` : one;
-}
-
-export function formatBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10 * 1024 ? 1 : 0)} KB`;
-  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(n < 10 * 1024 * 1024 ? 1 : 0)} MB`;
-  return `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`;
-}
-
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-
-function kindCounts(folder: EntryFolder): string {
-  const counts = new Map<string, number>();
-  const add = (f: EntryFolder) => {
-    for (const file of f.files) counts.set(file.kind, (counts.get(file.kind) ?? 0) + 1);
-    for (const sub of f.folders) add(sub);
-  };
-  add(folder);
-  return [...counts.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([k, n]) => `${n} ${k}`).join(", ");
-}
 
 const COLLAPSED = " [not expanded: browse with Glob and Read]";
 
@@ -58,11 +19,18 @@ export interface IndexOptions {
  * rest are shown collapsed. It never holds a file's content, only a line about each file.
  */
 export async function buildWorkspaceIndex(home: FactoryHome, ref: Reference, opts: IndexOptions = {}): Promise<string> {
-  const rootAbs = referenceFilePath(home, ref.id);
-  return renderIndex(rootAbs, ref.title, await walkTree(rootAbs), opts.maxChars ?? TREE_LIMITS.indexChars);
+  return (await describeEntry(home, ref, opts)).index;
 }
 
-async function renderIndex(rootAbs: string, title: string, walked: WalkedEntry, budget: number): Promise<string> {
+/** One walk of the disk, from which both what a person browses and what a worker is told are made, so the two cannot drift. */
+export async function describeEntry(home: FactoryHome, ref: Reference, opts: IndexOptions = {}): Promise<{ walked: WalkedEntry; catalog: FileCatalog; index: string }> {
+  const rootAbs = referenceFilePath(home, ref.id);
+  const walked = await walkTree(rootAbs);
+  const catalog = await catalogFromWalk(rootAbs, walked);
+  return { walked, catalog, index: renderIndex(rootAbs, ref.title, walked, catalog, opts.maxChars ?? TREE_LIMITS.indexChars) };
+}
+
+function renderIndex(rootAbs: string, title: string, walked: WalkedEntry, catalog: FileCatalog, budget: number): string {
   const { root } = walked;
   const open = `<workspace-index entry="${cleanDescription(title, 60).replace(/"/g, "'")}">`;
   const close = "</workspace-index>";
@@ -75,42 +43,20 @@ async function renderIndex(rootAbs: string, title: string, walked: WalkedEntry, 
   ];
   if (root.count === 0) return [...header, "The entry has no files yet.", close].join("\n");
 
-  const described = new Map<string, Promise<string>>();
-  const fileLine = (f: EntryFile, depth: number): Promise<string> => {
-    let line = described.get(f.path);
-    if (!line) {
-      line = describeFile(path.join(rootAbs, ...f.path.split("/")), f.kind, f.name).then((d) => {
-        const desc = d === null ? "" : cleanDescription(d);
-        return `${"  ".repeat(depth)}${f.path} | ${f.kind} | ${formatBytes(f.bytes)}${desc === "" ? "" : ` | ${desc}`}`;
-      });
-      described.set(f.path, line);
-    }
-    return line;
+  const fileInfo = new Map(catalog.files.map((f) => [f.path, f]));
+  const folderInfo = new Map(catalog.folders.map((f) => [f.path, f]));
+  const fileLine = (f: EntryFile, depth: number): string => {
+    const desc = fileInfo.get(f.path)?.description ?? "";
+    return `${"  ".repeat(depth)}${f.path} | ${f.kind} | ${formatBytes(f.bytes)}${desc === "" ? "" : ` | ${desc}`}`;
   };
-
-  const folderDescriptions = new Map<string, Promise<string>>();
-  const folderLine = async (f: EntryFolder, depth: number, collapsed: boolean): Promise<string> => {
-    let desc = folderDescriptions.get(f.path);
-    if (!desc) {
-      desc = (async () => {
-        const readme = f.files.find((x) => README.has(x.name.toLowerCase()));
-        if (readme) {
-          const text = await readFile(path.join(rootAbs, ...readme.path.split("/")), "utf8").then((t) => t.slice(0, 64 * 1024)).catch(() => "");
-          const d = describeText(text);
-          if (d) return cleanDescription(d);
-        }
-        return `holds ${kindCounts(f)}`;
-      })();
-      folderDescriptions.set(f.path, desc);
-    }
-    return `${"  ".repeat(depth)}${f.path}/ (${plural(f.count, "file")}, ${formatBytes(f.bytes)}) - ${await desc}${collapsed ? COLLAPSED : ""}`;
-  };
+  const folderLine = (f: EntryFolder, depth: number, collapsed: boolean): string =>
+    `${"  ".repeat(depth)}${f.path}/ (${plural(f.count, "file")}, ${formatBytes(f.bytes)}) - ${folderInfo.get(f.path)?.summary ?? ""}${collapsed ? COLLAPSED : ""}`;
 
   /** What a folder shows when it is open: its sub-folders as summaries, then its files. */
-  const children = async (f: EntryFolder, depth: number): Promise<{ folder: EntryFolder | null; line: string }[]> => {
+  const children = (f: EntryFolder, depth: number): { folder: EntryFolder | null; line: string }[] => {
     const out: { folder: EntryFolder | null; line: string }[] = [];
-    for (const sub of f.folders) out.push({ folder: sub, line: await folderLine(sub, depth, true) });
-    for (const file of f.files) out.push({ folder: null, line: await fileLine(file, depth) });
+    for (const sub of f.folders) out.push({ folder: sub, line: folderLine(sub, depth, true) });
+    for (const file of f.files) out.push({ folder: null, line: fileLine(file, depth) });
     return out;
   };
 
@@ -120,7 +66,7 @@ async function renderIndex(rootAbs: string, title: string, walked: WalkedEntry, 
   const lengthOf = (lines: { line: string }[]) => lines.reduce((n, l) => n + l.line.length + 1, 0);
 
   // The top level, as much of it as fits. What does not fit is counted, so the person and the model both know it is there.
-  const top = await children(root, 0);
+  const top = children(root, 0);
   const shownTop: typeof top = [];
   for (const entry of top) {
     if (used + entry.line.length + 1 > budget) break;
@@ -137,7 +83,7 @@ async function renderIndex(rootAbs: string, title: string, walked: WalkedEntry, 
   while (level.length > 0 && !full) {
     const next: EntryFolder[] = [];
     for (const folder of level) {
-      const lines = await children(folder, depth);
+      const lines = children(folder, depth);
       const cost = lengthOf(lines);
       if (used + cost > budget) {
         full = true;
@@ -152,7 +98,7 @@ async function renderIndex(rootAbs: string, title: string, walked: WalkedEntry, 
   }
 
   const out: string[] = [...header];
-  const emit = async (entries: { folder: EntryFolder | null; line: string }[]): Promise<void> => {
+  const emit = (entries: { folder: EntryFolder | null; line: string }[]): void => {
     for (const e of entries) {
       if (!e.folder) {
         out.push(e.line);
@@ -161,10 +107,10 @@ async function renderIndex(rootAbs: string, title: string, walked: WalkedEntry, 
       const kids = expanded.get(e.folder.path);
       // A folder that was opened loses the "not expanded" note, and its children follow it.
       out.push(kids ? e.line.replace(COLLAPSED, "") : e.line);
-      if (kids) await emit(kids);
+      if (kids) emit(kids);
     }
   };
-  await emit(shownTop);
+  emit(shownTop);
   if (omitted > 0) out.push(`... and ${plural(omitted, "more entry")} at the top level that did not fit. Browse the folder with Glob.`);
   out.push(close);
   const text = out.join("\n");
