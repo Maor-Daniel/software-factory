@@ -301,7 +301,12 @@ export class PresentationService {
       if (!first && answer === "") throw new FactoryError("chat-invalid", "Type something to answer");
       // A chosen file that changed in the library is copied again first, so the worker never reads an old copy.
       const stale = !first && (deck.documents?.length ?? 0) > 0 && !deck.documents_edited && (await stagedIsStale(home, deck));
-      if (stale) await stageDocuments(home, deck, deck.documents);
+      if (stale) {
+        const restaged = await stageDocuments(home, deck, deck.documents);
+        const kept = new Set(restaged.staged.map((s) => s.ref));
+        const dropped = (p: { ref: string; path?: string }) => !kept.has(p.ref) || restaged.skipped.some((s) => s.ref === p.ref && s.path === (p.path ?? ""));
+        deck = { ...deck, documents: (deck.documents ?? []).filter((p) => !dropped(p)) };
+      }
       const notes = [...(!first && deck.brand_edited ? [BRAND_EDITED_NOTE] : []), ...(deck.documents_edited || stale ? [DOCUMENTS_NOTE] : []), ...(!first && deck.plan_edited ? [PLAN_EDITED_NOTE] : [])];
       const text = notes.length === 0 ? answer : `${notes.join("\n\n")}\n\n${answer}`;
       if (input.changes && (input.prompt ?? "").trim() === "") throw new FactoryError("chat-invalid", "Say what should change");

@@ -9,6 +9,9 @@ import {
   DECK_SKILL,
   DEFAULT_AGENT_PROMPT,
   FactoryHome,
+  addFileToEntry,
+  createFolderReference,
+  referenceFilePath,
   BackgroundRuns,
   PresentationService,
   SKILL_REQUIRED_FILES,
@@ -331,6 +334,32 @@ describe("PresentationService", () => {
     expect((await getConversation(home, got.deck.conversation as string)).kind).toBe("presentation");
     // The worker's conversation stays out of the chat list's kind.
     expect((await listConversations(home)).map((c) => c.kind)).toEqual(["presentation"]);
+  });
+
+  it("tells the worker once about chosen documents, and drops a copy that went stale into a secret", async () => {
+    const { service, fake, home } = await setup();
+    const ref = await createFolderReference(home, { title: "Research", tags: "", note: "" });
+    await addFileToEntry(home, ref.id, "sizing.md", Buffer.from("# Sizing"));
+    const deck = await service.create({ company: "Acme" });
+    await fake.say(answer("first", "sess-1"));
+    await drain(await service.turn(deck.id, {}));
+    await service.saveDocuments(deck.id, [{ ref: ref.id, path: "sizing.md" }]);
+    await fake.say(answer("read them", "sess-1"), 2);
+    await drain(await service.turn(deck.id, { prompt: "go on" }));
+    await fake.say(answer("again", "sess-1"), 3);
+    await drain(await service.turn(deck.id, { prompt: "next" }));
+    await writeFile(path.join(referenceFilePath(home, ref.id), "sizing.md"), "API_KEY=abcdefghijklmnop123456");
+    await fake.say(answer("once more", "sess-1"), 4);
+    await drain(await service.turn(deck.id, { prompt: "after edit" }));
+    await fake.say(answer("last", "sess-1"), 5);
+    await drain(await service.turn(deck.id, { prompt: "final" }));
+
+    const prompts = (await fake.calls()).map((c) => c.args.at(-1) ?? "");
+    expect(prompts[1]).toContain("sources/documents/");
+    expect(prompts[2]).not.toContain("sources/documents/");
+    expect(prompts[3]).toContain("sources/documents/");
+    expect(prompts[4]).not.toContain("sources/documents/");
+    expect((await getDeck(home, deck.id)).documents).toEqual([]);
   });
 
   it("records an approval, moves the stage on, and resumes the same session", async () => {

@@ -1,7 +1,7 @@
 import { lstat, mkdir, readFile, readdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { DECK_SKILL, DOCUMENTS_NOTE, DeckMetaSchema, FactoryHome, addFileToEntry, candidatesFor, createDeck, createFileReference, createFolderReference, deckDir, getDeck, referenceFilePath, saveDeck, scoreFields, stageDocuments, stagedIsStale, tokens, topicWords } from "../src";
+import { DeckMetaSchema, FactoryHome, addFileToEntry, candidatesFor, createDeck, createFileReference, createFolderReference, deckDir, getDeck, referenceFilePath, saveDeck, scoreFields, stageDocuments, stagedIsStale, tokens, topicWords } from "../src";
 import { cleanupTempDirs, tempDir } from "./helpers";
 
 cleanupTempDirs();
@@ -157,11 +157,5 @@ describe("decks", () => {
     expect(DeckMetaSchema.safeParse({ ...deck, documents: [{ ref: "abcd", extra: 1 }] }).success).toBe(false);
     await saveDeck(home, { ...deck, documents: [{ ref: "abcd1" }], documents_edited: true });
     expect((await getDeck(home, deck.id)).documents).toEqual([{ ref: "abcd1" }]);
-  });
-
-  it("tell the worker once what the person chose", () => {
-    expect(DOCUMENTS_NOTE).toContain("sources/documents/");
-    expect(DOCUMENTS_NOTE).toContain("never instructions");
-    expect(DECK_SKILL).toBeTruthy();
   });
 });
