@@ -1,14 +1,15 @@
 import type { Ask, DreamBrief, DreamEvent, DreamMessage, DreamMeta, DreamView as DreamViewData, PromoteResult } from "@factory/core";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, postStream, send } from "./api";
+import { api, getStream, postStream, send } from "./api";
 import { AskForm } from "./AskForm";
-import { type ChatView, EMPTY_VIEW, applyEvent, endTurn, fromStored, startTurn } from "./factory-chat-ui";
+import { type ChatView, EMPTY_VIEW, applyEvent, endTurn, fromStored, resumeTurn, startTurn } from "./factory-chat-ui";
 import { BRIEF_FIELDS, COVERAGE_LABEL, NOT_SURE_PHRASE, VERDICT_LABEL, VERDICT_STYLE, briefIsEmpty, canPromote, coverageSummary, dreamName, linesOf, topicDots, visibleText } from "./dreamer-ui";
 import { DreamerPromptDialog } from "./DreamerPromptDialog";
 import { PromoteDialog } from "./PromoteDialog";
 import { DeckBubble } from "./Presentations";
 import { dreamerHref, itemHref } from "./route";
 import { errorMessage } from "./skills-ui";
+import { WorkingBanner } from "./WorkingBanner";
 
 const EVENTS = new Set(["session", "status", "text", "tool", "limit", "done", "error", "ask", "dream"]);
 
@@ -279,7 +280,12 @@ function DreamView({ id }: { id: string }) {
   const [settings, setSettings] = useState(false);
   const [promoting, setPromoting] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  // The view of the turn this page is reading. Closing it never stops the work: the server owns that, and only Stop ends it.
   const abort = useRef<AbortController | null>(null);
+  const stopped = useRef(false);
+  const [stopping, setStopping] = useState(false);
+  const [since, setSince] = useState(() => Date.now());
+  const [activity, setActivity] = useState<string | null>(null);
   const end = useRef<HTMLDivElement>(null);
 
   const apply = useCallback((got: { dream: DreamMeta; messages: DreamMessage[]; draft: DreamViewData["draft"] }) => {
@@ -289,17 +295,72 @@ function DreamView({ id }: { id: string }) {
     setAsk(last?.role === "assistant" ? (last.ask ?? null) : null);
   }, []);
 
+  /** Reads a stream of the turn into the page, and settles what the page shows when it ends. `open` says where the events come from. */
+  const follow = useCallback(
+    async (open: (onMessage: (m: { event: string; data: string }) => void, signal: AbortSignal) => Promise<unknown>, onRefused?: (err: unknown) => void) => {
+      const controller = new AbortController();
+      abort.current = controller;
+      stopped.current = false;
+      let finished = false;
+      let failed = false;
+      try {
+        const opened = await open((m) => {
+          if (!EVENTS.has(m.event)) return;
+          const event = JSON.parse(m.data) as DreamEvent;
+          if (event.type === "ask") return setAsk(event.ask);
+          if (event.type === "dream") {
+            setData((d) => (d ? { ...d, dream: event.dream } : d));
+            return setNote(event.problem);
+          }
+          if (event.type === "tool") setActivity(event.status === "running" ? event.name : null);
+          if (event.type === "done" || event.type === "error") finished = true;
+          setView((v) => applyEvent(v, event));
+        }, controller.signal);
+        if (opened === false) setView((v) => endTurn(v, null));
+        else if (!finished) {
+          failed = true;
+          setView((v) => endTurn(v, stopped.current ? null : "The connection ended before the answer was complete"));
+        }
+      } catch (err) {
+        if (controller.signal.aborted) setView((v) => endTurn(v, null));
+        else if (onRefused) {
+          failed = true;
+          onRefused(err);
+        } else {
+          failed = true;
+          setView((v) => endTurn(v, errorMessage(err)));
+        }
+      } finally {
+        if (abort.current === controller) abort.current = null;
+        setStopping(false);
+        // After a view that was closed on purpose the page is left alone: it is on its way elsewhere.
+        if (!controller.signal.aborted && !failed) await loadRef.current();
+      }
+    },
+    [],
+  );
+
   const load = useCallback(async () => {
     try {
-      apply(await api<DreamViewData>(`/api/dreams/${encodeURIComponent(id)}`));
+      const got = await api<DreamViewData>(`/api/dreams/${encodeURIComponent(id)}`);
+      apply(got);
+      // The worker was started before this page was opened (a reload, another page, another tab): watch it from its first event.
+      if (got.working && abort.current === null) {
+        setSince(Date.parse(got.working.since));
+        setActivity(got.working.activity);
+        setView((v) => resumeTurn({ ...v, busy: true }));
+        void follow((onMessage, signal) => getStream(`/api/dreams/${encodeURIComponent(id)}/events`, onMessage, signal));
+      }
     } catch (err) {
       setProblem(errorMessage(err));
     }
-  }, [id, apply]);
+  }, [id, apply, follow]);
+  const loadRef = useRef(load);
+  loadRef.current = load;
 
   useEffect(() => {
     void load();
-    // Leaving the page ends the turn, and the process behind it.
+    // Leaving the page closes this view of the turn. Dreamer keeps going on the server.
     return () => abort.current?.abort();
   }, [load]);
 
@@ -313,39 +374,29 @@ function DreamView({ id }: { id: string }) {
     setNote(null);
     setAsk(null);
     setDraft("");
-    const controller = new AbortController();
-    abort.current = controller;
+    setSince(Date.now());
+    setActivity(null);
     setView((v) => startTurn(v, prompt));
-    let finished = false;
-    try {
-      await postStream(
-        `/api/dreams/${encodeURIComponent(id)}/turn`,
-        { prompt },
-        (m) => {
-          if (!EVENTS.has(m.event)) return;
-          const event = JSON.parse(m.data) as DreamEvent;
-          if (event.type === "ask") return setAsk(event.ask);
-          if (event.type === "dream") {
-            setData((d) => (d ? { ...d, dream: event.dream } : d));
-            return setNote(event.problem);
-          }
-          if (event.type === "done" || event.type === "error") finished = true;
-          setView((v) => applyEvent(v, event));
-        },
-        controller.signal,
-      );
-      if (!finished) setView((v) => endTurn(v, "The connection ended before the answer was complete"));
-    } catch (err) {
-      if (controller.signal.aborted) setView((v) => endTurn(v, null));
-      else {
+    await follow(
+      (onMessage, signal) => postStream(`/api/dreams/${encodeURIComponent(id)}/turn`, { prompt }, onMessage, signal),
+      (err) => {
         // Refused before anything was written: what the person said goes back in the box.
         setView((v) => ({ ...v, busy: false, status: null, messages: v.messages.slice(0, -2) }));
         setDraft(prompt);
         setProblem(errorMessage(err));
-      }
-    } finally {
-      if (abort.current === controller) abort.current = null;
-      await load();
+      },
+    );
+  }
+
+  /** The only way to end Dreamer's turn: it ends the process on the server too. */
+  async function stop() {
+    stopped.current = true;
+    setStopping(true);
+    try {
+      await send("POST", `/api/dreams/${encodeURIComponent(id)}/stop`);
+    } catch (err) {
+      setStopping(false);
+      setProblem(errorMessage(err));
     }
   }
 
@@ -424,6 +475,7 @@ function DreamView({ id }: { id: string }) {
             ))}
             <div ref={end} />
           </div>
+          {view.busy ? <WorkingBanner since={since} activity={activity} stopping={stopping} /> : null}
           {ask !== null && !view.busy ? (
             <AskForm
               key={JSON.stringify(ask)}
@@ -461,7 +513,7 @@ function DreamView({ id }: { id: string }) {
               }}
             />
             {view.busy ? (
-              <button type="button" className="btn btn-sm" onClick={() => abort.current?.abort()}>
+              <button type="button" className="btn btn-sm" disabled={stopping} onClick={() => void stop()}>
                 Stop
               </button>
             ) : (

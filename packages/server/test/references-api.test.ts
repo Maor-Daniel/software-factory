@@ -237,4 +237,66 @@ describe("references API", () => {
     await expect(stat(path.join(home.root, "references", "files", up.json.reference.id))).rejects.toThrow();
     expect(await readFile(path.join(home.root, "references", "files", "stray.txt"), "utf8")).toBe("keep");
   });
+
+  describe("folder entries", () => {
+    async function folder() {
+      const res = await call("POST", "/api/references/folder", { title: "Docs" });
+      expect(res.status).toBe(201);
+      return res.json.reference.id as string;
+    }
+    async function put(id: string, rel: string, data: Buffer, name = "x.md") {
+      const form = new FormData();
+      form.set("file", new File([new Uint8Array(data)], name));
+      form.set("path", rel);
+      const res = await app.request(`/api/references/${id}/files`, { method: "POST", headers: headers(), body: form });
+      return { status: res.status, json: (await res.json()) as any };
+    }
+
+    it("needs the token", async () => {
+      for (const [method, url] of [["POST", "/api/references/folder"], ["POST", "/api/references/r-00000000/files"], ["DELETE", "/api/references/r-00000000/files?path=a.md"], ["GET", "/api/references/r-00000000/files?path=a.md"], ["GET", "/api/references/r-00000000/tree"]] as const) {
+        expect((await app.request(url, { method, headers: headers({}, false) })).status, `${method} ${url}`).toBe(401);
+      }
+    });
+
+    it("uploads into a nested path, shows it in the tree and the index, serves it, and removes it", async () => {
+      const id = await folder();
+      const up = await put(id, "a/b/spec.md", Buffer.from("# The spec\nbody"));
+      expect(up.status).toBe(201);
+      expect(up.json.file).toMatchObject({ path: "a/b/spec.md", kind: "text" });
+      const tree = await call("GET", `/api/references/${id}/tree`);
+      expect(tree.json.tree.count).toBe(1);
+      expect(tree.json.index).toContain("a/b/spec.md | text |");
+      expect(tree.json.index).toContain("The spec");
+      const got = await app.request(`/api/references/${id}/files?path=a/b/spec.md`, { headers: headers() });
+      expect(got.status).toBe(200);
+      expect(got.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(await got.text()).toContain("The spec");
+      expect((await call("DELETE", `/api/references/${id}/files?path=a/b/spec.md`)).status).toBe(200);
+      expect((await call("GET", `/api/references/${id}/tree`)).json.tree.count).toBe(0);
+      expect((await call("DELETE", `/api/references/${id}/files?path=a/b/spec.md`)).status).toBe(404);
+    });
+
+    it("refuses unsafe paths, links, secrets and oversized files with a message", async () => {
+      const id = await folder();
+      for (const bad of ["../x.md", "/etc/x.md", "a\\x.md", ".hidden.md"]) {
+        const r = await put(id, bad, Buffer.from("x"));
+        expect(r.status, bad).toBe(400);
+        expect(r.json.code).toBe("reference-invalid");
+      }
+      const secret = await put(id, "s.md", Buffer.from("API_KEY=abcdefghijklmnop"));
+      expect(secret.status).toBe(400);
+      expect(secret.json.error).toMatch(/secret/);
+      await symlink(base, path.join(home.root, "references", "files", id, "out"));
+      expect((await put(id, "out/x.md", Buffer.from("x"))).status).toBe(400);
+      expect((await app.request(`/api/references/${id}/files?path=out/x.md`, { headers: headers() })).status).toBe(400);
+    });
+
+    it("leaves flat uploads and flat entries as they were", async () => {
+      const up = await upload("mock.png", PNG);
+      expect(up.status).toBe(201);
+      expect(up.json.reference.tree).toBeUndefined();
+      expect((await app.request(`/api/references/${up.json.reference.id}/tree`, { headers: headers() })).status).toBe(400);
+      expect((await app.request(`/api/references/${up.json.reference.id}/files`, { method: "POST", headers: headers(), body: new FormData() })).status).toBe(400);
+    });
+  });
 });

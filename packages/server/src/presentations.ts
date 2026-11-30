@@ -6,7 +6,6 @@ import {
   type FactoryHome,
   GATES,
   NewDeckSchema,
-  type PresentationEvent,
   type PresentationService,
   type SkillsContext,
   candidateFile,
@@ -24,8 +23,8 @@ import {
   skillHealth,
 } from "@factory/core";
 import type { Context, Hono } from "hono";
-import { streamSSE } from "hono/streaming";
 import { z } from "zod";
+import { viewTurn } from "./view-run";
 
 export interface PresentationRoutesOptions {
   home: FactoryHome;
@@ -84,25 +83,6 @@ async function serveDeckFile(home: FactoryHome, slug: string, rel: string): Prom
   const abs = root === null ? null : await realpath(path.join(root, rel)).catch(() => null);
   if (root === null || abs === null || !abs.startsWith(root + path.sep)) throw notFound();
   return sendDeckFile(abs, rel);
-}
-
-const HEARTBEAT_MS = 15_000;
-
-/** Streams a view of a running turn. Leaving only stops the view, and a comment goes out now and then so a quiet stretch does not look like a dead connection. */
-function viewTurn(c: Context, events: AsyncIterable<PresentationEvent> & { close(): void }): Response {
-  return streamSSE(c, async (stream) => {
-    stream.onAbort(() => events.close());
-    const beat = setInterval(() => void stream.write(": keep-alive\n\n").catch(() => events.close()), HEARTBEAT_MS);
-    try {
-      for await (const event of events) {
-        if (stream.aborted) break;
-        await stream.writeSSE({ event: event.type, data: JSON.stringify(event) });
-      }
-    } finally {
-      clearInterval(beat);
-      events.close();
-    }
-  });
 }
 
 /**

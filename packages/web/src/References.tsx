@@ -2,6 +2,7 @@ import type { Reference } from "@factory/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { send } from "./api";
 import { hashParam } from "./search-ui";
+import { FolderDialog, NewFolderDialog } from "./FolderDialog";
 import { ReferenceDialog, loadReferences } from "./ReferenceDialog";
 import { KIND_LABEL, KIND_OPTIONS, allTags, filterRefs, hostOf, newestFirst, openReferenceFile, pictureOf, safeHttpUrl } from "./references-ui";
 import { errorMessage, formatBytes } from "./skills-ui";
@@ -23,6 +24,7 @@ export function References() {
   const [tag, setTag] = useState("");
   const [kind, setKind] = useState("");
   const [dialog, setDialog] = useState<{ kind: "add" } | { kind: "edit"; ref: Reference } | null>(null);
+  const [folderDialog, setFolderDialog] = useState<{ kind: "new" } | { kind: "files"; ref: Reference } | null>(null);
   const [deleting, setDeleting] = useState<Reference | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
   const [bust, setBust] = useState<Record<string, number>>({});
@@ -60,9 +62,14 @@ export function References() {
           <h1 className="text-2xl font-bold">References</h1>
           <p className="text-sm opacity-70">Pages, designs and decks you like. Pick them when you start an item, and the worker is told about them.</p>
         </div>
-        <button type="button" className="btn btn-sm btn-primary" onClick={() => setDialog({ kind: "add" })}>
-          Add reference
-        </button>
+        <div className="flex gap-2">
+          <button type="button" className="btn btn-sm" onClick={() => setFolderDialog({ kind: "new" })}>
+            New folder
+          </button>
+          <button type="button" className="btn btn-sm btn-primary" onClick={() => setDialog({ kind: "add" })}>
+            Add reference
+          </button>
+        </div>
       </header>
 
       {loadError ? (
@@ -116,6 +123,7 @@ export function References() {
                     r={r}
                     uses={data.usage[r.id]?.length ?? 0}
                     bust={bust[r.id] ?? 0}
+                    onFiles={() => setFolderDialog({ kind: "files", ref: r })}
                     onEdit={() => setDialog({ kind: "edit", ref: r })}
                     onDelete={() => setDeleting(r)}
                     onTag={(t) => setTag(t)}
@@ -146,6 +154,18 @@ export function References() {
           }}
         />
       ) : null}
+
+      {folderDialog?.kind === "new" ? (
+        <NewFolderDialog
+          onClose={() => setFolderDialog(null)}
+          onSaved={(text, created) => {
+            setToast({ kind: "success", text });
+            void load();
+            setFolderDialog({ kind: "files", ref: created });
+          }}
+        />
+      ) : null}
+      {folderDialog?.kind === "files" ? <FolderDialog key={folderDialog.ref.id} r={folderDialog.ref} onClose={() => setFolderDialog(null)} onChanged={() => void load()} /> : null}
 
       {deleting ? (
         <DeleteDialog
@@ -183,7 +203,7 @@ function Thumb({ r, bust }: { r: Reference; bust: number }) {
       ) : (
         <span className="flex flex-col items-center gap-2 opacity-40">
           <Glyph kind={r.kind} />
-          <span className="text-xs">{KIND_LABEL[r.kind]}</span>
+          <span className="text-xs">{r.tree ? "Folder" : KIND_LABEL[r.kind]}</span>
         </span>
       )}
     </div>
@@ -206,7 +226,7 @@ function Glyph({ kind }: { kind: Reference["kind"] }) {
   );
 }
 
-function Card({ r, uses, bust, onEdit, onDelete, onTag, onError }: { r: Reference; uses: number; bust: number; onEdit(): void; onDelete(): void; onTag(t: string): void; onError(text: string): void }) {
+function Card({ r, uses, bust, onFiles, onEdit, onDelete, onTag, onError }: { r: Reference; uses: number; bust: number; onFiles(): void; onEdit(): void; onDelete(): void; onTag(t: string): void; onError(text: string): void }) {
   const link = safeHttpUrl(r.url);
   return (
     <article className="flex h-full flex-col overflow-hidden rounded-box bg-base-100 shadow">
@@ -214,7 +234,7 @@ function Card({ r, uses, bust, onEdit, onDelete, onTag, onError }: { r: Referenc
       <div className="flex flex-1 flex-col gap-2 p-3">
         <h2 className="break-words font-semibold leading-snug">{r.title}</h2>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-          <span className="badge badge-sm badge-ghost">{KIND_LABEL[r.kind]}</span>
+          <span className="badge badge-sm badge-ghost">{r.tree ? "Folder" : KIND_LABEL[r.kind]}</span>
           {r.url ? <span className="min-w-0 truncate opacity-60">{hostOf(r.url)}</span> : r.bytes ? <span className="opacity-60">{formatBytes(r.bytes)}</span> : null}
           {uses > 0 ? <span className="badge badge-sm badge-soft badge-info">Used in {uses === 1 ? "1 item" : `${uses} items`}</span> : null}
         </div>
@@ -233,6 +253,10 @@ function Card({ r, uses, bust, onEdit, onDelete, onTag, onError }: { r: Referenc
             <a className="btn btn-xs" href={link} target="_blank" rel="noopener noreferrer">
               Open page
             </a>
+          ) : r.tree ? (
+            <button type="button" className="btn btn-xs" onClick={onFiles}>
+              Files
+            </button>
           ) : r.file ? (
             <button type="button" className="btn btn-xs" onClick={() => void openReferenceFile(r).catch((err) => onError(errorMessage(err)))}>
               Open file
@@ -280,7 +304,7 @@ function DeleteDialog({ r, uses, onClose, onDeleted, onError }: { r: Reference; 
         </h2>
         <p className="break-words text-sm">
           <b>{r.title}</b>
-          {r.file ? " and its uploaded file are removed from this machine." : " is removed."}
+          {r.tree ? " and every file in it are removed from this machine." : r.file ? " and its uploaded file are removed from this machine." : " is removed."}
         </p>
         {uses.length > 0 ? (
           <div role="alert" className="alert alert-warning alert-soft text-sm">

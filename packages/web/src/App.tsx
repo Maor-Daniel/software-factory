@@ -16,6 +16,7 @@ import { Skills } from "./Skills";
 import { type GlobalPage, type Route, type WorkspacePage, globalHref, parseRoute, redirectFor, workspaceHref } from "./route";
 import { Workspace } from "./Workspace";
 import { Presentations } from "./Presentations";
+import { RunningPanel, useRunning } from "./Running";
 import { WorkspaceHeader, WorkspaceOverview, Workspaces } from "./Workspaces";
 
 interface NavItem {
@@ -115,6 +116,8 @@ export function App() {
   // A change of address starts a factory-wide screen afresh, so a link to the page that is already open still opens what it names.
   const [visit, setVisit] = useState(0);
   const [needsYou, setNeedsYou] = useState(0);
+  // Sessions that go on while their page is closed: counted in the nav, and listed with Stop.
+  const { running, reload: reloadRunning } = useRunning(token !== null);
 
   // Items waiting for a person, kept fresh from the item events so the nav and the tab title show it from any screen.
   useEffect(() => {
@@ -187,6 +190,7 @@ export function App() {
           <button type="button" className="btn btn-sm btn-outline mb-3 w-full justify-between" onClick={() => setSearching(true)}>
             Search <kbd className="kbd kbd-sm">/</kbd>
           </button>
+          <RunningPanel running={running} reload={reloadRunning} />
           {NAV.map((group) => (
             <div key={group.heading ?? "top"} className="mb-3">
               {group.heading ? <div className="px-2 pb-1 text-xs font-semibold uppercase tracking-wide opacity-50">{group.heading}</div> : null}
@@ -198,6 +202,9 @@ export function App() {
                     <li key={item.label}>
                       <a href={globalHref(item.page)} className={here ? "menu-active" : undefined} aria-current={here ? "page" : undefined}>
                         {item.label}
+                        {(item.page === "chat" || item.page === "dreamer") && running.some((r) => r.kind === (item.page === "chat" ? "chat" : "dreamer")) ? (
+                          <span className="loading loading-spinner loading-xs ml-auto text-primary" role="img" aria-label="Working" />
+                        ) : null}
                         {item.page === "pipeline" && needsYou > 0 ? (
                           <span className="badge badge-sm badge-warning ml-auto" role="img" aria-label={`${needsYou} waiting for you`}>
                             {needsYou}

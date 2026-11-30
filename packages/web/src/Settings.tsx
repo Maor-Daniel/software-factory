@@ -2,6 +2,7 @@ import type { ExportPreview, SearchSettings, SearchSource, ToolRow } from "@fact
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, api, fetchBlob, send } from "./api";
 import { ALL_SOURCES, SOURCE_LABEL } from "./search-ui";
+import { RedeployCard } from "./RedeployCard";
 import { LEFT_OUT_REASON, TOOL_LABEL, TOOL_STATE, canPin, exportFileName, parsePort, partLabel, saveBlob, sortParts } from "./settings-ui";
 import { errorMessage, formatBytes } from "./skills-ui";
 
@@ -61,6 +62,7 @@ export function Settings() {
         </div>
       ) : null}
 
+      <RedeployCard onError={(t) => say("error", t)} />
       <ExportCard preview={preview} onError={(t) => say("error", t)} onDone={(t) => say("success", t)} />
       <ToolsCard rows={tools} onChanged={(rows) => setTools(rows)} onError={(t) => say("error", t)} onDone={(t) => say("success", t)} />
       {settings ? <SettingsCard settings={settings} onChanged={(s) => setSettings(s)} onError={(t) => say("error", t)} onDone={(t) => say("success", t)} /> : null}

@@ -18,6 +18,7 @@ import {
 } from "@factory/core";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
+import { type Redeployer, RedeployRefused } from "./redeploy";
 
 export interface SystemRoutesOptions {
   home: FactoryHome;
@@ -26,6 +27,8 @@ export interface SystemRoutesOptions {
   tools?: DetectOptions;
   /** The folder a download is made in, inside a folder of its own. It is the system's temporary folder unless a test gives one. */
   downloadDir?: string;
+  /** Redeploys this checkout. Without one the routes say it is not available, so a test or an installed package never runs git or npm. */
+  redeployer?: Redeployer;
 }
 
 const SettingsBody = z
@@ -50,6 +53,8 @@ async function jsonBody<S extends z.ZodType>(c: Context, schema: S): Promise<z.o
   return schema.parse(raw.trim() === "" ? {} : JSON.parse(raw));
 }
 
+const RedeployBody = z.object({ pull: z.boolean(), confirm: z.literal(true) }).strict();
+
 const stamp = () => new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-");
 
 export function registerSystemRoutes(app: Hono, opts: SystemRoutesOptions): void {
@@ -64,6 +69,23 @@ export function registerSystemRoutes(app: Hono, opts: SystemRoutesOptions): void
   app.put("/api/settings", async (c) => {
     await updateSettings(home, await jsonBody(c, SettingsBody));
     return c.json(await settingsView());
+  });
+
+  // Redeploy: bring this checkout up to date, build the UI and restart the server. The body is only two switches, never a path or a command.
+  app.get("/api/system/redeploy", async (c) => {
+    const r = opts.redeployer;
+    if (!r) return c.json({ supported: false, reason: "Redeploy is not available here.", root: null, branch: null, upstream: null, runningCommit: null, headCommit: null, dirty: false, ahead: 0, behind: 0, bootId: "", job: null });
+    return c.json(await r.status({ refresh: c.req.query("refresh") === "1" }));
+  });
+  app.post("/api/system/redeploy", async (c) => {
+    const body = await jsonBody(c, RedeployBody);
+    if (!opts.redeployer) return c.json({ error: "Redeploy is not available here.", code: "unsupported" }, 409);
+    try {
+      return c.json(await opts.redeployer.start({ pull: body.pull }), 202);
+    } catch (err) {
+      if (err instanceof RedeployRefused) return c.json({ error: err.message, code: err.code }, 409);
+      throw err;
+    }
   });
 
   app.get("/api/tools", async (c) => c.json({ rows: await toolReport(home, opts.tools) }));

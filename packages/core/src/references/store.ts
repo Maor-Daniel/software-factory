@@ -14,7 +14,7 @@ const FILES_ROOT = ["references", "files"] as const;
 const REF_ID = /^[A-Za-z0-9_-]{4,64}$/;
 export const MAX_TAGS = 20;
 
-const queue = (home: FactoryHome) => `${home.root}\0references`;
+export const referenceQueue = (home: FactoryHome) => `${home.root}\0references`;
 
 function invalid(message: string): FactoryError {
   return new FactoryError("reference-invalid", message);
@@ -76,7 +76,7 @@ export async function listReferences(home: FactoryHome): Promise<Reference[]> {
   return (await readJsonl(home.resolve(INDEX), ReferenceSchema)).items;
 }
 
-async function writeAll(home: FactoryHome, refs: Reference[]): Promise<void> {
+export async function writeAllReferences(home: FactoryHome, refs: Reference[]): Promise<void> {
   await atomicWrite(home.resolve(INDEX), refs.map((r) => JSON.stringify(r)).join("\n") + (refs.length > 0 ? "\n" : ""));
 }
 
@@ -84,7 +84,7 @@ function assertId(id: string): void {
   if (!REF_ID.test(id)) throw invalid(`Not a reference id: ${id}`);
 }
 
-function newId(existing: Reference[]): string {
+export function newReferenceId(existing: Reference[]): string {
   for (;;) {
     const id = `r-${randomBytes(4).toString("hex")}`;
     if (!existing.some((r) => r.id === id)) return id;
@@ -107,7 +107,7 @@ export function referenceFilePath(home: FactoryHome, rel: string): string {
 /** Add a reference that is already complete. It is checked, and written after the ones already there. */
 export async function addReference(home: FactoryHome, input: unknown): Promise<Reference> {
   const ref = ReferenceSchema.parse(input);
-  await serial(queue(home), async () => writeAll(home, [...(await listReferences(home)), ref]));
+  await serial(referenceQueue(home), async () => writeAllReferences(home, [...(await listReferences(home)), ref]));
   return ref;
 }
 
@@ -127,10 +127,10 @@ export async function createUrlReference(home: FactoryHome, input: UrlReferenceI
   const kind = cleanKind(input.kind, guessKind(url));
   const tags = cleanTags(input.tags);
   const note = cleanNote(input.note);
-  return serial(queue(home), async () => {
+  return serial(referenceQueue(home), async () => {
     const all = await listReferences(home);
-    const ref: Reference = ReferenceSchema.parse({ id: newId(all), kind, title, url: url.href, tags, note, captured_at: new Date().toISOString() });
-    await writeAll(home, [...all, ref]);
+    const ref: Reference = ReferenceSchema.parse({ id: newReferenceId(all), kind, title, url: url.href, tags, note, captured_at: new Date().toISOString() });
+    await writeAllReferences(home, [...all, ref]);
     return ref;
   });
 }
@@ -154,9 +154,9 @@ export async function createFileReference(home: FactoryHome, input: FileReferenc
   const tags = cleanTags(input.tags);
   const note = cleanNote(input.note);
 
-  return serial(queue(home), async () => {
+  return serial(referenceQueue(home), async () => {
     const all = await listReferences(home);
-    const id = newId(all);
+    const id = newReferenceId(all);
     const file = `${id}/${fileName}`;
     const target = referenceFilePath(home, file);
     try {
@@ -173,7 +173,7 @@ export async function createFileReference(home: FactoryHome, input: FileReferenc
         bytes: input.data.length,
         ...(original !== "" ? { original_name: original } : {}),
       });
-      await writeAll(home, [...all, ref]);
+      await writeAllReferences(home, [...all, ref]);
       return ref;
     } catch (err) {
       // Only the folder this call just made goes, and only because the record was never written.
@@ -195,7 +195,7 @@ export interface ReferencePatch {
 
 export async function updateReference(home: FactoryHome, id: string, patch: ReferencePatch): Promise<Reference> {
   assertId(id);
-  return serial(queue(home), async () => {
+  return serial(referenceQueue(home), async () => {
     const all = await listReferences(home);
     const at = all.findIndex((r) => r.id === id);
     const current = all[at];
@@ -224,18 +224,18 @@ export async function updateReference(home: FactoryHome, id: string, patch: Refe
     }
     const parsed = ReferenceSchema.parse(JSON.parse(JSON.stringify(next)));
     all[at] = parsed;
-    await writeAll(home, all);
+    await writeAllReferences(home, all);
     return parsed;
   });
 }
 
 export async function deleteReference(home: FactoryHome, id: string): Promise<void> {
   assertId(id);
-  await serial(queue(home), async () => {
+  await serial(referenceQueue(home), async () => {
     const all = await listReferences(home);
     const ref = all.find((r) => r.id === id);
     if (!ref) throw new FactoryError("reference-not-found", `No reference with id ${id}`);
-    await writeAll(home, all.filter((r) => r.id !== id));
+    await writeAllReferences(home, all.filter((r) => r.id !== id));
     // Only the folder the library made for this reference is removed. A record that points at a file somewhere else leaves that file alone.
     const folder = referenceFilePath(home, id);
     if ((await stat(folder).catch(() => null))?.isDirectory()) await rm(folder, { recursive: true, force: true });
@@ -245,7 +245,7 @@ export async function deleteReference(home: FactoryHome, id: string): Promise<vo
 /** Keep a screenshot as a reference's thumbnail, replacing an earlier one. */
 export async function setReferenceThumbnail(home: FactoryHome, id: string, png: Buffer): Promise<Reference> {
   assertId(id);
-  return serial(queue(home), async () => {
+  return serial(referenceQueue(home), async () => {
     const all = await listReferences(home);
     const at = all.findIndex((r) => r.id === id);
     const current = all[at];
@@ -255,7 +255,7 @@ export async function setReferenceThumbnail(home: FactoryHome, id: string, png: 
     await atomicWrite(referenceFilePath(home, rel), png);
     const next = ReferenceSchema.parse({ ...current, thumb: rel });
     all[at] = next;
-    await writeAll(home, all);
+    await writeAllReferences(home, all);
     return next;
   });
 }

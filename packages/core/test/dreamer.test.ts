@@ -66,7 +66,7 @@ async function setup() {
   return { base, home, fake, chat, pipeline, service };
 }
 
-async function drain(run: { events: AsyncGenerator<{ type: string }> }) {
+async function drain(run: { events: AsyncIterable<{ type: string }> }) {
   const out: Record<string, unknown>[] = [];
   for await (const e of run.events) out.push(e as unknown as Record<string, unknown>);
   return out;

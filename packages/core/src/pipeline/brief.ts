@@ -8,7 +8,12 @@ export interface BriefSkill {
 }
 
 /** A reference with where its files are on this machine, so a worker can open them. */
-export type BriefReference = Reference & { file_path?: string | null; thumb_path?: string | null };
+export type BriefReference = Reference & {
+  file_path?: string | null;
+  thumb_path?: string | null;
+  /** For a folder entry: the index of its files, built from the disk when the brief is made. */
+  index?: string;
+};
 
 export interface BriefInput {
   item: WorkItem;
@@ -86,6 +91,10 @@ export function planBoardSection(taskId: string): string {
 function referencesSection(refs: BriefReference[]): string {
   if (refs.length === 0) return "";
   const lines = refs.map((r) => {
+    if (r.tree === true) {
+      const note = r.note.trim() === "" ? "" : `: ${oneLine(r.note, MAX_NOTE_CHARS)}`;
+      return [`- ${oneLine(r.title, 120)} (folder of files)${note}`, neutralizeForBrief(r.index ?? "")].filter(Boolean).join("\n");
+    }
     const where = r.url ?? (r.file ? "uploaded file" : "");
     const note = r.note.trim() === "" ? "" : `: ${oneLine(r.note, MAX_NOTE_CHARS)}`;
     const extra = [r.thumb_path ? `  Screenshot: ${oneLine(r.thumb_path, 400)}` : "", r.file_path ? `  File: ${oneLine(r.file_path, 400)}` : ""].filter(Boolean);

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { FactoryChatService, ClaudeLoginReader, DEFAULT_DREAMER_PROMPT, DreamerService, FactoryError, FactoryHome, type DreamPipeline } from "@factory/core";
@@ -17,6 +17,7 @@ let home: FactoryHome;
 let fake: FakeClaude;
 let app: ReturnType<typeof createApp>;
 let signedIn = SIGNED_IN;
+let chatService: FactoryChatService;
 const created: { project: string; title: string; idea: string }[] = [];
 const started: string[] = [];
 let localOnly = false;
@@ -43,10 +44,14 @@ beforeEach(async () => {
   fake = await fakeClaude(base);
   const login = new ClaudeLoginReader({ env: {}, cacheMs: 0, exec: async () => ({ code: 0, stdout: signedIn, stderr: "" }) });
   const chat = new FactoryChatService({ home, login, bin: fake.bin, env: fake.env });
+  chatService = chat;
   const dreamer = new DreamerService({ home, chat, pipeline });
   app = createApp({ home, token: TOKEN, allowedHosts: [HOST], claude: { configDir: path.join(base, "claude"), login }, chat, dreamer, supervisorStatus: () => null });
 });
 afterEach(async () => {
+  // Turns belong to the server and go on without a page: end them, and wait, before the folder they write to is removed.
+  chatService.stopAll();
+  for (let i = 0; i < 200 && chatService.running().length > 0; i++) await new Promise((r) => setTimeout(r, 10));
   await rm(base, { recursive: true, force: true });
 });
 
@@ -64,7 +69,7 @@ async function events(res: Response): Promise<{ event: string; data: any }[]> {
 async function newDream() {
   const res = await call("POST", "/api/dreams", {});
   expect(res.status).toBe(201);
-  return (await json(res)) as { dream: { id: string }; messages: { ask?: unknown }[]; draft: { title: string; idea: string } };
+  return (await json(res)) as { dream: { id: string; conversation: string }; messages: { ask?: unknown }[]; draft: { title: string; idea: string } };
 }
 
 describe("dreamer", () => {
@@ -122,6 +127,28 @@ describe("dreamer", () => {
     expect((await json(second)).code).toBe("chat-busy");
     await events(first);
     expect((await call("POST", `/api/dreams/${dream.id}/turn`, { prompt: "third" })).status).toBe(200);
+  });
+
+  it("keeps a turn going when the page leaves, lets a returning page watch it, and ends it only on Stop", async () => {
+    const { dream } = await newDream();
+    await writeFile(path.join(fake.dir, "slow"), "");
+    const res = await call("POST", `/api/dreams/${dream.id}/turn`, { prompt: "first" });
+    const reader = res.body!.getReader();
+    let seen = "";
+    while (!seen.includes("event: text")) seen += new TextDecoder().decode((await reader.read()).value);
+    await reader.cancel();
+    await new Promise((r) => setTimeout(r, 200));
+    expect(chatService.working(dream.conversation)).not.toBeNull();
+    expect((await json(await call("GET", `/api/dreams/${dream.id}`))).working).not.toBeNull();
+    expect((await json(await call("GET", "/api/dreams"))).working).toHaveProperty(dream.id);
+    // Nothing else may touch it meanwhile.
+    expect((await call("DELETE", `/api/dreams/${dream.id}`)).status).toBe(409);
+    const back = await call("GET", `/api/dreams/${dream.id}/events`);
+    expect(back.status).toBe(200);
+    expect(new TextDecoder().decode((await back.body!.getReader().read()).value)).toContain("event: session");
+    expect(await json(await call("POST", `/api/dreams/${dream.id}/stop`))).toEqual({ stopped: true });
+    for (let i = 0; i < 200 && (await json(await call("GET", `/api/dreams/${dream.id}`))).working !== null; i++) await new Promise((r) => setTimeout(r, 20));
+    expect((await call("GET", `/api/dreams/${dream.id}/events`)).status).toBe(204);
   });
 
   it("edits the brief, and refuses a brief of the wrong shape", async () => {

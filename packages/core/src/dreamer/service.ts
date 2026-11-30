@@ -5,6 +5,7 @@ import type { ChatWorkerSpec } from "../chat/types";
 import { FactoryError } from "../errors";
 import type { FactoryHome } from "../home";
 import type { PipelineService } from "../pipeline/service";
+import { BackgroundRuns, type Subscription } from "../runs";
 import { dreamerAgentsJson, seedDreamerPrompt } from "./agent";
 import { applyDream, parseDream } from "./parse";
 import { createDreamRecord, deleteDreamRecord, dreamerCwd, getDream, listDreams, saveDream } from "./store";
@@ -44,10 +45,18 @@ export interface DreamTurnInput {
   prompt: string;
 }
 
+/** A turn that is running in the background. `events` is a view of it: `close` only stops watching, and only `abort` ends the turn. */
 export interface DreamRun {
   dream: DreamMeta;
-  events: AsyncGenerator<DreamEvent>;
+  events: Subscription<DreamEvent>;
   abort: () => void;
+  close: () => void;
+}
+
+/** What the worker is doing for a dream. */
+export interface DreamWorking {
+  since: string;
+  activity: string | null;
 }
 
 /** What the page needs of the pipeline: the two calls a promotion makes. */
@@ -61,6 +70,8 @@ export interface DreamerServiceOptions {
 
 export interface DreamView {
   dream: DreamMeta;
+  /** Set while the worker is at it, so a page that was closed and opened again knows to watch. */
+  working: DreamWorking | null;
   messages: DreamMessage[];
   /** What a promotion would send, for the person to look at and edit first. */
   draft: { title: string; idea: string };
@@ -107,13 +118,54 @@ export function draftIdea(dream: DreamMeta): { title: string; idea: string } {
 
 /**
  * Dreamer: one chat conversation per dream, run by the user's own Claude Code as an agent that leads a guided discovery. It reuses the chat
- * engine, so the subscription, the slot limit and the stop-on-close all work the same. The model proposes the brief and the checklist in a
+ * engine, so the subscription and the caps work the same, and a turn goes on when the page is closed. The model proposes the brief and the checklist in a
  * `dream` block, which is checked here. Only a click in the page, through `promote`, ever creates a work item.
  */
 export class DreamerService {
   private readonly starting = new Set<string>();
+  /** The turns that are running. They belong to the server, so a closed tab or another page does not end them. */
+  private readonly runs = new BackgroundRuns<DreamEvent>({
+    merge: (prev, next) => (prev.type === "text" && next.type === "text" ? { type: "text", text: prev.text + next.text } : null),
+    describe: (e) => (e.type === "tool" ? (e.status === "running" ? e.name : null) : undefined),
+  });
 
   constructor(private readonly opts: DreamerServiceOptions) {}
+
+  /** Whether a turn is running for the dream, or about to. */
+  private busy(id: string): boolean {
+    return this.starting.has(id) || this.runs.has(id);
+  }
+
+  /** What the worker is doing for a dream, or null when it is idle. */
+  working(id: string): DreamWorking | null {
+    const info = this.runs.info(id);
+    return info ? { since: new Date(info.startedAt).toISOString(), activity: info.activity } : null;
+  }
+
+  /** The dreams that are working now, by id. */
+  workingNow(): Record<string, DreamWorking> {
+    const out: Record<string, DreamWorking> = {};
+    for (const id of this.runs.ids()) {
+      const w = this.working(id);
+      if (w) out[id] = w;
+    }
+    return out;
+  }
+
+  /** Watches the turn that is running for a dream, from its first event. Null when the dream is idle. */
+  watch(id: string): Subscription<DreamEvent> | null {
+    return this.runs.subscribe(id);
+  }
+
+  /** Ends the turn that is running for a dream, and the process behind it. Returns whether there was one. */
+  stop(id: string): boolean {
+    return this.runs.abort(id);
+  }
+
+  /** Ends every turn. For shutdown: a process must not outlive the server that was paying attention to it. */
+  stopAll(): void {
+    this.runs.abortAll();
+  }
 
   /** A new dream with its canned opening. No model is called. */
   async create(): Promise<DreamView> {
@@ -139,7 +191,7 @@ export class DreamerService {
   }
 
   private async view(dream: DreamMeta): Promise<DreamView> {
-    return { dream, messages: await this.messages(dream), draft: draftIdea(dream) };
+    return { dream, working: this.working(dream.id), messages: await this.messages(dream), draft: draftIdea(dream) };
   }
 
   private async messages(dream: DreamMeta): Promise<DreamMessage[]> {
@@ -153,7 +205,7 @@ export class DreamerService {
 
   async remove(id: string): Promise<void> {
     const dream = await getDream(this.opts.home, id);
-    if (this.starting.has(id)) throw new FactoryError("chat-busy", "This dream is still answering");
+    if (this.busy(id)) throw new FactoryError("chat-busy", "This dream is still answering");
     await deleteConversation(this.opts.home, dream.conversation).catch(() => undefined);
     await deleteDreamRecord(this.opts.home, id);
   }
@@ -161,7 +213,7 @@ export class DreamerService {
   /** The person edits the brief. It is what the worker sees from the next turn on. */
   async saveBrief(id: string, brief: unknown): Promise<DreamView> {
     const dream = await getDream(this.opts.home, id);
-    if (this.starting.has(id)) throw new FactoryError("chat-busy", "This dream is still answering");
+    if (this.busy(id)) throw new FactoryError("chat-busy", "This dream is still answering");
     const parsed = DreamBriefSchema.safeParse(brief);
     if (!parsed.success) throw new FactoryError("dream-invalid", parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join(", "));
     const next = { ...dream, brief: parsed.data, title: parsed.data.title !== "" ? parsed.data.title : dream.title, updated_at: new Date().toISOString() };
@@ -184,7 +236,7 @@ export class DreamerService {
   async turn(id: string, input: DreamTurnInput): Promise<DreamRun> {
     const { home, chat } = this.opts;
     const dream = await getDream(home, id);
-    if (this.starting.has(id)) throw new FactoryError("chat-busy", "This dream is still answering");
+    if (this.busy(id)) throw new FactoryError("chat-busy", "This dream is still answering");
     const text = input.prompt.trim();
     if (text === "") throw new FactoryError("chat-invalid", "Type something to answer");
     this.starting.add(id);
@@ -199,7 +251,10 @@ export class DreamerService {
       this.starting.delete(id);
       throw err;
     }
-    return { dream, abort: run.abort, events: this.events(dream, text, run) };
+    // From here the turn belongs to the server: it is read in the background whether or not anyone watches.
+    this.runs.start(id, this.events(dream, text, run), run.abort);
+    const events = this.runs.subscribe(id) as Subscription<DreamEvent>;
+    return { dream, abort: run.abort, events, close: events.close };
   }
 
   private async *events(dream: DreamMeta, said: string, run: ChatRun): AsyncGenerator<DreamEvent> {
@@ -246,7 +301,7 @@ export class DreamerService {
     const { home, pipeline } = this.opts;
     const dream = await getDream(home, id);
     if (dream.promoted) return { dream, item: dream.promoted.item, project: dream.promoted.project, created: false, start_error: null };
-    if (this.starting.has(id)) throw new FactoryError("chat-busy", "This dream is still answering");
+    if (this.busy(id)) throw new FactoryError("chat-busy", "This dream is still answering");
     const parsed = PromoteSchema.safeParse(input);
     if (!parsed.success) throw new FactoryError("dream-invalid", parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join(", "));
     const { project, title, idea, skills, start } = parsed.data;

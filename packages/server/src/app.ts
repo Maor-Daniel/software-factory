@@ -112,6 +112,7 @@ import { registerChatRoutes as registerFactoryChatRoutes } from "./chat";
 import { registerDreamerRoutes } from "./dreamer";
 import { registerPresentationRoutes } from "./presentations";
 import { registerReferenceRoutes } from "./references";
+import type { Redeployer } from "./redeploy";
 import { registerSystemRoutes } from "./system";
 import { registerChatRoutes } from "./chats";
 import { registerInterviewRoutes } from "./interviews";
@@ -154,6 +155,8 @@ export interface AppOptions {
   presentations?: PresentationService;
   /** Called with whatever must be ended when the server shuts down, such as the turns that run in the background. */
   onClose?: (stop: () => void) => void;
+  /** Set to false to leave processes an earlier server left behind alone. Tests that share a folder with a live server use it. */
+  sweepOrphans?: boolean;
   /** Dreamer, which shapes ideas and can bring one to the pipeline. Defaults to one on the same chat service and pipeline. */
   dreamer?: DreamerService;
   /** Reports the state of the background loop that follows firstmate. */
@@ -167,6 +170,8 @@ export interface AppOptions {
   /** Plans a presentation with the person, a few questions at a time. Defaults to Claude Code on this machine. Tests give one with a stand-in. */
   interviews?: InterviewService;
   version?: string;
+  /** Redeploys the checkout the server runs from. Only a server started from a checkout has one. */
+  redeployer?: Redeployer;
   /** Where to look for the outside tools whose versions are pinned. Tests point it at stand-ins. */
   tools?: DetectOptions;
   /** Where the export download is made. The system's temporary folder unless a test gives its own, so that tests do not count each other's folders. */
@@ -382,6 +387,8 @@ export function createApp(opts: AppOptions): Hono {
     c.json({
       ok: true,
       version: opts.version ?? "0.0.0",
+      // Changes with every start, so a page can tell that the server it asked to restart is the new one.
+      boot_id: opts.redeployer?.bootId ?? null,
       factory_id: home.manifest.id,
       schema_version: home.manifest.schema_version,
     }),
@@ -515,9 +522,26 @@ export function createApp(opts: AppOptions): Hono {
   const chatService = opts.chat ?? new FactoryChatService({ home, login: claude.login, skills: ctx });
   registerFactoryChatRoutes(app, { home, skills: ctx, chat: chatService });
   const presentations = opts.presentations ?? new PresentationService({ home, chat: chatService, skills: ctx });
-  opts.onClose?.(() => presentations.stopAll());
   registerPresentationRoutes(app, { home, skills: ctx, presentations });
-  registerDreamerRoutes(app, { home, dreamer: opts.dreamer ?? new DreamerService({ home, chat: chatService, pipeline }) });
+  const dreamer = opts.dreamer ?? new DreamerService({ home, chat: chatService, pipeline });
+  registerDreamerRoutes(app, { home, dreamer });
+  // Every session belongs to this server and ends with it: no process may outlive the server that was paying attention to it.
+  opts.onClose?.(() => {
+    presentations.stopAll();
+    dreamer.stopAll();
+    chatService.stopAll();
+  });
+  // A server that was killed hard left its processes behind. They are written down, so they can be found and ended now.
+  if (opts.sweepOrphans !== false) void chatService.sweepOrphans().catch(() => undefined);
+
+  // Everything that is generating, for the badge and the panel that lists it and stops it.
+  app.get("/api/working", (c) => c.json({ working: chatService.running() }));
+  app.post("/api/working/stop-all", (c) => {
+    const stopped = chatService.running().length;
+    chatService.stopAll();
+    return c.json({ stopped });
+  });
+  app.post("/api/working/:id/stop", (c) => c.json({ stopped: chatService.stop(c.req.param("id")) }));
 
   // ---- skills ---------------------------------------------------------------
   const scopeOf = (c: Context): SkillScope => {
@@ -850,7 +874,7 @@ export function createApp(opts: AppOptions): Hono {
     return c.json({ settings: next.missions });
   });
 
-  registerSystemRoutes(app, { home, version: opts.version ?? "0.0.0", tools: opts.tools, downloadDir: opts.downloadDir });
+  registerSystemRoutes(app, { home, version: opts.version ?? "0.0.0", tools: opts.tools, downloadDir: opts.downloadDir, redeployer: opts.redeployer });
 
   app.all("/api/*", (c) => c.json({ error: "not found" }, 404));
 

@@ -39,7 +39,7 @@ interface Entry<E> {
 /**
  * Runs that belong to the server and not to whoever started them. A run is pumped in the background, so a closed tab, a page change or a
  * dropped connection only removes a viewer. The only things that end it are `abort` (Stop, delete) and `abortAll` (shutdown).
- * Generic over the event, so the chat and the dreamer can adopt it later.
+ * Generic over the event: the chat, the dreamer and the presentation worker all run through it.
  */
 export class BackgroundRuns<E> {
   private readonly runs = new Map<string, Entry<E>>();

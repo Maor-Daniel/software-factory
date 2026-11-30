@@ -5,3 +5,5 @@ export * from "./guard";
 export * from "./headers";
 export * from "./run";
 export * from "./static";
+export * from "./redeploy";
+export * from "./relaunch";

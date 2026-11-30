@@ -29,13 +29,13 @@ export const runCommand: Run = (bin, args, opts) =>
     } catch (e) {
       return resolve({ code: 1, stdout: "", stderr: (e as Error).message });
     }
-    const end = (code: number, note = "") => {
+    const end = (code: number, note = "", replace = false) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
       opts.signal?.removeEventListener("abort", onAbort);
       const stderr = Buffer.concat(err).toString("utf8");
-      resolve({ code, stdout: Buffer.concat(out).toString("utf8"), stderr: stderr.trim() === "" ? note : stderr });
+      resolve({ code, stdout: Buffer.concat(out).toString("utf8"), stderr: replace || stderr.trim() === "" ? note : stderr });
     };
     const kill = () => {
       try {
@@ -73,7 +73,8 @@ export const runCommand: Run = (bin, args, opts) =>
     child.on("error", (e: NodeJS.ErrnoException) => end(e.code === "ENOENT" ? 127 : 1, e.message));
     child.on("close", (code) => {
       if (why === "overflow") return end(1, "stdout maxBuffer length exceeded");
-      if (why === "timeout") return end(124, "timed out");
+      // What a killed shell said on its way out (a job report, a partial line) is not the answer: the command ran too long.
+      if (why === "timeout") return end(124, "timed out", true);
       if (why === "abort") return end(130, "stopped");
       end(code ?? 1);
     });

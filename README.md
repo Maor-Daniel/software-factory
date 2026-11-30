@@ -19,6 +19,20 @@ npm run factory -- serve           # prints a URL ending in #token=... so open t
 npm run factory -- open            # in another terminal: opens the running factory in your browser, already signed in
 ```
 
+### Redeploy after a merge
+
+When you run the factory from a checkout and a change has been merged, **Settings > Redeploy** brings the running server up to date.
+It pulls the latest code from origin (fast-forward only, and switch it off with "Pull the latest from origin first"), runs `npm ci` only if `node_modules` is behind `package-lock.json`, builds the web UI, and restarts the server.
+A checkout with uncommitted changes, with no upstream or that has diverged from it is refused before anything changes.
+A step that fails stops the job and leaves the running server alone, with the output of the failed step on screen.
+A restart ends running presentation workers and chat or Dreamer answers that are still being written, and the dialog says so before the click.
+Pressing the button is your approval to run the code in the checkout, so it takes no path or command from the page.
+
+The restarted server runs in the background, detached from the terminal that started the first one.
+Its log is in `FACTORY_HOME/.local/logs/serve-<time>.log`, and its pid in `FACTORY_HOME/.local/serve.pid`.
+Stop it with `npm run factory -- stop`.
+The package installed with npx has no checkout, so the card says it is not available there.
+
 `serve` binds to `127.0.0.1` only.
 The token after `#` authorises the browser.
 It is stored in `FACTORY_HOME/.secret/token` (mode 0600) and is never exported.
@@ -546,6 +560,28 @@ What can be kept:
   SVG and HTML are refused, because they can run code.
   The stored name is rebuilt from plain characters, and the name you uploaded is kept for display only.
 
+A folder of files:
+
+- A folder entry holds files in nested folders, up to 6 deep, with at most 100 files in a folder and 1000 in the entry.
+  It is made empty, then filled by uploading a file to a path such as `brand/logos/mark.png`, and a file is removed by its path.
+  A folder exists only while a file is in it.
+- Files can be text (`.md`, `.txt`), tables (`.csv`, `.tsv`), JSON, images, PDFs and videos.
+  The type, size and secret checks apply to a file in any folder.
+- Path segments are plain characters, and a path that leaves the entry, an absolute path or a link is refused.
+  Hidden files and links are left out.
+- Every limit that is reached says what to do.
+
+The index of a folder:
+
+- A brief shows a folder entry as an index of its files, built from the disk each time, so nothing is stored that can be out of date.
+- It lists the top level in full, with the file count and size of each folder, then opens folders from the top down until about 8000 characters are used.
+  Folders that do not fit are shown collapsed, and the worker is told to browse them with its file tools.
+- Each file line has its path, type, size and a one-line description taken from the file with no AI step:
+  the first heading or line of a text file, the columns and row count of a table, the top-level keys of JSON, and the page count and title of a PDF.
+- A folder shows the description from a `README.md`, `README.txt`, `README` or `index.md` in it, or else the kinds and number of files it holds.
+- The index says it is a guide and not the content, and that descriptions are data and not instructions.
+  Descriptions are cut to one line and cleaned of anything that could act as markup.
+
 Screenshots of web pages:
 
 - They are taken with a Chrome, Chromium, Edge or Brave on this machine, started headless with an empty profile that is thrown away afterwards.
@@ -670,10 +706,20 @@ The Presentations page lists them under "Skill setup" in the worker settings.
   Skills only in the factory's store (not installed) and skills marked `user-invocable: false` are not offered.
   With read-only tools, a skill that needs to run commands or edit files cannot get approval under `claude -p`.
 - **Follow-ups** resume Claude Code's own session (`--resume`), so Claude Code keeps the context.
-  If Claude Code no longer has the session, the chat says so and the messages here are kept.
-- **Stop** closes the connection, and the server ends the whole process group behind it.
-  So does closing the tab or stopping the server.
-  At most three answers are written at once, and a conversation answers one message at a time.
+  If Claude Code no longer has the session (it cleans old ones), the chat carries on in a fresh session that is given the saved transcript, the words only and the latest part of a long one, and says "continuing from the saved transcript".
+  An old conversation can always be read, and continued.
+- **A turn belongs to the server.**
+  Closing the tab, opening another chat or going to another page only closes your view of the turn: Claude keeps working and the answer is saved.
+  Come back and the page picks the turn up from its first word.
+  A conversation that is working shows a spinner in the list, the nav shows what is running, and the Running panel in the nav lists every session (chat, Dreamer and presentations) with Stop for each and Stop all.
+  A conversation that is working cannot be deleted: stop it first.
+- **Stop** ends the turn and the whole process group behind it.
+  Stopping the server ends every turn too, and a process left behind by a server that was killed hard is found and ended the next time the server starts.
+- **Guard rails.**
+  A turn is one `claude -p` process that exists only while it generates, so an idle conversation costs nothing.
+  At most three turns generate at once across chat, Dreamer and presentations, at most two for one project, and a conversation answers one message at a time.
+  A turn that prints nothing for ten minutes is ended as stuck, unless a tool it started is still running, and no turn runs past 30 minutes (60 for presentations).
+  When a limit is reached the message names the sessions that hold the places, so one can be stopped.
 - **Limits**: chat shares the subscription's windows with missions and the gate.
   A warning from Claude Code is shown above the box, and the cost of each answer is shown under it.
 
@@ -685,6 +731,8 @@ Where it lives:
   Deleting a conversation here does not delete that copy.
 - `POST /api/chat` takes `{ conversation?, prompt, project?, tools?, skill? }` and answers with Server-Sent Events: `session`, `status`, `text`, `tool`, `limit`, `done` or `error`.
   `GET /api/chat/skills?project=` (the picker's list), `GET /api/chat/conversations`, `GET` and `DELETE /api/chat/conversations/:id`, and `GET` and `PUT /api/chat/instructions` are the rest.
+  `GET /api/chat/conversations/:id/events` is the running turn from its first event (204 when idle), `POST /api/chat/conversations/:id/stop` ends it, and Dreamer has the same two under `/api/dreams/:id/`.
+  `GET /api/working` lists everything that is generating, `POST /api/working/:id/stop` ends one and `POST /api/working/stop-all` ends all.
 - The format of Claude Code's `stream-json` output is read in one place (`packages/core/src/chat/stream.ts`) and is described in `docs/adapter-contracts.md`.
 
 ## Dreamer
@@ -720,7 +768,7 @@ It is for the moment before there is a work item: an idea has no project yet, so
 - **Where things are kept.**
   A dream is a record in `<factory home>/.local/dreamer/meta/<id>.json`, and its conversation is in the chat store as its own kind, so it is not in the Chat page.
   None of it is exported, because an idea can hold anything you typed.
-  Dreamer runs through the chat engine, so it shares the three generation slots with chat and the presentation worker, and a busy factory can answer that it is busy.
+  Dreamer runs through the chat engine, so it shares the generation limits with chat and the presentation worker, and a busy factory can answer that it is busy. A turn goes on when you leave the page and is picked up again when you return.
 - The routes are `GET` and `POST /api/dreams`, `GET` and `DELETE /api/dreams/:id`, `PUT /api/dreams/:id/brief`, `POST /api/dreams/:id/turn` (Server-Sent Events: the chat events, then `ask`, then `dream`), `POST /api/dreams/:id/promote` and the prompt routes under `/api/dreams/worker/prompt`.
 
 ## Export and settings

@@ -74,3 +74,53 @@ export function parsePort(text: string): number | null {
   const n = Number(text);
   return n >= 1024 && n <= 65535 ? n : null;
 }
+
+/** What a restart cuts short, said before the click so nobody finds out afterwards. */
+export const REDEPLOY_INTERRUPTS = [
+  "Presentation workers that are running stop, and their current turn is lost.",
+  "Chat and Dreamer answers that are still being written stop where they are.",
+  "Open pages lose their live connection for a moment and reconnect on their own.",
+];
+
+/** The part of the redeploy status the screen decides from. */
+export interface RedeployFacts {
+  supported: boolean;
+  branch: string | null;
+  upstream: string | null;
+  dirty: boolean;
+  ahead: number;
+  behind: number;
+  job: { state: "running" | "failed" | "restarting" } | null;
+}
+
+/** "a1b2c3d" from a full commit id, or a dash when there is none. */
+export function shortCommit(id: string | null): string {
+  return id ? id.slice(0, 7) : "-";
+}
+
+/**
+ * Why the button cannot be used now, or null. It repeats what the server checks, so a refusal is explained before the click, and the server still has the last word.
+ */
+export function redeployBlocker(s: RedeployFacts, pull: boolean): string | null {
+  if (!s.supported) return "Not available here.";
+  if (s.job?.state === "running" || s.job?.state === "restarting") return "A redeploy is already running.";
+  if (s.branch === null) return "The checkout is not on a branch.";
+  if (!pull) return null;
+  if (s.upstream === null) return `${s.branch} does not track a branch on origin. Turn off "Pull" to rebuild what is checked out.`;
+  if (s.dirty) return "The checkout has uncommitted changes. Commit or stash them, or turn off \"Pull\".";
+  if (s.ahead > 0 && s.behind > 0) return `${s.branch} has diverged from ${s.upstream} (${s.ahead} ahead, ${s.behind} behind). Fix that by hand, or turn off "Pull".`;
+  return null;
+}
+
+/** One line on how the checkout compares with origin. */
+export function redeployDrift(s: { upstream: string | null; ahead: number; behind: number }): string {
+  if (s.upstream === null) return "Not tracking a branch on origin";
+  if (s.behind === 0 && s.ahead === 0) return `Up to date with ${s.upstream}`;
+  if (s.behind > 0 && s.ahead > 0) return `${s.behind} behind and ${s.ahead} ahead of ${s.upstream}`;
+  return s.behind > 0 ? `${s.behind} behind ${s.upstream}` : `${s.ahead} ahead of ${s.upstream}`;
+}
+
+/** Whether the server that answers is a new one: it has a boot id and it is not the one the page saw before. */
+export function hasRestarted(before: string, now: string | null | undefined): boolean {
+  return typeof now === "string" && now !== "" && now !== before;
+}
