@@ -6,7 +6,7 @@ import { type ChatView, EMPTY_VIEW, applyEvent, endTurn, fromStored, resumeTurn,
 import { DeckPreview } from "./DeckPreview";
 import { Markdown } from "./MarkdownView";
 import { NewDeckDialog } from "./NewDeckDialog";
-import { type TurnBody, deckFacts, needsFromYou, stepsFor, visibleText, workingIds } from "./presentation-ui";
+import { type TurnBody, centeredScrollLeft, deckFacts, needsFromYou, stepsFor, visibleText, workingIds } from "./presentation-ui";
 import { workspaceHref } from "./route";
 import { errorMessage } from "./skills-ui";
 import { WorkerSettingsDialog } from "./WorkerSettingsDialog";
@@ -148,6 +148,7 @@ function DeckView({ project, id }: { project: string; id: string }) {
   const stopped = useRef(false);
   const composer = useRef<HTMLTextAreaElement>(null);
   const end = useRef<HTMLDivElement>(null);
+  const steps = useRef<HTMLOListElement>(null);
 
   // Working on the server, or being read here: either way nothing else may start, and the person is told.
   const busyNow = view.busy || data?.state.working != null;
@@ -222,6 +223,19 @@ function DeckView({ project, id }: { project: string; id: string }) {
   useEffect(() => {
     end.current?.scrollIntoView?.({ block: "end" });
   }, [view.messages.length, view.messages[view.messages.length - 1]?.text]);
+
+  // On a narrow screen the steps do not all fit, so the one the deck is at is brought to the middle of the row instead of being left off its edge.
+  // Only the row moves, never the page. The row exists once the deck has loaded, which is also when the stage becomes known.
+  const stage = data?.state.stage;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the step to show is found in the row itself, and only a new stage should move it
+  useEffect(() => {
+    const row = steps.current;
+    const now = row?.querySelector<HTMLElement>('[aria-current="step"]');
+    if (!row || !now) return;
+    const box = row.getBoundingClientRect();
+    const item = now.getBoundingClientRect();
+    row.scrollLeft = centeredScrollLeft({ left: box.left, width: row.clientWidth, scrollLeft: row.scrollLeft, scrollWidth: row.scrollWidth }, { left: item.left, width: item.width });
+  }, [stage]);
 
   // A question that points at a file brings it up beside the question, so the person looks at what they are asked to approve.
   useEffect(() => {
@@ -303,7 +317,7 @@ function DeckView({ project, id }: { project: string; id: string }) {
         </div>
       </header>
 
-      <ol className="flex w-full items-start overflow-x-auto pb-1" aria-label="Progress">
+      <ol ref={steps} className="flex w-full items-start overflow-x-auto pb-1" aria-label="Progress">
         {stepsFor(state.stage).map((s, i, all) => (
           <li key={s.id} className="flex min-w-24 flex-1 flex-col items-center text-center text-xs" aria-current={s.state === "current" ? "step" : undefined} title={s.hint}>
             <div className="flex w-full items-center">

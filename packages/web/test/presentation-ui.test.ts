@@ -1,6 +1,6 @@
 import type { Ask, BrandState, DeckFile, DeckMeta, DeckState } from "@factory/core";
 import { describe, expect, it } from "vitest";
-import { EMPTY_DRAFT, answerFor, applyState, candidatePath, contrastNote, contrastRatio, draftIsEmpty, effectiveRoles, fontLabel, hexProblem, normalizeHex, readableOn, selectionFor, backupLabel, deckFacts, filePath, lineDiff, optionsOf, previewsFor, stepsFor, visibleText, elapsedLabel, workingLine, workingIds, parseDeckMessage, clampSlide, slideChangePrefix, slideLabel, versionLabel } from "../src/presentation-ui";
+import { EMPTY_DRAFT, centeredScrollLeft, answerFor, applyState, candidatePath, contrastNote, contrastRatio, draftIsEmpty, effectiveRoles, fontLabel, hexProblem, normalizeHex, readableOn, selectionFor, backupLabel, deckFacts, filePath, lineDiff, optionsOf, previewsFor, stepsFor, visibleText, elapsedLabel, workingLine, workingIds, parseDeckMessage, clampSlide, slideChangePrefix, slideLabel, versionLabel } from "../src/presentation-ui";
 
 const single: Ask = { type: "single", question: "Scene?", options: ["landscape", { label: "city", description: "Dense" }] };
 const multi: Ask = { type: "multi", question: "Which slides?", options: ["team", "timeline"] };
@@ -12,6 +12,28 @@ describe("stepsFor", () => {
     expect(stepsFor("template").map((s) => s.state)).toEqual(["done", "done", "current", "todo", "todo"]);
     expect(stepsFor("company").map((s) => s.state)).toEqual(["current", "todo", "todo", "todo", "todo"]);
     expect(stepsFor("content").map((s) => s.label)).toEqual(["Company", "Brand book", "Template", "Slide plan", "Content rounds"]);
+  });
+});
+
+describe("centeredScrollLeft", () => {
+  // A phone: five steps of 96 px need 480 px, and 344 px are visible, starting 20 px from the left of the screen.
+  const row = { left: 20, width: 344, scrollLeft: 0, scrollWidth: 480 };
+
+  it("puts the item in the middle of the visible part", () => {
+    expect(centeredScrollLeft(row, { left: 220, width: 96 })).toBe(76);
+  });
+
+  it("counts how far the row is scrolled already, because the item's place on the screen moves with it", () => {
+    expect(centeredScrollLeft({ ...row, scrollLeft: 50 }, { left: 170, width: 96 })).toBe(76);
+  });
+
+  it("stops at the edges, so the last step ends at the right edge and the first at the left", () => {
+    expect(centeredScrollLeft(row, { left: 420, width: 96 })).toBe(136);
+    expect(centeredScrollLeft(row, { left: 20, width: 96 })).toBe(0);
+  });
+
+  it("does not move a row whose items all fit", () => {
+    expect(centeredScrollLeft({ left: 0, width: 800, scrollLeft: 0, scrollWidth: 800 }, { left: 700, width: 96 })).toBe(0);
   });
 });
 

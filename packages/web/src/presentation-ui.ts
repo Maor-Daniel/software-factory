@@ -21,6 +21,21 @@ export function stepsFor(stage: DeckStage): StepView[] {
   return STAGES.map((s, i) => ({ ...s, state: i < at ? "done" : i === at ? "current" : "todo" }));
 }
 
+/** A row that scrolls sideways: where it is on the screen, how wide its visible part is, and how far it is scrolled. */
+export interface ScrollRow {
+  left: number;
+  width: number;
+  scrollLeft: number;
+  scrollWidth: number;
+}
+
+/** How far to scroll a sideways row so that one item sits in its middle. The first and last items stop at the edges, and a row that fits does not move. */
+export function centeredScrollLeft(row: ScrollRow, item: { left: number; width: number }): number {
+  const furthest = Math.max(0, row.scrollWidth - row.width);
+  const wanted = row.scrollLeft + (item.left - row.left) - (row.width - item.width) / 2;
+  return Math.min(furthest, Math.max(0, Math.round(wanted)));
+}
+
 /** What a person sees while a message is still arriving: everything before an `ask` block starts, so a half-written one never flashes by. */
 export function visibleText(partial: string): string {
   const at = partial.search(/^[ \t]*```ask\b/m);
