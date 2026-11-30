@@ -30,9 +30,12 @@ describe("deck tickets", () => {
 });
 
 describe("deck bridge", () => {
-  it("is added before the end of the body, or at the end when there is none", () => {
-    expect(withBridge("<body><p>x</p></body></html>")).toMatch(/<p>x<\/p><script>.*<\/script><\/body><\/html>$/s);
-    expect(withBridge("<p>x</p>")).toMatch(/^<p>x<\/p><script>/);
+  it("is added after the whole deck, even when a comment mentions the end of the body", () => {
+    for (const html of ["<body><p>x</p></body></html>", "<p>x</p>", "<body>a</body><!-- </body> -->"]) {
+      const out = withBridge(html);
+      expect(out.startsWith(html)).toBe(true);
+      expect(out).toBe(`${html}<script>${BRIDGE_SCRIPT}</script>`);
+    }
   });
 
   it("answers the page that framed it, ignores any other sender, and sends only to its parent", () => {

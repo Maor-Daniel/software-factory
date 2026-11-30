@@ -44,11 +44,9 @@ export const BRIDGE_SCRIPT = `(function () {
   say({ slides: slides.map(function (s, k) { return { id: s.getAttribute("data-id") || String(k + 1), title: title(s) }; }) });
 })();`;
 
-/** The deck with the bridge added before the end of the body, or at the end when there is no body tag. */
+/** The deck with the bridge added at the very end, after every slide has been parsed, wherever a stray closing body tag may sit in a comment or string. */
 export function withBridge(html: string): string {
-  const tag = `<script>${BRIDGE_SCRIPT}</script>`;
-  const at = html.toLowerCase().lastIndexOf("</body>");
-  return at === -1 ? html + tag : html.slice(0, at) + tag + html.slice(at);
+  return `${html}<script>${BRIDGE_SCRIPT}</script>`;
 }
 
 /**
