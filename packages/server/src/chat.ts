@@ -30,8 +30,10 @@ const SendBody = z
     project: z.string().min(1).max(100).nullable().optional(),
     tools: z.enum(CHAT_TOOL_MODES).optional(),
     skill: z.string().min(1).max(100).optional(),
+    files: z.array(z.string().min(1).max(1000)).max(10).optional(),
   })
   .strict();
+const AnswerBody = z.object({ decision: z.enum(["allow", "deny"]) }).strict();
 const InstructionsBody = z.object({ content: z.string().max(200_000) }).strict();
 
 async function jsonBody<S extends z.ZodType>(c: Context, schema: S): Promise<z.output<S>> {
@@ -61,6 +63,15 @@ export function registerChatRoutes(app: Hono, opts: ChatRoutesOptions): void {
     return events === null ? c.body(null, 204) : viewTurn(c, events);
   });
 
+  // The person's answer to a change Claude asked to make. A file that changed since it was proposed is refused (409), never saved over.
+  app.post("/api/chat/conversations/:id/approvals/:approval", async (c) => {
+    const id = c.req.param("id");
+    await getConversation(home, id);
+    const { decision } = await jsonBody(c, AnswerBody);
+    await chat.approvals.resolve(id, c.req.param("approval"), decision);
+    return c.json({ ok: true });
+  });
+
   // The only way to end a turn by hand. It ends the process behind it too.
   app.post("/api/chat/conversations/:id/stop", async (c) => {
     const id = c.req.param("id");
@@ -81,7 +92,7 @@ export function registerChatRoutes(app: Hono, opts: ChatRoutesOptions): void {
   });
   app.get("/api/chat/conversations/:id", async (c) => {
     const id = c.req.param("id");
-    return c.json({ conversation: await getConversation(home, id), working: chat.working(id), messages: await readMessages(home, id) });
+    return c.json({ conversation: await getConversation(home, id), working: chat.working(id), messages: await readMessages(home, id), approvals: chat.approvals.pending(id) });
   });
   app.delete("/api/chat/conversations/:id", async (c) => {
     const id = c.req.param("id");

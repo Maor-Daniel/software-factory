@@ -58,7 +58,11 @@ export type ErrorCode =
   | "presentation-failed"
   | "dream-not-found"
   | "dream-invalid"
-  | "dream-blocked";
+  | "dream-blocked"
+  | "file-not-found"
+  | "file-invalid"
+  | "file-blocked"
+  | "file-conflict";
 
 /** Every error the core raises on purpose carries a stable code so the CLI and API can map it. */
 export class FactoryError extends Error {

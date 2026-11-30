@@ -80,6 +80,26 @@ export function Workspaces() {
   );
 }
 
+/** How many changes Claude is waiting on in this workspace's chats. Read often enough that the tab can ask for the person when they are elsewhere. */
+function useChatNeedsYou(project: string): number {
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    let live = true;
+    const check = () =>
+      api<{ working: { kind: string; project: string | null; approvals: number }[] }>("/api/working").then(
+        (r) => live && setCount(r.working.filter((w) => w.kind === "chat" && w.project === project).reduce((n, w) => n + w.approvals, 0)),
+        () => undefined,
+      );
+    void check();
+    const t = setInterval(check, 4000);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, [project]);
+  return count;
+}
+
 /** Whether any presentation is being worked on. Asked once, and again every few seconds only while the answer is yes. */
 function useWorkerActivity(): boolean {
   const [working, setWorking] = useState(false);
@@ -108,6 +128,7 @@ function useWorkerActivity(): boolean {
 const PAGES = [
   { page: "overview", label: "Overview" },
   { page: "chat", label: "Chat" },
+  { page: "files", label: "Files" },
   { page: "pipeline", label: "Pipeline" },
   { page: "presentations", label: "Presentations" },
 ] as const;
@@ -115,6 +136,7 @@ const PAGES = [
 /** The pages of one workspace, shown as tabs under its name so they work at any width. */
 export function WorkspaceHeader({ project, current }: { project: string; current: (typeof PAGES)[number]["page"] }) {
   const working = useWorkerActivity();
+  const needsYou = useChatNeedsYou(project);
   return (
     <div className="mb-5 space-y-2">
       <div className="flex items-center gap-2 text-sm">
@@ -126,10 +148,15 @@ export function WorkspaceHeader({ project, current }: { project: string; current
         </span>
         <span className="break-all font-semibold">{project}</span>
       </div>
-      <nav aria-label={`${project} workspace`} className="tabs tabs-border overflow-x-auto">
+      <nav aria-label={`${project} workspace`} className="tabs tabs-border flex-nowrap overflow-x-auto">
         {PAGES.map((p) => (
           <a key={p.page} href={workspaceHref(project, p.page)} className={`tab ${p.page === current ? "tab-active" : ""}`} aria-current={p.page === current ? "page" : undefined}>
             {p.label}
+            {p.page === "chat" && needsYou > 0 ? (
+              <span className="badge badge-sm badge-warning ml-2" role="status" aria-label={`Claude is waiting for you on ${needsYou} ${needsYou === 1 ? "change" : "changes"}`}>
+                Needs you
+              </span>
+            ) : null}
             {p.page === "presentations" && working ? <span className="status status-primary ml-2 animate-pulse" role="status" aria-label="A presentation is being worked on" /> : null}
           </a>
         ))}

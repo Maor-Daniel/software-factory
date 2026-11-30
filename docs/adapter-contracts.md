@@ -875,3 +875,13 @@ It also ends a message with a `dream` block (JSON: `topic`, `coverage`, `brief`,
 That contract is read after the last word and checked by `applyDream`, and is not repaired when it is wrong.
 
 The `ask` block is the one contract the model keeps: a fenced block named `ask` at the end of a message, with one JSON object of type `single`, `multi`, `text` or `approve` (fixtures are in `packages/core/test/presentation.test.ts`).
+
+## 11. A hook that waits for a person (`PreToolUse`, checked 2026-11-30 on Claude Code in `-p` mode)
+
+The chat mode "Ask me before changing files" gives `-p`, which cannot ask, a way to ask: `--tools Read,Grep,Glob,WebSearch,WebFetch,Write,Edit --allowedTools Read,Grep,Glob,WebSearch,WebFetch` and `--settings '{"hooks":{"PreToolUse":[{"matcher":"Write|Edit","hooks":[{"type":"command","command":"...","timeout":1320}]}]}}'`.
+
+- Claude Code runs the hook before the call and waits for it. A spike hook that slept 3 seconds and then printed `allow` let the `Write` through, and one that printed `deny` stopped it, with the file not created in either wait.
+- stdin is JSON with `tool_name`, `tool_use_id`, `cwd`, `permission_mode` and `tool_input` (`file_path` and `content` for `Write`, `file_path`, `old_string`, `new_string` and `replace_all` for `Edit`).
+- The decision is printed on stdout as `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"|"deny","permissionDecisionReason":"..."}}` with exit code 0. The reason is what Claude is told.
+- `timeout` is in seconds. The factory's hook waits 20 minutes for a person and the setting is set 2 minutes above that.
+- The hook is written in `packages/core/src/chat/approvals.ts` and is the only place that knows this format. `packages/core/test/chat-approvals.test.ts` runs the real script with crafted stdin.

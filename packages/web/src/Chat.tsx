@@ -1,7 +1,10 @@
-import type { ChatEvent, ChatMessage, ChatMeta, ChatSkill, ChatWorking, Project } from "@factory/core";
+import type { ApprovalView, ChatEvent, ChatMessage, ChatMeta, ChatSkill, ChatWorking, Project } from "@factory/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, getStream, postStream, send } from "./api";
-import { type ChatView, EMPTY_VIEW, TOOL_CHOICES, type ToolChoice, applyEvent, costText, endTurn, fromStored, matchSkills, nearBottom, resumeTurn, slashQuery, startTurn, toolLabel } from "./chat-ui";
+import { ApprovalCard } from "./ApprovalCard";
+import { type ChatView, EMPTY_VIEW, TOOL_CHOICES, type ToolChoice, applyEvent, costText, endTurn, fromStored, matchSkills, nearBottom, resumeTurn, slashQuery, startTurn, toolChoicesFor, toolLabel, waitingCount, withPending } from "./chat-ui";
+import { FilePicker } from "./FilePicker";
+import { baseName, fileHref, takeHandedOffFiles } from "./files-ui";
 import { Markdown, MarkdownEditor } from "./MarkdownView";
 import { errorMessage } from "./skills-ui";
 import { WorkingBanner } from "./WorkingBanner";
@@ -14,7 +17,10 @@ interface ProjectsResponse {
   checkouts: Record<string, string>;
 }
 
-const EVENTS = new Set(["session", "status", "text", "tool", "limit", "done", "error"]);
+const EVENTS = new Set(["session", "status", "text", "tool", "limit", "approval", "approval_resolved", "done", "error"]);
+
+/** The most project files one message can carry. The server holds the same limit. */
+const MAX_FILES = 10;
 
 interface ChatProps {
   /** The workspace (project) this chat belongs to. Without one this is the factory-wide chat, which picks its own project. */
@@ -39,6 +45,9 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
   // The skill for the next message only: turns resume one session, so it belongs to a message, not to the conversation.
   const [skill, setSkill] = useState<ChatSkill | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
+  // Project files for the next message only, like the skill: picked here, or handed over from the Files page.
+  const [files, setFiles] = useState<string[]>(() => (workspace === undefined ? [] : takeHandedOffFiles(workspace)));
+  const [filesOpen, setFilesOpen] = useState(false);
   const [highlight, setHighlight] = useState(0);
   const [problem, setProblem] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
@@ -120,12 +129,24 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
     } else if (frame.current === null) frame.current = requestAnimationFrame(flush);
   };
 
+  // The address changes as a conversation is opened, which asks for the same conversation again before the first read is back: one open at a time.
+  const opening = useRef<string | null>(null);
   async function open(id: string) {
+    if (opening.current === id) return;
+    opening.current = id;
+    try {
+      await openConversation(id);
+    } finally {
+      if (opening.current === id) opening.current = null;
+    }
+  }
+
+  async function openConversation(id: string) {
     abort.current?.abort();
     setProblem(null);
     if (workspace !== undefined && conversationId !== id) onNavigate?.(id);
     try {
-      const got = await api<{ conversation: ChatMeta; working: ChatWorking | null; messages: ChatMessage[] }>(`/api/chat/conversations/${encodeURIComponent(id)}`);
+      const got = await api<{ conversation: ChatMeta; working: ChatWorking | null; messages: ChatMessage[]; approvals?: ApprovalView[] }>(`/api/chat/conversations/${encodeURIComponent(id)}`);
       stick.current = true;
       setMeta(got.conversation);
       setView(fromStored(id, got.messages));
@@ -133,7 +154,8 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
       if (got.working) {
         setSince(Date.parse(got.working.since));
         setActivity(got.working.activity);
-        setView((v) => resumeTurn(v));
+        // The server knows what is waiting for an answer, whatever this page saw of the stream: a reload does not lose the card.
+        setView((v) => withPending(resumeTurn(v), got.approvals ?? []));
         void follow(id);
       }
     } catch (err) {
@@ -155,6 +177,7 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
           const event = JSON.parse(m.data) as ChatEvent;
           if (event.type === "done" || event.type === "error") finished = true;
           if (event.type === "tool") setActivity(event.status === "running" ? event.name : null);
+          if (event.type === "approval" || event.type === "approval_resolved") void loadList();
           queue(event);
         },
         controller.signal,
@@ -216,8 +239,11 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
     const prompt = draft.trim();
     if (prompt === "" || view.busy || (workspace !== undefined && checkoutsKnown && !projects.includes(workspace) && view.conversation === null)) return;
     const chosen = skill;
+    const attached = files;
     setDraft("");
     setSkill(null);
+    setFiles([]);
+    setFilesOpen(false);
     setPickerOpen(false);
     setProblem(null);
     stick.current = true;
@@ -226,19 +252,24 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
     stopped.current = false;
     setSince(Date.now());
     setActivity(null);
-    setView((v) => startTurn(v, prompt, chosen?.name ?? null));
+    setView((v) => startTurn(v, prompt, chosen?.name ?? null, attached));
     let finished = false;
     let started: string | null = null;
     try {
       await postStream(
         "/api/chat",
-        { prompt, ...(chosen ? { skill: chosen.name } : {}), ...(view.conversation ? { conversation: view.conversation } : { tools, ...(project ? { project } : {}) }) },
+        { prompt, ...(chosen ? { skill: chosen.name } : {}), ...(attached.length > 0 ? { files: attached } : {}), ...(view.conversation ? { conversation: view.conversation } : { tools, ...(project ? { project } : {}) }) },
         (m) => {
           if (!EVENTS.has(m.event)) return;
           const event = JSON.parse(m.data) as ChatEvent;
           if (event.type === "done" || event.type === "error") finished = true;
-          if (event.type === "session") started = event.conversation;
+          if (event.type === "session") {
+            started = event.conversation;
+            // The conversation exists now: it joins the list while it works, so the sidebar can say when it needs the person.
+            void loadList();
+          }
           if (event.type === "tool") setActivity(event.status === "running" ? event.name : null);
+          if (event.type === "approval" || event.type === "approval_resolved") void loadList();
           queue(event);
         },
         controller.signal,
@@ -261,6 +292,7 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
         });
         setDraft(prompt);
         setSkill(chosen);
+        setFiles(attached);
         setProblem(errorMessage(err));
       }
     } finally {
@@ -300,6 +332,8 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
   const locked = view.conversation !== null;
   const shownProject = meta ? meta.project : project || null;
   const shownTools = meta ? meta.tools : tools;
+  const waiting = waitingCount(view);
+  const toolChoices = toolChoicesFor(workspace !== undefined);
 
   return (
     <div className="space-y-4">
@@ -340,7 +374,13 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
               <li key={c.id}>
                 <div className="flex w-full min-w-0 items-center justify-between gap-1">
                   <button type="button" className={`min-w-0 flex-1 truncate text-left ${view.conversation === c.id ? "menu-active" : ""}`} aria-current={view.conversation === c.id ? "true" : undefined} onClick={() => void open(c.id)} title={c.title}>
-                    {c.working ? <span className="loading loading-spinner loading-xs mr-1 align-middle text-primary" role="img" aria-label="Working" title="Working" /> : null}
+                    {c.working && c.working.approvals > 0 ? (
+                      <span className="badge badge-warning badge-xs mr-2 shrink-0 align-middle text-[0.65rem]" role="img" aria-label="Needs you" title="Claude is waiting for your answer">
+                        Needs you
+                      </span>
+                    ) : c.working ? (
+                      <span className="loading loading-spinner loading-xs mr-1 align-middle text-primary" role="img" aria-label="Working" title="Working" />
+                    ) : null}
                     {c.title}
                   </button>
                   <button type="button" className="btn btn-ghost btn-xs" aria-label={`Delete ${c.title}`} disabled={Boolean(c.working)} title={c.working ? "Stop it first" : undefined} onClick={() => setDeleting(c)}>
@@ -368,12 +408,18 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
               </div>
             ) : null}
             {view.messages.map((m) => (
-              <Message key={m.key} message={m} status={m.streaming ? view.status : null} />
+              <Message key={m.key} message={m} status={m.streaming ? view.status : null} project={shownProject} conversation={view.conversation} />
             ))}
           </div>
 
           <div className="space-y-2 border-t border-base-300 p-3">
-            {view.busy ? <WorkingBanner since={since} activity={activity} stopping={stopping} /> : null}
+            {view.busy && waiting > 0 ? (
+              <div role="status" className="rounded-box border border-warning/60 bg-warning/10 px-3 py-2 text-sm">
+                Claude is waiting for your answer on {waiting === 1 ? "a change" : `${waiting} changes`} above. Nothing is saved until you allow it, and you can leave this page: it will wait.
+              </div>
+            ) : view.busy ? (
+              <WorkingBanner since={since} activity={activity} stopping={stopping} />
+            ) : null}
             {view.limit ? (
               <div role="status" className="alert alert-warning py-2 text-sm">
                 {view.limit}
@@ -389,7 +435,7 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
                 <>
                   <span className="badge badge-soft">Project: {workspace}</span>
                   <select className="select select-xs w-56" aria-label="What Claude may use" value={tools} onChange={(e) => setTools(e.target.value as ToolChoice)}>
-                    {TOOL_CHOICES.map((t) => (
+                    {toolChoices.map((t) => (
                       <option key={t.id} value={t.id}>
                         {t.label}
                       </option>
@@ -407,7 +453,7 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
                     ))}
                   </select>
                   <select className="select select-xs w-56" aria-label="What Claude may use" value={tools} onChange={(e) => setTools(e.target.value as ToolChoice)}>
-                    {TOOL_CHOICES.map((t) => (
+                    {toolChoices.map((t) => (
                       <option key={t.id} value={t.id}>
                         {t.label}
                       </option>
@@ -428,6 +474,11 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
               >
                 {skill ? `Skill: ${skill.name}` : "Skill"}
               </button>
+              {workspace !== undefined && shownProject !== null ? (
+                <button type="button" className={`btn btn-xs ${filesOpen ? "btn-active" : ""}`} aria-haspopup="dialog" aria-expanded={filesOpen} disabled={view.busy} onClick={() => setFilesOpen((o) => !o)}>
+                  {files.length > 0 ? `Files (${files.length})` : "Files"}
+                </button>
+              ) : null}
               {costText(view.cost_usd) ? <span className="ml-auto opacity-60">This answer: {costText(view.cost_usd)} of subscription use</span> : null}
             </div>
             {skill ? (
@@ -441,6 +492,20 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
                 <span className="truncate opacity-60">Runs on the next message only</span>
               </div>
             ) : null}
+            {files.length > 0 ? (
+              <ul className="flex flex-wrap items-center gap-1 text-xs" aria-label="Attached files">
+                {files.map((f) => (
+                  <li key={f} className="badge badge-soft gap-1" title={f}>
+                    {baseName(f)}
+                    <button type="button" className="ml-1 cursor-pointer" aria-label={`Remove ${f}`} onClick={() => setFiles((all) => all.filter((x) => x !== f))}>
+                      ✕
+                    </button>
+                  </li>
+                ))}
+                <li className="opacity-60">Sent with the next message only</li>
+              </ul>
+            ) : null}
+            {filesOpen && workspace !== undefined ? <FilePicker project={workspace} chosen={files} limit={MAX_FILES} onPick={(p) => setFiles((all) => (all.includes(p) || all.length >= MAX_FILES ? all : [...all, p]))} onClose={() => setFilesOpen(false)} /> : null}
             {pickerOpen ? (
               <ul className="menu menu-sm max-h-60 w-full overflow-y-auto rounded-box border border-base-300 bg-base-100 p-1" role="listbox" aria-label="Skills">
                 {matches.length === 0 ? (
@@ -525,7 +590,7 @@ export function Chat({ workspace, conversationId = null, onNavigate }: ChatProps
   );
 }
 
-function Message({ message, status }: { message: ChatView["messages"][number]; status: string | null }) {
+function Message({ message, status, project, conversation }: { message: ChatView["messages"][number]; status: string | null; project: string | null; conversation: string | null }) {
   const [copied, setCopied] = useState(false);
   if (message.role === "user") {
     return (
@@ -533,6 +598,21 @@ function Message({ message, status }: { message: ChatView["messages"][number]; s
         <div className="chat-bubble whitespace-pre-wrap break-words text-sm">
           {message.skill ? <span className="badge badge-sm badge-neutral mr-2 align-middle">/{message.skill}</span> : null}
           {message.text}
+          {message.files.length > 0 ? (
+            <ul className="mt-2 flex flex-wrap gap-1" aria-label="Attached files">
+              {message.files.map((f) => (
+                <li key={f}>
+                  {project ? (
+                    <a className="badge badge-sm badge-neutral badge-outline" href={fileHref(project, f)} title={f}>
+                      {baseName(f)}
+                    </a>
+                  ) : (
+                    <span className="badge badge-sm badge-neutral badge-outline">{baseName(f)}</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </div>
       </div>
     );
@@ -550,8 +630,15 @@ function Message({ message, status }: { message: ChatView["messages"][number]; s
           ))}
         </ul>
       ) : null}
+      {message.approvals.length > 0 && conversation !== null ? (
+        <div className="space-y-2" aria-label="Changes Claude asked to make">
+          {message.approvals.map((a) => (
+            <ApprovalCard key={a.id} approval={a} project={project} conversation={conversation} />
+          ))}
+        </div>
+      ) : null}
       {message.text !== "" ? <Markdown source={message.text} /> : null}
-      {message.streaming && message.text === "" ? (
+      {message.streaming && message.text === "" && message.approvals.every((a) => a.outcome !== null) ? (
         <p className="flex items-center gap-2 text-sm opacity-60">
           <span className="loading loading-dots loading-sm" aria-hidden="true" />
           {status === "requesting" || status === null ? "Thinking" : status}
