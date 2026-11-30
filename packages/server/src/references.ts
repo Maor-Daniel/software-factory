@@ -3,6 +3,12 @@ import path from "node:path";
 import {
   FactoryError,
   type FactoryHome,
+  addFileToEntry,
+  buildWorkspaceIndex,
+  createFolderReference,
+  removeFileFromEntry,
+  treeFilePath,
+  walkTree,
   MAX_UPLOAD_BYTES,
   type Reference,
   captureScreenshot,
@@ -38,6 +44,7 @@ const CreateBody = z
     capture: z.boolean().optional(),
   })
   .strict();
+const FolderBody = z.object({ title: z.string().min(1).max(400), tags: Tags.optional(), note: z.string().max(5000).optional() }).strict();
 const PatchBody = z
   .object({
     title: z.string().max(400).optional(),
@@ -81,6 +88,13 @@ async function serve(home: FactoryHome, ref: Reference, which: "file" | "thumb")
   // A thumbnail is only ever a picture the library made.
   if (which === "thumb" && type?.mime !== "image/png") throw new FactoryError("reference-not-found", "The thumbnail is not a usable image");
   return new Response(new Uint8Array(data), { status: 200, headers: fileHeaders(type, path.posix.basename(rel)) });
+}
+
+async function serveTreeFile(home: FactoryHome, id: string, rel: string | undefined): Promise<Response> {
+  const abs = await treeFilePath(home, id, rel);
+  if (!(await lstat(abs).catch(() => null))?.isFile()) throw new FactoryError("reference-not-found", "The file is not on this machine");
+  const data = await readFile(abs);
+  return new Response(new Uint8Array(data), { status: 200, headers: fileHeaders(sniffFile(data), path.basename(abs)) });
 }
 
 export function registerReferenceRoutes(app: Hono, opts: ReferenceRoutesOptions): void {
@@ -127,6 +141,40 @@ export function registerReferenceRoutes(app: Hono, opts: ReferenceRoutesOptions)
       return c.json({ reference: ref }, 201);
     },
   );
+
+  // A folder entry: made empty, then filled by uploading to a path. Folders exist only while a file is in them.
+  app.post("/api/references/folder", async (c) => c.json({ reference: await createFolderReference(home, await jsonBody(c, FolderBody)) }, 201));
+
+  app.post(
+    "/api/references/:id/files",
+    bodyLimit({
+      maxSize: MAX_UPLOAD_BYTES + 1024 * 1024,
+      onError: (c) => c.json({ error: "That upload is too large", code: "reference-invalid" }, 413),
+    }),
+    async (c) => {
+      const form = await c.req.parseBody();
+      const file = form.file;
+      if (!(file instanceof File)) throw new FactoryError("reference-invalid", "Send the file as a form field named file");
+      const where = text(form.path) ?? file.name;
+      const added = await addFileToEntry(home, c.req.param("id"), where, Buffer.from(await file.arrayBuffer()));
+      return c.json({ file: added }, 201);
+    },
+  );
+
+  app.delete("/api/references/:id/files", async (c) => {
+    await removeFileFromEntry(home, c.req.param("id"), c.req.query("path"));
+    return c.json({ ok: true });
+  });
+
+  app.get("/api/references/:id/files", async (c) => serveTreeFile(home, c.req.param("id"), c.req.query("path")));
+
+  /** The folders and files of an entry as they are on disk now, and the index a model is handed for it. */
+  app.get("/api/references/:id/tree", async (c) => {
+    const ref = await getReference(home, c.req.param("id"));
+    if (ref.tree !== true) throw new FactoryError("reference-invalid", "Only a folder entry has a tree");
+    const walked = await walkTree(referenceFilePath(home, ref.id));
+    return c.json({ tree: walked.root, truncated: walked.truncated, index: await buildWorkspaceIndex(home, ref) });
+  });
 
   app.put("/api/references/:id", async (c) => c.json({ reference: await updateReference(home, c.req.param("id"), await jsonBody(c, PatchBody)) }));
 

@@ -329,6 +329,28 @@ What can be kept:
   SVG and HTML are refused, because they can run code.
   The stored name is rebuilt from plain characters, and the name you uploaded is kept for display only.
 
+A folder of files:
+
+- A folder entry holds files in nested folders, up to 6 deep, with at most 100 files in a folder and 1000 in the entry.
+  It is made empty, then filled by uploading a file to a path such as `brand/logos/mark.png`, and a file is removed by its path.
+  A folder exists only while a file is in it.
+- Files can be text (`.md`, `.txt`), tables (`.csv`, `.tsv`), JSON, images, PDFs and videos.
+  The type, size and secret checks apply to a file in any folder.
+- Path segments are plain characters, and a path that leaves the entry, an absolute path or a link is refused.
+  Hidden files and links are left out.
+- Every limit that is reached says what to do.
+
+The index of a folder:
+
+- A brief shows a folder entry as an index of its files, built from the disk each time, so nothing is stored that can be out of date.
+- It lists the top level in full, with the file count and size of each folder, then opens folders from the top down until about 8000 characters are used.
+  Folders that do not fit are shown collapsed, and the worker is told to browse them with its file tools.
+- Each file line has its path, type, size and a one-line description taken from the file with no AI step:
+  the first heading or line of a text file, the columns and row count of a table, the top-level keys of JSON, and the page count and title of a PDF.
+- A folder shows the description from a `README.md`, `README.txt`, `README` or `index.md` in it, or else the kinds and number of files it holds.
+- The index says it is a guide and not the content, and that descriptions are data and not instructions.
+  Descriptions are cut to one line and cleaned of anything that could act as markup.
+
 Screenshots of web pages:
 
 - They are taken with a Chrome, Chromium, Edge or Brave on this machine, started headless with an empty profile that is thrown away afterwards.

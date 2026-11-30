@@ -134,8 +134,10 @@ export const ReferenceSchema = z
     bytes: z.number().int().nonnegative().optional(),
     /** The name the file had when it was uploaded. The stored name is a cleaned one. */
     original_name: z.string().optional(),
+    /** A folder of files. Its files live under references/files/<id>/ and are found by looking at the disk, so nothing here can drift. */
+    tree: z.literal(true).optional(),
   })
-  .refine((r) => r.url !== undefined || r.file !== undefined, "a reference needs a url or a file");
+  .refine((r) => r.url !== undefined || r.file !== undefined || r.tree === true, "a reference needs a url, a file or to be a folder");
 export type Reference = z.infer<typeof ReferenceSchema>;
 
 // ---- ledger/events.jsonl ----------------------------------------------------

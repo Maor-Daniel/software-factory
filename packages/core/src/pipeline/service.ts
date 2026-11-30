@@ -5,7 +5,7 @@ import type { LedgerRecord } from "../missions/firstmate/records";
 import { recordsFromSnapshotRow } from "../missions/firstmate/snapshot";
 import type { MissionRunner, PreflightCheck } from "../missions/types";
 import { listProjects } from "../projects";
-import { listReferences, referenceFilePath } from "../references";
+import { buildWorkspaceIndex, listReferences, referenceFilePath } from "../references";
 import type { Project, Reference } from "../schemas";
 import { storeDirFor, type SkillsContext } from "../skills/scope";
 import { readSkillMeta } from "../skills/inventory";
@@ -319,7 +319,8 @@ export class PipelineService {
     const out: BriefReference[] = [];
     for (const id of item.references) {
       const ref = all.get(id);
-      if (ref) out.push({ ...ref, file_path: await present(ref.file), thumb_path: await present(ref.thumb) });
+      if (ref?.tree === true) out.push({ ...ref, file_path: referenceFilePath(this.home, ref.id), index: await buildWorkspaceIndex(this.home, ref) });
+      else if (ref) out.push({ ...ref, file_path: await present(ref.file), thumb_path: await present(ref.thumb) });
     }
     return out;
   }

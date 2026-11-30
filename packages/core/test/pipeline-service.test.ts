@@ -2,6 +2,8 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  addFileToEntry,
+  createFolderReference,
   FactoryError,
   FactoryHome,
   type DispatchRequest,
@@ -235,6 +237,25 @@ describe("Build", () => {
     expect(spec).toContain("Lost screenshot page");
     expect(spec).not.toContain(lost.id);
     expect(statuses(await ctx.service.get(item.id)).build).toBe("running");
+  });
+
+  it("hands a worker the index of a folder entry, built when the brief is made, and the old bullet for a flat one", async () => {
+    const ctx = await setup();
+    const flat = await createUrlReference(ctx.home, { url: "https://example.com/pricing", title: "Pricing page", note: "Clear tiers" });
+    const folder = await createFolderReference(ctx.home, { title: "Product docs", note: "Read the spec first" });
+    await addFileToEntry(ctx.home, folder.id, "spec/overview.md", Buffer.from("# Overview of the product\nmore"));
+    await addFileToEntry(ctx.home, folder.id, "data.csv", Buffer.from("a,b\n1,2\n"));
+    const item = (await ctx.service.create({ ...NEW, references: [flat.id, folder.id] })).item;
+    await ctx.service.start(item.id);
+    await ctx.service.handleRecords([status(`${item.id}-plan`, "done")]);
+    await ctx.service.approve(item.id, "build");
+    const spec = (ctx.runner.of("dispatch").at(-1)?.args[0] as DispatchRequest).specText;
+    expect(spec).toContain("- Pricing page (site) https://example.com/pricing: Clear tiers");
+    expect(spec).toContain("- Product docs (folder of files): Read the spec first");
+    expect(spec).toContain("<workspace-index");
+    expect(spec).toContain("spec/ (1 file");
+    expect(spec).toContain("data.csv | table |");
+    expect(spec).toContain(ctx.home.resolve("references", "files", folder.id));
   });
 
   it("stays approved and waiting when the worker cannot start, so approving again retries", async () => {
