@@ -375,7 +375,7 @@ export function createApp(opts: AppOptions): Hono {
   const changes = opts.changes ?? new ChangesService({ home, github: new GithubClient(), publish: (e) => hub.publish({ type: e.type, data: e.data }) });
   const claude = opts.claude ?? { configDir: claudeConfigDir(), login: new ClaudeLoginReader() };
   const account: AccountContext = { home, configDir: claude.configDir };
-  const gate = opts.gate ?? new GateService({ home, client: new NoMistakesClient({ home }), pipeline, runner });
+  const gate = opts.gate ?? new GateService({ home, client: new NoMistakesClient({ home }), pipeline, runner, github: new GithubClient() });
   const gitActions = opts.gitActions ?? new GitActions();
   const organizer = opts.organizer ?? new Organizer();
   const gateSetup =
@@ -710,6 +710,8 @@ export function createApp(opts: AppOptions): Hono {
 
   // Stops the plan scout and starts a new one from the idea. What the old one wrote is set aside, not shown again.
   app.post("/api/items/:id/plan/restart", async (c) => c.json(await pipeline.restartPlan(c.req.param("id"))));
+  // Starts a worker again whose terminal is gone (the Mac was restarted). A build worker's changes are saved first. A gate worker is refused.
+  app.post("/api/items/:id/worker/restart", async (c) => c.json(await pipeline.restartWorker(c.req.param("id"))));
 
   app.post("/api/items/:id/approve", async (c) => {
     const { stage } = await body(c, ApproveBody);
@@ -778,6 +780,9 @@ export function createApp(opts: AppOptions): Hono {
 
   // A person's decision at the gate. It goes to the worker holding the decision, as an exact command, after being checked against the run.
   app.post("/api/items/:id/gate/decision", async (c) => c.json(await gate.decide(c.req.param("id"), await body(c, DecisionSchema))));
+  // A gate whose worker is gone: whether it can be gone on from the pull request it opened, and doing so.
+  app.get("/api/items/:id/gate/continue", async (c) => c.json(await gate.continuation(c.req.param("id"))));
+  app.post("/api/items/:id/gate/continue", async (c) => c.json(await gate.continueFromPullRequest(c.req.param("id"))));
 
   // ---- activity -------------------------------------------------------------
   // GitHub Actions runs and the factory's own events in one list. Reading never waits for GitHub: it answers from the cache and starts a

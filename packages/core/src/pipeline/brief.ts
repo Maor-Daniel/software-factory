@@ -24,8 +24,12 @@ export interface BriefInput {
   plan: string | null;
   /** For a scout asked to revise a plan the person has read: their comments, and the plan they were about. */
   revision?: { feedback: string; plan: string | null };
-  /** For a build worker started for a later round, after the earlier one was merged and torn down: what is being asked now, and the PR it follows. */
-  followUp?: { request: string; pr: string | null };
+  /**
+   * For a build worker started for a later round: what is being asked now, and the PR it follows.
+   * Normally the earlier worker was merged and torn down. `merged: false` is for a worker that had to be started again while that PR was still open,
+   * so its branch starts from the default branch, which does not have the PR's changes yet.
+   */
+  followUp?: { request: string; pr: string | null; merged?: boolean };
 }
 
 /**
@@ -167,13 +171,19 @@ export function buildBrief(input: BriefInput): { taskText: string; specText: str
       parts.push(`### Approved plan\n${neutralizeForBrief(clip(input.plan.trim(), MAX_PLAN_CHARS))}\n`);
     }
     if (input.followUp) {
+      const { request, pr } = input.followUp;
+      const open = input.followUp.merged === false;
+      const prUrl = pr ? oneLine(pr, 200) : null;
       parts.push(
         [
           "### Follow-up request",
-          "An earlier worker already did the plan above, and its work was merged. You have no memory of it and your branch starts from the updated default branch.",
-          ...(input.followUp.pr ? [`The merged pull request: ${oneLine(input.followUp.pr, 200)}`] : []),
+          open
+            ? "An earlier worker already did the plan above, but it is gone and its work is not merged yet. You have no memory of it, and your branch starts from the default branch, which does not have its changes."
+            : "An earlier worker already did the plan above, and its work was merged. You have no memory of it and your branch starts from the updated default branch.",
+          ...(prUrl ? [`${open ? "The open pull request" : "The merged pull request"}: ${prUrl}`] : []),
+          ...(open && prUrl ? ["Build on that pull request, not on the default branch: check out its branch first (for example with `gh pr checkout`), so the same pull request is updated."] : []),
           "The captain now asks for these changes on top of it. Do exactly this, not the whole plan again:",
-          neutralizeForBrief(clip(input.followUp.request.trim(), MAX_PLAN_CHARS)),
+          neutralizeForBrief(clip(request.trim(), MAX_PLAN_CHARS)),
         ].join("\n") + "\n",
       );
     }

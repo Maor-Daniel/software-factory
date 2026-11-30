@@ -3,8 +3,9 @@ import { chooseDialogOption } from "../claude/choose";
 import { type ScreenDialog, parseScreenDialog } from "../claude/screen";
 import { FactoryError } from "../errors";
 import type { FactoryHome } from "../home";
+import { parseGithubRepo } from "../activity/repo";
 import type { LedgerRecord } from "../missions/firstmate/records";
-import { recordsFromSnapshotRow } from "../missions/firstmate/snapshot";
+import { type FleetSnapshot, recordsFromSnapshotRow } from "../missions/firstmate/snapshot";
 import type { Board } from "../missions/firstmate/board";
 import type { CleanupResult } from "../missions/cleanup";
 import type { TidyOutcome, TidyReason } from "../missions/housekeeping";
@@ -14,8 +15,9 @@ import { buildWorkspaceIndex, listReferences, referenceFilePath } from "../refer
 import type { Project, Reference } from "../schemas";
 import { storeDirFor, type SkillsContext } from "../skills/scope";
 import { readSkillMeta } from "../skills/inventory";
-import { type Attention, attentionFor } from "./attention";
+import { type Attention, type LostWorker, attentionFor, lostWorkerOf } from "./attention";
 import { type BriefReference, buildBrief } from "./brief";
+import { backUpWorktree, backupNote } from "./crash-backup";
 import { type BoardPrompt, type LavishOptions, feedbackText, findPlanPage, isApproval, openInLavish, parsePollOutput, planTaskDir, pollPlanPage, replyOnPlanPage } from "./planpage";
 import path from "node:path";
 import { type DeliveryMode, type Effect, type PendingAsk, deriveFromLedger } from "./derive";
@@ -89,6 +91,8 @@ export interface ItemView {
    * it rides this response and nothing else, never an event, summary, export or log.
    */
   ask: AskView | null;
+  /** The worker this item's current stage is waiting on, when its terminal is gone. Null while the worker is there. */
+  lost: LostWorker | null;
 }
 
 export interface AskView {
@@ -133,7 +137,7 @@ function answeredByFactory(events: StageEvent[]): boolean {
   return events.slice(asked + 1).some((e) => e.type === "note" && FACTORY_ANSWER.test(e.text));
 }
 
-function summarize(item: WorkItem, state: ItemState): ItemSummary {
+function summarize(item: WorkItem, state: ItemState, lost: LostWorker | null): ItemSummary {
   return {
     id: item.id,
     project: item.project,
@@ -144,7 +148,7 @@ function summarize(item: WorkItem, state: ItemState): ItemSummary {
     pr: state.pr,
     stopped: state.stopped,
     round: state.round,
-    attention: attentionFor(state),
+    attention: attentionFor(state, lost),
     program: item.program ?? null,
   };
 }
@@ -173,6 +177,11 @@ export class PipelineService {
   private readonly asks = new Map<string, PendingAsk>();
   /** The ask the user already answered. A snapshot replay of the same ask must not bring it back until the worker moves on. */
   private readonly answered = new Map<string, Pick<PendingAsk, "kind" | "text">>();
+  /** The workers whose terminal the last look at the fleet found gone, by item. Memory only: every look rebuilds it, so a worker that came back is never held as gone. */
+  private readonly lost = new Map<string, LostWorker>();
+  /** How many looks at the fleet were started, and for each item the last one that began before a restart of its worker ended, which says nothing about the new worker. */
+  private looks = 0;
+  private readonly restarted = new Map<string, number>();
 
   constructor(private readonly deps: PipelineDeps) {}
 
@@ -202,7 +211,14 @@ export class PipelineService {
     const config = await readStagesConfig(this.home);
     const events = await readStageEvents(this.home, item);
     const state = foldEvents(config, events);
-    return { item, state, events, plan: await readItemFile(this.home, item, "plan.md"), ask: this.askFor(item.id, state) };
+    return { item, state, events, plan: await readItemFile(this.home, item, "plan.md"), ask: this.askFor(item.id, state), lost: this.lostFor(item.id, state) };
+  }
+
+  /** The held gone worker, only while the item is still at the stage and task it was seen at. Anything else has moved on. */
+  private lostFor(id: string, state: ItemState): LostWorker | null {
+    const held = this.lost.get(id);
+    if (!held || state.stopped || state.current !== held.stage || state.stages[held.stage]?.task !== held.task) return null;
+    return held;
   }
 
   /** The held ask, only while a stage is waiting for a human without a gate decision. Anything older is stale. */
@@ -229,7 +245,8 @@ export class PipelineService {
     const out: ItemSummary[] = [];
     for (const item of await listItems(this.home, project)) {
       this.items.set(item.id, item);
-      out.push(summarize(item, foldEvents(config, await readStageEvents(this.home, item))));
+      const state = foldEvents(config, await readStageEvents(this.home, item));
+      out.push(summarize(item, state, this.lostFor(item.id, state)));
     }
     return out;
   }
@@ -283,27 +300,176 @@ export class PipelineService {
       if (plan.status !== "running" && plan.status !== "needs-human") {
         throw new FactoryError("pipeline-invalid", `The plan cannot be started over while it is ${plan.status}`);
       }
-      const blocking = (await this.deps.runner.preflight()).filter((c) => c.required && !c.ok);
-      if (blocking.length > 0) {
-        throw new FactoryError("missions-unavailable", `A new scout cannot start, so the old one was left as it was: ${blocking.map((c) => c.detail).join("; ")}`);
-      }
-      const task = taskIdFor(item.id, "plan");
-      await this.deps.runner.retire(task);
-      try {
-        await this.dispatch(item, "plan", task);
-      } catch (err) {
-        // The old scout is gone, so the plan is not running. It says so, and starting the plan again is how to go on.
-        await appendStageEvents(this.home, item, [{ type: "stage.status", stage: "plan", status: "failed", task, detail: "The old scout was stopped but a new one could not start. Start the plan again" }]);
-        this.publish(item);
-        throw err;
-      }
-      await appendStageEvents(this.home, item, [
-        { type: "note", text: "Started the plan over: the old scout was stopped and a new one started" },
-        { type: "stage.status", stage: "plan", status: "running", task, detail: "Scout is writing the plan" },
-      ]);
+      await this.assertWorkerCanStart("scout");
+      await this.replaceScout(item, "Started the plan over: the old scout was stopped and a new one started");
       this.publish(item);
       return this.view(item);
     });
+  }
+
+  /** The item no longer waits on the worker a look at the fleet found gone (it was stopped, or the item went on without it), so that look is over, and one that began before now says nothing about what is next. */
+  private workerReplaced(id: string): void {
+    this.lost.delete(id);
+    this.restarted.set(id, this.looks);
+  }
+
+  /** Refuses before anything is stopped when a new worker could not be started, so the one that is there is never lost for nothing. */
+  private async assertWorkerCanStart(what: "scout" | "worker"): Promise<void> {
+    const blocking = (await this.deps.runner.preflight()).filter((c) => c.required && !c.ok);
+    if (blocking.length > 0) {
+      throw new FactoryError("missions-unavailable", `A new ${what} cannot start, so the old one was left as it was: ${blocking.map((c) => c.detail).join("; ")}`);
+    }
+  }
+
+  /** Stops the plan scout, whatever state it is in, and starts a new one from the idea. `note` says why in the item's log. The caller holds the item's lock. */
+  private async replaceScout(item: WorkItem, note: string): Promise<void> {
+    const task = taskIdFor(item.id, "plan");
+    await this.deps.runner.retire(task);
+    try {
+      await this.dispatch(item, "plan", task);
+    } catch (err) {
+      // The old scout is gone, so the plan is not running. It says so, and starting the plan again is how to go on.
+      this.workerReplaced(item.id);
+      await appendStageEvents(this.home, item, [{ type: "note", text: note.slice(0, 500) }, { type: "stage.status", stage: "plan", status: "failed", task, detail: "The old scout was stopped but a new one could not start. Start the plan again" }]);
+      this.publish(item);
+      throw err;
+    }
+    await appendStageEvents(this.home, item, [
+      { type: "note", text: note.slice(0, 500) },
+      { type: "stage.status", stage: "plan", status: "running", task, detail: "Scout is writing the plan" },
+    ]);
+  }
+
+  /**
+   * Start a worker again whose terminal is gone, as after the Mac was restarted: its stage says running, but nothing is working and nothing ever will.
+   * The fleet is looked at again first, and a worker that is there is never touched. A scout is started again from the idea.
+   * A build worker's changes are saved before anything is stopped (what it committed, what it did not, the files it added and the ones it deleted:
+   * see crash-backup.ts), and if they cannot be saved, nothing is stopped. Its checkout is then wiped, and a new worker starts on the same task from the plan
+   * and, in a later round, the request and PR it follows. It does not remember the old one: the saved changes are for a person to look at.
+   * A gate worker is not restarted: its build is finished and committed, so a new worker would redo it, and the gate runs inside its terminal.
+   */
+  async restartWorker(id: string): Promise<ItemView> {
+    const item = await this.load(id);
+    return serial(itemQueueKey(this.home, id), async () => {
+      await assertItemExists(this.home, item);
+      const state = foldEvents(await readStagesConfig(this.home), await readStageEvents(this.home, item));
+      // Looked at now, not taken from the last look: an old look that said the worker was gone must never tear down one that has come back.
+      const fleet = await this.deps.runner.snapshot();
+      const lost = lostWorkerOf(state, fleet);
+      if (!lost) throw new FactoryError("pipeline-invalid", "The worker is not gone, so nothing was restarted. If it is stuck, interrupt it instead");
+      if (!lost.restartable) throw new FactoryError("pipeline-invalid", "The gate worker is not restarted by the factory: its build is already finished and committed, and the gate runs inside its terminal. Finish the gate by hand in its checkout");
+      await this.assertWorkerCanStart(lost.stage === "plan" ? "scout" : "worker");
+      // firstmate hands a checkout to another task once it is free, so a record that is out of date can name one that someone else holds now. Whose work is in it
+      // cannot be told, so it is neither saved nor wiped: firstmate's own teardown leaves such a checkout alone too.
+      const claimed = lost.worktree !== null && fleet.tasks.some((t) => t.id !== lost.task && t.paths?.worktree?.path === lost.worktree);
+      if (lost.stage === "plan") {
+        const saved = await this.saveWork(lost.task, lost.worktree, { strict: false, claimed });
+        await this.replaceScout(item, saved);
+      } else {
+        await this.replaceBuilder(item, state, lost, claimed);
+      }
+      this.workerReplaced(id);
+      this.publish(item);
+      return this.view(item);
+    });
+  }
+
+  /**
+   * Goes on from the pull request a lost gate already opened, when the gate worker is gone. The gate is run and answered inside that worker's terminal, so it cannot be
+   * started again without redoing the build, but a gate that got as far as opening a pull request has done its part, and only the worker's hand-off was lost.
+   * The caller has read the gate's own run and GitHub, and says whether the pull request is merged. The factory then writes the records the worker would have written
+   * (it opened this pull request, or it was merged), so the stage rules and their effects do the rest, and the item's log says what happened.
+   * The fleet is looked at again, the pull request has to be one of this project's, and the run has to be for this worker's branch.
+   */
+  async continueLostGate(id: string, input: { pr: string; merged: boolean; branch: string | null }): Promise<ItemView> {
+    const item = await this.load(id);
+    const project = await this.project(item.project);
+    const repo = parseGithubRepo(project.remote);
+    const theirs = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/\d+$/.exec(input.pr);
+    if (!theirs || !repo || theirs[1]?.toLowerCase() !== repo.owner.toLowerCase() || theirs[2]?.toLowerCase() !== repo.name.toLowerCase()) {
+      throw new FactoryError("pipeline-invalid", "That pull request is not in this project's repository, so nothing was continued");
+    }
+    const state = foldEvents(await readStagesConfig(this.home), await readStageEvents(this.home, item));
+    const fleet = await this.deps.runner.snapshot();
+    const lost = lostWorkerOf(state, fleet);
+    if (lost?.stage !== "gate") throw new FactoryError("pipeline-invalid", "The gate worker is not gone, so there is nothing to continue from");
+    const row = fleet.tasks.find((t) => t.id === lost.task);
+    if (input.branch && row?.branch && row.branch !== input.branch) {
+      throw new FactoryError("pipeline-invalid", "The gate run is for another branch than this worker's, so nothing was continued");
+    }
+    const ts = Math.floor(Date.now() / 1000);
+    const { task } = lost;
+    const records: LedgerRecord[] = input.merged
+      ? [
+          { v: 1, ts, event: "task.pr_ready", task, pr: input.pr },
+          { v: 1, ts, event: "task.merged", task, via: "pr", pr: input.pr },
+        ]
+      : [{ v: 1, ts, event: "task.status", task, state: "done", key: null, text: ` PR ${input.pr}` }];
+    await this.handleRecords(records);
+    this.workerReplaced(id);
+    await this.note(
+      id,
+      input.merged
+        ? `Continued from the pull request ${input.pr}, which is merged on GitHub: the gate worker was gone, but the gate had finished and opened it`
+        : `Continued from the pull request ${input.pr}: the gate worker was gone, but the gate had finished and opened it, and GitHub shows no failing checks on it. Its checks and the merge are followed from here`,
+    );
+    return this.get(id);
+  }
+
+  /**
+   * Saves a gone worker's checkout, and says in words the factory wrote what was kept and where. A build worker's work is all there is of it, so when it cannot be
+   * saved this throws and the caller stops there. A scout writes a report and changes no code, so it is started again even then, and the note says so.
+   */
+  private async saveWork(task: string, worktree: string | null, how: { strict: boolean; claimed: boolean }): Promise<string> {
+    const why = `Restarted the worker (${task}) because its terminal was gone.`;
+    if (how.claimed) {
+      if (how.strict) throw new FactoryError("pipeline-invalid", "Another task's record names the same checkout as this worker's, so the factory cannot tell whose changes are in it. Nothing was stopped");
+      return `${why} Its checkout is also named by another task's record, so it was not touched`;
+    }
+    if (!worktree) return `${why} Its checkout is no longer on this machine, so there was nothing to save`;
+    try {
+      return backupNote(task, await backUpWorktree({ home: this.home, task, worktree }));
+    } catch (err) {
+      if (!how.strict) return `${why} Its checkout could not be saved first, which does no harm: a scout changes no code`;
+      const detail = err instanceof FactoryError ? err.message : "an unexpected error";
+      throw new FactoryError("mission-failed", `${detail}. Nothing was stopped, so the worker's changes are where they were`);
+    }
+  }
+
+  /** What a build worker started again for a later round is told, as `continueItem` tells one that starts after a merge. A round after the first needs the request that was saved with it. */
+  private async followUpFor(item: WorkItem, state: ItemState, task: string): Promise<{ request: string; pr: string | null; merged: boolean } | undefined> {
+    if (state.round < 2) return undefined;
+    const request = (await readItemFile(this.home, item, `requests/${state.round}.md`))?.trim();
+    if (!request) {
+      throw new FactoryError("pipeline-invalid", `The request for round ${state.round} was not found next to the item, so a new worker could not be told what to change. The worker was left as it was`);
+    }
+    // A round that started after the merge has a worker of its own. One that was told on the old worker's branch has the old worker's task, and its PR is still open.
+    return { request, pr: state.pr, merged: task === taskIdFor(item.id, "build", state.round) };
+  }
+
+  private async replaceBuilder(item: WorkItem, state: ItemState, lost: LostWorker, claimed: boolean): Promise<void> {
+    const { task } = lost;
+    // Everything that can refuse comes before anything is stopped.
+    const followUp = await this.followUpFor(item, state, task);
+    const saved = await this.saveWork(task, lost.worktree, { strict: true, claimed });
+    await this.deps.runner.retire(task);
+    try {
+      await this.dispatch(item, "build", task, undefined, followUp);
+    } catch (err) {
+      // The old worker is gone and its changes are saved, so the build is not running. It says so, and it is shown as gone again once firstmate has stopped listing it.
+      this.workerReplaced(item.id);
+      await appendStageEvents(this.home, item, [
+        { type: "note", text: saved.slice(0, 500) },
+        { type: "stage.status", stage: "build", status: "failed", task, detail: "The old worker was stopped and its changes saved, but a new one could not start. Restart the worker to try again" },
+      ]);
+      this.publish(item);
+      throw err;
+    }
+    await appendStageEvents(this.home, item, [
+      { type: "note", text: saved.slice(0, 500) },
+      // The person approved this build before, and a stage that failed forgets that. Starting the worker again is their own click, so the stage rules are not asked again.
+      { type: "stage.status", stage: "build", status: "running", task, detail: state.round > 1 ? "Worker is making the changes you asked for" : "Worker is building", external: true },
+    ]);
   }
 
   /**
@@ -322,6 +488,8 @@ export class PipelineService {
       for (const task of named) if (running.has(task)) await this.deps.runner.retire(task);
       await deleteItem(this.home, item);
       this.items.delete(id);
+      this.lost.delete(id);
+      this.restarted.delete(id);
       this.stopListening(id);
     });
     this.publish(item, "item.deleted");
@@ -669,7 +837,7 @@ export class PipelineService {
     role: "plan" | "build",
     task: string,
     revision?: { feedback: string; plan: string | null },
-    followUp?: { request: string; pr: string | null },
+    followUp?: { request: string; pr: string | null; merged?: boolean },
   ): Promise<void> {
     const project = await this.project(item.project);
     const references = await this.referencesFor(item);
@@ -881,12 +1049,34 @@ export class PipelineService {
 
   /** Heal anything the ledger dropped by replaying what the snapshot says through the same logic. */
   async reconcile(): Promise<{ tasks: number }> {
+    const look = ++this.looks;
     const snapshot = await this.deps.runner.snapshot();
     const records = snapshot.tasks.flatMap((row) => (parseTaskId(row.id) ? recordsFromSnapshotRow(row) : []));
     await this.handleRecords(records);
+    await this.refreshLost(snapshot, look);
     await this.tidyFinished(snapshot.tasks.map((row) => row.id));
     await this.resumeListeners();
     return { tasks: snapshot.tasks.length };
+  }
+
+  /**
+   * Finds the items whose worker is gone, from what the fleet says now, and tells the screen about each one that changed.
+   * It runs after the records were folded, so a stage is judged by where the records left it. A look that began before a worker of that item was restarted
+   * says nothing about the new one, so it is not believed for that item.
+   */
+  private async refreshLost(snapshot: FleetSnapshot, look: number): Promise<void> {
+    const config = await readStagesConfig(this.home);
+    const next = new Map<string, LostWorker>();
+    const changed: WorkItem[] = [];
+    for (const item of await listItems(this.home)) {
+      this.items.set(item.id, item);
+      const found = (this.restarted.get(item.id) ?? -1) >= look ? null : lostWorkerOf(foldEvents(config, await readStageEvents(this.home, item)), snapshot);
+      if (found) next.set(item.id, found);
+      if (JSON.stringify(found) !== JSON.stringify(this.lost.get(item.id) ?? null)) changed.push(item);
+    }
+    this.lost.clear();
+    for (const [id, found] of next) this.lost.set(id, found);
+    for (const item of changed) this.publish(item);
   }
 
   /**

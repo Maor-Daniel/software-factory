@@ -80,10 +80,11 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
     cleanup,
   });
 
-  const gate = new GateService({ home: opts.home, client: noMistakes, pipeline, runner });
+  const github = new GithubClient();
+  const gate = new GateService({ home: opts.home, client: noMistakes, pipeline, runner, github });
   // The same client, daemon and runner as the builds use, so a gate set up by hand and one set up by a build are the same thing.
   const projectGate = new ProjectGateSetup({ home: opts.home, clones: runner, setup: gateSetup, client: noMistakes });
-  const activity = new ActivityService({ home: opts.home, github: new GithubClient(), publish: (e) => hub.publish({ type: e.type, data: e.data }) });
+  const activity = new ActivityService({ home: opts.home, github, publish: (e) => hub.publish({ type: e.type, data: e.data }) });
 
   const workers = new WorkerService({
     home: opts.home,

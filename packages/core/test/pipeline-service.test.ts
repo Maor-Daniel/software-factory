@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -43,6 +44,8 @@ class FakeRunner implements MissionRunner {
   failing = new Set<string>();
   report: string | null = "# The plan\n\n1. Add the login route.\n2. Add tests.";
   snapshotRows: FleetSnapshot["tasks"] = [];
+  /** When the fleet look says it was taken. */
+  snapshotAt = "t";
 
   private note(op: string, ...args: unknown[]) {
     this.calls.push({ op, args });
@@ -105,7 +108,7 @@ class FakeRunner implements MissionRunner {
     return this.boardOpen;
   }
   async snapshot(): Promise<FleetSnapshot> {
-    return { schema: "fm-fleet-snapshot.v1", generated: "t", tasks: this.snapshotRows };
+    return { schema: "fm-fleet-snapshot.v1", generated: this.snapshotAt, tasks: this.snapshotRows };
   }
 }
 
@@ -1720,5 +1723,471 @@ describe("tearing down finished workers itself", () => {
     await until(hasNote(ctx, item.id, "Tore down"));
     expect(ctx.cleanup.calls).toHaveLength(1);
     expect(ctx.housekeeping.calls).toEqual([]);
+  });
+});
+
+describe("a worker whose terminal is gone", () => {
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-C", cwd, ...args], { encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } }).trim();
+  const GONE = { target: "firstmate:fm-x", exists: false, status: "absent" };
+  const ALIVE = { target: "firstmate:fm-x", exists: true, status: "unknown" };
+  const row = (task: string, endpoint: unknown, worktree?: string | null): FleetSnapshot["tasks"][number] =>
+    ({ id: task, kind: "ship", endpoint, paths: { worktree: { path: worktree ?? null, present: worktree != null } } }) as FleetSnapshot["tasks"][number];
+  const calls = (ctx: { runner: FakeRunner }, ...ops: string[]) => ctx.runner.calls.filter((c) => ops.includes(c.op)).map((c) => c.op);
+  const notes = async (ctx: { home: FactoryHome; service: PipelineService }, id: string) =>
+    (await readStageEvents(ctx.home, (await ctx.service.get(id)).item)).flatMap((e) => (e.type === "note" ? [e.text] : []));
+
+  /** A project clone with a worker's checkout of it, linked the way treehouse makes them, with the work a worker leaves when it dies: an edit, a deletion and a new file. */
+  async function checkout(base: string, task: string) {
+    const clone = path.join(base, "fm-clone");
+    await mkdir(clone, { recursive: true });
+    git(clone, "init", "-q", "-b", "main");
+    await writeFile(path.join(clone, "a.txt"), "alpha\n");
+    await writeFile(path.join(clone, "gone.txt"), "to be deleted\n");
+    git(clone, "add", "-A");
+    git(clone, "commit", "-q", "-m", "first");
+    const worktree = path.join(base, "treehouse", "1", "web");
+    git(clone, "worktree", "add", "-q", "-b", `fm/${task}`, worktree);
+    await writeFile(path.join(worktree, "a.txt"), "alpha, edited\n");
+    await rm(path.join(worktree, "gone.txt"));
+    await writeFile(path.join(worktree, "new.txt"), "brand new\n");
+    return { clone, worktree };
+  }
+
+  /** An item whose build worker is running, with a checkout that has work in it and a fleet that says the worker's terminal is gone. */
+  async function building() {
+    const ctx = await setup();
+    const item = await toBuild(ctx);
+    await ctx.service.approve(item.id, "build");
+    const task = `${item.id}-build`;
+    await ctx.service.handleRecords([dispatched(task)]);
+    const wt = await checkout(ctx.base, task);
+    ctx.runner.snapshotRows = [row(task, GONE, wt.worktree)];
+    return { ...ctx, item, id: item.id, task, ...wt };
+  }
+  const dispatches = (ctx: { runner: FakeRunner }) => ctx.runner.of("dispatch").map((c) => c.args[0] as DispatchRequest);
+
+  describe("showing it", () => {
+    it("shows a running build whose terminal is gone as a problem, and not as running", async () => {
+      const ctx = await building();
+      expect((await ctx.service.list())[0]?.attention).toBeNull(); // nobody has looked at the fleet yet
+      ctx.published.length = 0;
+      await ctx.service.reconcile();
+
+      const [summary] = await ctx.service.list();
+      expect(summary?.attention).toEqual({ level: "problem", kind: "worker-lost", stage: "build", label: "Worker is gone" });
+      const view = await ctx.service.get(ctx.id);
+      expect(view.lost).toEqual({ stage: "build", task: ctx.task, worktree: ctx.worktree, restartable: true });
+      // The log is the factory's record of what happened, and it did not change: nothing finished or failed.
+      expect(statuses(view).build).toBe("running");
+      expect(view.events.some((e) => e.type === "stage.status" && e.status === "failed")).toBe(false);
+      expect(ctx.published.some((e) => e.type === "item.updated" && e.data.id === ctx.id)).toBe(true);
+    });
+
+    it("does not call a worker gone that is there, or that firstmate could not look at", async () => {
+      const ctx = await building();
+      for (const endpoint of [ALIVE, { ...ALIVE, exists: null }, undefined]) {
+        ctx.runner.snapshotRows = [row(ctx.task, endpoint, ctx.worktree)];
+        await ctx.service.reconcile();
+        expect((await ctx.service.list())[0]?.attention, JSON.stringify(endpoint)).toBeNull();
+        expect((await ctx.service.get(ctx.id)).lost).toBeNull();
+      }
+    });
+
+    it("stops showing it when the worker comes back, and tells the screen", async () => {
+      const ctx = await building();
+      await ctx.service.reconcile();
+      expect((await ctx.service.get(ctx.id)).lost).not.toBeNull();
+      ctx.runner.snapshotRows = [row(ctx.task, ALIVE, ctx.worktree)];
+      ctx.published.length = 0;
+      await ctx.service.reconcile();
+      expect((await ctx.service.get(ctx.id)).lost).toBeNull();
+      expect((await ctx.service.list())[0]?.attention).toBeNull();
+      expect(ctx.published.some((e) => e.data.id === ctx.id)).toBe(true);
+    });
+
+    it("stops showing it when the item moves on to another stage", async () => {
+      const ctx = await building();
+      await ctx.service.reconcile();
+      await ctx.service.handleRecords([status(ctx.task, "done", " finished")]);
+      const view = await ctx.service.get(ctx.id);
+      expect(view.state.current).toBe("gate");
+      expect(view.lost).toBeNull();
+      expect((await ctx.service.list())[0]?.attention).toBeNull();
+    });
+
+    it("does not label the worker of a later round with what was seen gone in an earlier one", async () => {
+      const ctx = await building();
+      await ctx.service.reconcile();
+      expect((await ctx.service.get(ctx.id)).lost).toMatchObject({ stage: "build", task: ctx.task });
+      // The old worker's work lands and is merged, and the next round starts a new worker on the same stage, all before anything looks at the fleet again.
+      await ctx.service.handleRecords([status(ctx.task, "done", ` PR ${PR} checks green`), rec({ event: "task.pr_ready", task: ctx.task, pr: PR })]);
+      await ctx.service.approve(ctx.id, "merge");
+      await ctx.service.handleRecords([rec({ event: "task.merged", task: ctx.task, via: "pr", pr: PR })]);
+      await ctx.service.continueItem(ctx.id, "one more thing");
+      const view = await ctx.service.get(ctx.id);
+      expect(view.state.stages.build).toMatchObject({ status: "running", task: `${ctx.id}-build-2` });
+      expect(view.lost).toBeNull();
+      expect((await ctx.service.list())[0]?.attention).toBeNull();
+    });
+
+    it("covers a worker that was waiting for an answer, which can never be given", async () => {
+      const ctx = await building();
+      await ctx.service.handleRecords([status(ctx.task, "needs-decision", " which one?")]);
+      expect((await ctx.service.list())[0]?.attention).toMatchObject({ kind: "answer" });
+      await ctx.service.reconcile();
+      expect((await ctx.service.list())[0]?.attention).toMatchObject({ kind: "worker-lost", stage: "build" });
+    });
+
+    it("shows a plan scout that is gone", async () => {
+      const ctx = await setup();
+      const { item } = await ctx.service.create(NEW);
+      await ctx.service.start(item.id);
+      ctx.runner.snapshotRows = [row(`${item.id}-plan`, GONE, null)];
+      await ctx.service.reconcile();
+      expect((await ctx.service.get(item.id)).lost).toEqual({ stage: "plan", task: `${item.id}-plan`, worktree: null, restartable: true });
+    });
+
+    it("shows a gate whose worker is gone as something that is not restarted", async () => {
+      const ctx = await building();
+      await ctx.service.handleRecords([status(ctx.task, "done", " finished")]);
+      await ctx.service.reconcile();
+      expect((await ctx.service.list())[0]?.attention).toEqual({ level: "problem", kind: "gate-lost", stage: "gate", label: "Gate worker is gone" });
+      expect((await ctx.service.get(ctx.id)).lost).toEqual({ stage: "gate", task: ctx.task, worktree: ctx.worktree, restartable: false });
+    });
+
+    it("shows a task that firstmate no longer lists, once its stage has been running for a while", async () => {
+      const ctx = await building();
+      ctx.runner.snapshotRows = [];
+      ctx.runner.snapshotAt = new Date(Date.now() + 60_000).toISOString();
+      await ctx.service.reconcile();
+      expect((await ctx.service.get(ctx.id)).lost).toBeNull(); // only a minute: a worker being started may not be in the list yet
+      ctx.runner.snapshotAt = new Date(Date.now() + 10 * 60_000).toISOString();
+      ctx.published.length = 0;
+      await ctx.service.reconcile();
+      expect((await ctx.service.get(ctx.id)).lost).toEqual({ stage: "build", task: ctx.task, worktree: null, restartable: true });
+      // No record was folded for a task that is not listed, so this look is the only thing that can tell the screen.
+      expect(ctx.published.some((e) => e.type === "item.updated" && e.data.id === ctx.id)).toBe(true);
+    });
+  });
+
+  describe("restarting a build worker", () => {
+    it("saves its work first, then stops it and starts a new one on the same task, and says what was saved and where", async () => {
+      const ctx = await building();
+      await ctx.service.reconcile();
+      // At the moment the old worker is torn down, its work has to be saved already, and the checkout must still be as the worker left it.
+      const atRetire: { ref?: string; a?: string; backups?: string[] } = {};
+      ctx.runner.onRetire = async () => {
+        atRetire.ref = git(ctx.clone, "rev-parse", "--verify", `refs/backup/${ctx.task}`);
+        atRetire.a = await readFile(path.join(ctx.worktree, "a.txt"), "utf8");
+        atRetire.backups = await readdir(path.join(ctx.home.root, ".local", "crash-backups"));
+      };
+      ctx.published.length = 0;
+      const view = await ctx.service.restartWorker(ctx.id);
+
+      expect(atRetire.ref).toMatch(/^[0-9a-f]{40}$/);
+      expect(atRetire.a).toBe("alpha, edited\n");
+      expect(atRetire.backups).toHaveLength(1);
+      expect(calls(ctx, "retire", "dispatch")).toEqual(["dispatch", "dispatch", "retire", "dispatch"]); // the scout, the worker, then the restart
+      expect(ctx.runner.of("retire").map((c) => c.args)).toEqual([[ctx.task]]);
+      const [, , fresh] = dispatches(ctx);
+      expect(fresh).toMatchObject({ task: ctx.task, role: "build" });
+      expect(fresh?.specText).toContain("### Approved plan");
+      expect(fresh?.specText).not.toContain("Follow-up request");
+
+      // The saved copy has the edit, the new file and not the deleted one.
+      expect(git(ctx.clone, "show", `refs/backup/${ctx.task}:a.txt`)).toBe("alpha, edited");
+      expect(git(ctx.clone, "show", `refs/backup/${ctx.task}:new.txt`)).toBe("brand new");
+      expect(git(ctx.clone, "ls-tree", "--name-only", `refs/backup/${ctx.task}`)).not.toContain("gone.txt");
+      const dir = path.join(ctx.home.root, ".local", "crash-backups", (atRetire.backups ?? [])[0] ?? "", ctx.task);
+      expect(await readFile(path.join(dir, "changes.txt"), "utf8")).toContain("D\tgone.txt");
+      expect(await readFile(path.join(dir, "uncommitted.patch"), "utf8")).toContain("new.txt");
+
+      // The item says what was done and where the copy is, and the stage runs again with no problem showing.
+      const note = (await notes(ctx, ctx.id)).at(-1) ?? "";
+      expect(note).toContain(`Restarted the worker (${ctx.task}) because its terminal was gone`);
+      expect(note).toContain("3 unsaved files");
+      expect(note).toContain(`refs/backup/${ctx.task}`);
+      expect(note).toContain(`.local/crash-backups/${(atRetire.backups ?? [])[0]}/${ctx.task}`);
+      expect(view.state.stages.build).toMatchObject({ status: "running", task: ctx.task, detail: "Worker is building" });
+      expect(view.lost).toBeNull();
+      expect((await ctx.service.list())[0]?.attention).toBeNull();
+      expect(ctx.published.some((e) => e.data.id === ctx.id)).toBe(true);
+    });
+
+    it("does not touch the checkout, which firstmate wipes when it tears the worker down", async () => {
+      const ctx = await building();
+      await ctx.service.reconcile();
+      const before = git(ctx.worktree, "status", "--porcelain=v1", "-uall");
+      let during = "";
+      ctx.runner.onRetire = async () => {
+        during = git(ctx.worktree, "status", "--porcelain=v1", "-uall");
+      };
+      await ctx.service.restartWorker(ctx.id);
+      expect(before).toMatch(/M a\.txt\n D gone\.txt\n\?\? new\.txt$/);
+      expect(during).toBe(before);
+    });
+
+    it("tells a worker of a later round, whose earlier one was merged, the plan, the merged PR and the saved request", async () => {
+      const ctx = await setup();
+      const item = await toBuild(ctx);
+      await ctx.service.approve(item.id, "build");
+      const first = `${item.id}-build`;
+      await ctx.service.handleRecords([dispatched(first), status(first, "done", ` PR ${PR} checks green`), rec({ event: "task.pr_ready", task: first, pr: PR })]);
+      await ctx.service.approve(item.id, "merge");
+      await ctx.service.handleRecords([rec({ event: "task.merged", task: first, via: "pr", pr: PR })]);
+      await ctx.service.continueItem(item.id, "also handle the empty case");
+      const second = `${item.id}-build-2`;
+      const wt = await checkout(ctx.base, second);
+      ctx.runner.snapshotRows = [row(second, GONE, wt.worktree)];
+      await ctx.service.reconcile();
+      expect((await ctx.service.get(item.id)).lost).toMatchObject({ stage: "build", task: second });
+
+      const before = dispatches(ctx).length;
+      const view = await ctx.service.restartWorker(item.id);
+      expect(ctx.runner.of("retire").map((c) => c.args)).toEqual([[second]]);
+      const fresh = dispatches(ctx).at(-1);
+      expect(dispatches(ctx)).toHaveLength(before + 1);
+      expect(fresh).toMatchObject({ task: second, role: "build" });
+      // Exactly what continueItem gave the worker the first time.
+      const original = dispatches(ctx).find((d) => d.task === second);
+      expect(fresh?.specText).toBe(original?.specText);
+      expect(fresh?.specText).toContain("### Approved plan");
+      expect(fresh?.specText).toContain(`The merged pull request: ${PR}`);
+      expect(fresh?.specText).toContain("also handle the empty case");
+      expect(view.state).toMatchObject({ round: 2 });
+      expect(view.state.stages.build).toMatchObject({ status: "running", task: second, detail: "Worker is making the changes you asked for" });
+      expect(await readFile(path.join(ctx.home.root, "projects", "acme-web", "items", item.id, "requests", "2.md"), "utf8")).toBe("also handle the empty case\n");
+    });
+
+    it("tells a worker of a later round that was asked on the old worker's branch that its PR is still open", async () => {
+      const ctx = await setup();
+      const item = await toBuild(ctx);
+      await ctx.service.approve(item.id, "build");
+      const task = `${item.id}-build`;
+      await ctx.service.handleRecords([dispatched(task), status(task, "done", ` PR ${PR} checks green`), rec({ event: "task.pr_ready", task, pr: PR })]);
+      await ctx.service.continueItem(item.id, "rename the button"); // the same worker is told, so its task stays the first one
+      const wt = await checkout(ctx.base, task);
+      ctx.runner.snapshotRows = [row(task, GONE, wt.worktree)];
+      await ctx.service.reconcile();
+
+      await ctx.service.restartWorker(item.id);
+      const fresh = dispatches(ctx).at(-1);
+      expect(fresh).toMatchObject({ task, role: "build" });
+      expect(fresh?.specText).toContain("### Follow-up request");
+      expect(fresh?.specText).toContain(`The open pull request: ${PR}`);
+      expect(fresh?.specText).toContain("gh pr checkout");
+      expect(fresh?.specText).toContain("rename the button");
+      expect(fresh?.specText).not.toContain("The merged pull request");
+      expect((await ctx.service.get(item.id)).state.stages.build.detail).toBe("Worker is making the changes you asked for");
+    });
+
+    it("does not stop anything when the request for a later round is missing", async () => {
+      const ctx = await setup();
+      const item = await toBuild(ctx);
+      await ctx.service.approve(item.id, "build");
+      const task = `${item.id}-build`;
+      await ctx.service.handleRecords([dispatched(task), status(task, "done", ` PR ${PR} checks green`), rec({ event: "task.pr_ready", task, pr: PR })]);
+      await ctx.service.continueItem(item.id, "rename the button");
+      const wt = await checkout(ctx.base, task);
+      ctx.runner.snapshotRows = [row(task, GONE, wt.worktree)];
+      await rm(path.join(ctx.home.root, "projects", "acme-web", "items", item.id, "requests", "2.md"));
+
+      await expect(ctx.service.restartWorker(item.id)).rejects.toMatchObject({ code: "pipeline-invalid", message: expect.stringContaining("round 2") });
+      expect(ctx.runner.of("retire")).toEqual([]);
+      expect(git(wt.clone, "for-each-ref", "refs/backup")).toBe(""); // not even a backup: nothing was started
+    });
+  });
+
+  describe("restarting a plan scout", () => {
+    async function scouting(worktree: "git" | "plain" | "none") {
+      const ctx = await setup();
+      const { item } = await ctx.service.create(NEW);
+      await ctx.service.start(item.id);
+      const task = `${item.id}-plan`;
+      let path_: string | null = null;
+      if (worktree === "git") path_ = (await checkout(ctx.base, task)).worktree;
+      if (worktree === "plain") {
+        path_ = path.join(ctx.base, "plain");
+        await mkdir(path_);
+      }
+      ctx.runner.snapshotRows = [row(task, GONE, path_)];
+      await ctx.service.reconcile();
+      return { ...ctx, id: item.id, task };
+    }
+
+    it("stops the old scout and starts a new one from the idea, after saving its checkout", async () => {
+      const ctx = await scouting("git");
+      const view = await ctx.service.restartWorker(ctx.id);
+      expect(calls(ctx, "retire", "dispatch")).toEqual(["dispatch", "retire", "dispatch"]);
+      expect(dispatches(ctx).at(-1)).toMatchObject({ task: ctx.task, role: "plan" });
+      expect(view.state.stages.plan).toMatchObject({ status: "running", task: ctx.task, detail: "Scout is writing the plan" });
+      expect(view.lost).toBeNull();
+      expect((await notes(ctx, ctx.id)).at(-1)).toContain(`refs/backup/${ctx.task}`);
+    });
+
+    it("still starts a new scout when its checkout cannot be saved, because a scout changes no code", async () => {
+      for (const kind of ["plain", "none"] as const) {
+        const ctx = await scouting(kind);
+        const view = await ctx.service.restartWorker(ctx.id);
+        expect(ctx.runner.of("retire")).toHaveLength(1);
+        expect(view.state.stages.plan.status).toBe("running");
+        expect((await notes(ctx, ctx.id)).at(-1)).toMatch(kind === "plain" ? /could not be saved first/ : /no longer on this machine/);
+      }
+    });
+  });
+
+  describe("refusing", () => {
+    it("leaves a worker that is there alone, even when an earlier look said it was gone", async () => {
+      const ctx = await building();
+      await ctx.service.reconcile();
+      expect((await ctx.service.get(ctx.id)).lost).not.toBeNull();
+      ctx.runner.snapshotRows = [row(ctx.task, ALIVE, ctx.worktree)]; // it came back since that look
+      await expect(ctx.service.restartWorker(ctx.id)).rejects.toMatchObject({ code: "pipeline-invalid", message: expect.stringContaining("not gone") });
+      expect(ctx.runner.of("retire")).toEqual([]);
+      expect(dispatches(ctx)).toHaveLength(2);
+      expect(await readdir(ctx.home.resolve(".local")).catch(() => [])).not.toContain("crash-backups");
+    });
+
+    it("does nothing for an item that has no worker, and for one that does not exist", async () => {
+      const ctx = await setup();
+      const { item } = await ctx.service.create(NEW);
+      ctx.runner.snapshotRows = [row(`${item.id}-plan`, GONE, null)]; // firstmate lists a scout that this item never started
+      await expect(ctx.service.restartWorker(item.id)).rejects.toMatchObject({ code: "pipeline-invalid" });
+      await expect(ctx.service.restartWorker("w-00000000")).rejects.toMatchObject({ code: "item-not-found" });
+      expect(ctx.runner.of("retire")).toEqual([]);
+    });
+
+    it("does not restart a gate worker, and says why", async () => {
+      const ctx = await building();
+      await ctx.service.handleRecords([status(ctx.task, "done", " finished")]);
+      await expect(ctx.service.restartWorker(ctx.id)).rejects.toMatchObject({
+        code: "pipeline-invalid",
+        message: expect.stringMatching(/gate worker.*already finished and committed/),
+      });
+      expect(ctx.runner.of("retire")).toEqual([]);
+      expect(dispatches(ctx)).toHaveLength(2);
+      expect(git(ctx.clone, "for-each-ref", "refs/backup")).toBe("");
+      expect(statuses(await ctx.service.get(ctx.id)).gate).toBe("running");
+    });
+
+    it("keeps the old worker when a new one could not be started", async () => {
+      const ctx = await building();
+      ctx.runner.checks = [{ id: "tmux", ok: false, required: true, detail: "tmux not found" }];
+      await expect(ctx.service.restartWorker(ctx.id)).rejects.toMatchObject({ code: "missions-unavailable", message: expect.stringContaining("tmux not found") });
+      expect(ctx.runner.of("retire")).toEqual([]);
+      expect(git(ctx.clone, "for-each-ref", "refs/backup")).toBe("");
+    });
+
+    it("stops nothing when the worker's changes cannot be saved", async () => {
+      const ctx = await building();
+      await rm(path.join(ctx.worktree, ".git")); // the checkout is no longer a repository
+      await expect(ctx.service.restartWorker(ctx.id)).rejects.toMatchObject({ code: "mission-failed", message: expect.stringContaining("Nothing was stopped") });
+      expect(ctx.runner.of("retire")).toEqual([]);
+      expect(dispatches(ctx)).toHaveLength(2);
+      expect(statuses(await ctx.service.get(ctx.id)).build).toBe("running");
+    });
+
+    it("stops nothing when another task's record names the same checkout, because whose changes are in it cannot be told", async () => {
+      const ctx = await building();
+      ctx.runner.snapshotRows = [row(ctx.task, GONE, ctx.worktree), row("w-ffffffff-build", ALIVE, ctx.worktree)];
+      await expect(ctx.service.restartWorker(ctx.id)).rejects.toMatchObject({ code: "pipeline-invalid", message: expect.stringContaining("Another task's record names the same checkout") });
+      expect(ctx.runner.of("retire")).toEqual([]);
+      expect(git(ctx.clone, "for-each-ref", "refs/backup")).toBe("");
+      expect(dispatches(ctx)).toHaveLength(2);
+    });
+
+    it("still starts a new scout when its checkout is named by another task's record, and leaves that checkout alone", async () => {
+      const ctx = await setup();
+      const { item } = await ctx.service.create(NEW);
+      await ctx.service.start(item.id);
+      const task = `${item.id}-plan`;
+      const wt = await checkout(ctx.base, task);
+      ctx.runner.snapshotRows = [row(task, GONE, wt.worktree), row("w-ffffffff-build", ALIVE, wt.worktree)];
+      await ctx.service.restartWorker(item.id);
+      expect(ctx.runner.of("retire")).toHaveLength(1);
+      expect((await notes(ctx, item.id)).at(-1)).toContain("also named by another task's record");
+      expect(git(wt.clone, "for-each-ref", "refs/backup")).toBe("");
+    });
+
+    it("tears down a worker whose checkout is no longer on disk, because there is nothing to lose", async () => {
+      const ctx = await building();
+      ctx.runner.snapshotRows = [row(ctx.task, GONE, null)];
+      await ctx.service.restartWorker(ctx.id);
+      expect(ctx.runner.of("retire")).toHaveLength(1);
+      expect((await notes(ctx, ctx.id)).at(-1)).toContain("no longer on this machine");
+    });
+  });
+
+  describe("when the new worker cannot start", () => {
+    it("says the build failed after the old worker was stopped and saved, and lets it be restarted again", async () => {
+      const ctx = await building();
+      await ctx.service.reconcile();
+      ctx.runner.dispatchError = new FactoryError("mission-failed", "no free slot in the treehouse pool");
+      await expect(ctx.service.restartWorker(ctx.id)).rejects.toMatchObject({ code: "mission-failed" });
+
+      const view = await ctx.service.get(ctx.id);
+      expect(view.state.stages.build).toMatchObject({ status: "failed", detail: expect.stringContaining("changes saved") });
+      expect(await notes(ctx, ctx.id)).toEqual(expect.arrayContaining([expect.stringContaining(`refs/backup/${ctx.task}`)]));
+      expect(git(ctx.clone, "show", `refs/backup/${ctx.task}:new.txt`)).toBe("brand new");
+      expect(view.lost).toBeNull();
+
+      // The old worker was torn down, so firstmate lists nothing for it, and after a while that is what shows.
+      ctx.runner.dispatchError = null;
+      ctx.runner.snapshotRows = [];
+      ctx.runner.snapshotAt = new Date(Date.now() + 10 * 60_000).toISOString();
+      await ctx.service.reconcile();
+      expect((await ctx.service.list())[0]?.attention).toMatchObject({ kind: "worker-lost", stage: "build" });
+      const again = await ctx.service.restartWorker(ctx.id);
+      expect(again.state.stages.build).toMatchObject({ status: "running", task: ctx.task });
+      expect(ctx.runner.of("retire")).toHaveLength(2);
+    });
+  });
+
+  describe("racing", () => {
+    it("restarts once when it is asked twice at the same moment", async () => {
+      const ctx = await building();
+      await ctx.service.reconcile();
+      const dispatch = ctx.runner.dispatch.bind(ctx.runner);
+      ctx.runner.dispatch = async (req: DispatchRequest) => {
+        const out = await dispatch(req);
+        ctx.runner.snapshotRows = [row(ctx.task, ALIVE, ctx.worktree)]; // the new worker has a terminal
+        return out;
+      };
+      const results = await Promise.allSettled([ctx.service.restartWorker(ctx.id), ctx.service.restartWorker(ctx.id)]);
+      expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+      expect(ctx.runner.of("retire")).toHaveLength(1);
+      expect(git(ctx.clone, "for-each-ref", "refs/backup")).toContain(`refs/backup/${ctx.task}`);
+    });
+
+    it("does not believe a look at the fleet that began before the restart, which still lists the old worker", async () => {
+      const ctx = await building();
+      await ctx.service.reconcile();
+      let release = () => {};
+      const held = new Promise<void>((r) => (release = r));
+      const snapshot = ctx.runner.snapshot.bind(ctx.runner);
+      let n = 0;
+      ctx.runner.snapshot = async () => {
+        const look = await snapshot(); // what the fleet says as the look begins
+        if (++n === 1) await held; // and the look is slow
+        return look;
+      };
+      const looking = ctx.service.reconcile();
+      await new Promise((r) => setTimeout(r, 20));
+      await ctx.service.restartWorker(ctx.id);
+      ctx.runner.snapshotRows = [row(ctx.task, ALIVE, ctx.worktree)];
+      release();
+      await looking;
+      expect((await ctx.service.get(ctx.id)).lost).toBeNull();
+      expect((await ctx.service.list())[0]?.attention).toBeNull();
+    });
+  });
+
+  it("is forgotten when the item is deleted", async () => {
+    const ctx = await building();
+    await ctx.service.reconcile();
+    await ctx.service.remove(ctx.id);
+    await expect(ctx.service.get(ctx.id)).rejects.toMatchObject({ code: "item-not-found" });
+    expect(await ctx.service.list()).toEqual([]);
   });
 });

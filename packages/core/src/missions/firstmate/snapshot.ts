@@ -46,6 +46,8 @@ export const SnapshotTaskSchema = z
       .optional(),
     /** Liveness hint only. For a raw-command worker it stays "unknown" even when the task is done. */
     current_state: z.object({ state: z.string() }).passthrough().nullable().optional(),
+    /** Where the worker runs. `exists` is firstmate's cheap read of whether that terminal is still there: false after a reboot wiped it, null when it could not tell. */
+    endpoint: z.object({ target: z.string().nullable().optional(), exists: z.boolean().nullable().optional() }).passthrough().nullable().optional(),
     pr: z.object({ url: z.string().nullable().optional() }).passthrough().nullable().optional(),
   })
   .passthrough();
@@ -59,6 +61,11 @@ export const SnapshotSchema = z
   })
   .passthrough();
 export type FleetSnapshot = z.infer<typeof SnapshotSchema>;
+
+/** Does firstmate say the task's terminal is gone? Only a plain `false` counts: a terminal it could not look at is not known to be gone. */
+export function endpointGone(row: SnapshotTask): boolean {
+  return row.endpoint?.exists === false;
+}
 
 export function parseSnapshot(text: string): FleetSnapshot {
   let raw: unknown;
