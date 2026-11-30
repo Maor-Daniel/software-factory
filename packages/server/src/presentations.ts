@@ -26,12 +26,9 @@ import {
 } from "@factory/core";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
-<<<<<<< HEAD
 import { viewTurn } from "./view-run";
-=======
 import { DECK_RUN_CSP, withBridge } from "./deck-bridge";
 import { DeckTickets } from "./deck-tickets";
->>>>>>> 9beb0f4 (feat(web): working deck review, document picker and slide plan view for presentations)
 
 export interface PresentationRoutesOptions {
   home: FactoryHome;
