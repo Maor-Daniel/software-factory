@@ -5,6 +5,7 @@ import { FactoryChatService, ClaudeLoginReader, DECK_SKILL, DEFAULT_AGENT_PROMPT
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src";
 import { answer, fakeClaude, type FakeClaude } from "../../core/test/fake-claude";
+import { eventually } from "../../core/test/helpers";
 
 const HOST = "127.0.0.1:4400";
 const TOKEN = "t".repeat(43);
@@ -125,7 +126,7 @@ describe("presentations", () => {
     const list = await json(await call("GET", "/api/presentations"));
     expect(Object.keys(list.working)).toEqual([deck.id]);
     expect((await json(await call("GET", `/api/presentations/${deck.id}`))).state.working).toMatchObject({ activity: null });
-    const pid = Number((await readFile(path.join(fake.dir, "pid"), "utf8")).trim());
+    const pid = await eventually(async () => Number((await readFile(path.join(fake.dir, "pid"), "utf8")).trim()) || null, "the worker to write its pid");
     expect(() => process.kill(pid, 0)).not.toThrow();
     expect((await call("POST", `/api/presentations/${deck.id}/turn`, { prompt: "again" })).status).toBe(409);
 
@@ -137,7 +138,14 @@ describe("presentations", () => {
     const got = await seen;
     expect(got[0]?.event).toBe("session");
     expect(got.at(-1)).toMatchObject({ event: "deck", data: { state: { working: null } } });
-    await new Promise((r) => setTimeout(r, 100));
+    await eventually(() => {
+      try {
+        process.kill(pid, 0);
+        return null;
+      } catch {
+        return true;
+      }
+    }, "the worker process to end");
     expect(() => process.kill(pid, 0)).toThrow();
     expect((await json(await call("POST", `/api/presentations/${deck.id}/stop`))).stopped).toBe(false);
     expect((await json(await call("GET", "/api/presentations"))).working).toEqual({});

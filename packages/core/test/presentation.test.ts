@@ -35,7 +35,7 @@ import {
   listConversations,
 } from "../src";
 import { answer, fakeClaude } from "./fake-claude";
-import { cleanupTempDirs, tempDir } from "./helpers";
+import { cleanupTempDirs, eventually, tempDir } from "./helpers";
 
 cleanupTempDirs();
 
@@ -464,12 +464,18 @@ describe("PresentationService", () => {
     const deck = await service.create({ company: "Acme" });
     await writeFile(path.join(fake.dir, "slow"), "");
     const run = await service.turn(deck.id, {});
-    await new Promise((r) => setTimeout(r, 300));
-    const pid = Number((await readFile(path.join(fake.dir, "pid"), "utf8")).trim());
+    const pid = await eventually(async () => Number((await readFile(path.join(fake.dir, "pid"), "utf8")).trim()) || null, "the worker to write its pid");
     expect(() => process.kill(pid, 0)).not.toThrow();
     service.stopAll();
     await drain(run);
-    await new Promise((r) => setTimeout(r, 100));
+    await eventually(() => {
+      try {
+        process.kill(pid, 0);
+        return null;
+      } catch {
+        return true;
+      }
+    }, "the worker process to end");
     expect(() => process.kill(pid, 0)).toThrow();
     expect(service.workingNow()).toEqual({});
   });
