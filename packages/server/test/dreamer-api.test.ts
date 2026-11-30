@@ -144,11 +144,11 @@ describe("dreamer", () => {
 
   it("promotes to a work item once, and answers 200 with the same item the second time", async () => {
     const { dream } = await newDream();
-    const body = { project: "acme", title: "Invoice triage", idea: "Sort invoices", start: true };
+    const body = { project: "acme", title: "Invoice triage", idea: "Sort invoices", skills: ["tdd"], start: true };
     const res = await call("POST", `/api/dreams/${dream.id}/promote`, body);
     expect(res.status).toBe(201);
     expect(await json(res)).toMatchObject({ item: "w-0000abcd", project: "acme", created: true, start_error: null });
-    expect(created).toEqual([{ project: "acme", title: "Invoice triage", idea: "Sort invoices" }]);
+    expect(created).toEqual([{ project: "acme", title: "Invoice triage", idea: "Sort invoices", skills: ["tdd"] }]);
     expect(started).toEqual(["w-0000abcd"]);
     const again = await call("POST", `/api/dreams/${dream.id}/promote`, body);
     expect(again.status).toBe(200);

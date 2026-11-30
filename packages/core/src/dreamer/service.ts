@@ -249,10 +249,10 @@ export class DreamerService {
     if (this.starting.has(id)) throw new FactoryError("chat-busy", "This dream is still answering");
     const parsed = PromoteSchema.safeParse(input);
     if (!parsed.success) throw new FactoryError("dream-invalid", parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join(", "));
-    const { project, title, idea, start } = parsed.data;
+    const { project, title, idea, skills, start } = parsed.data;
     this.starting.add(id);
     try {
-      const view = await pipeline.create({ project, title, idea });
+      const view = await pipeline.create({ project, title, idea, ...(skills.length > 0 ? { skills: [...new Set(skills)] } : {}) });
       const promoted = { ...dream, promoted: { item: view.item.id, project, at: new Date().toISOString() }, updated_at: new Date().toISOString() };
       await saveDream(home, promoted);
       let startError: string | null = null;
