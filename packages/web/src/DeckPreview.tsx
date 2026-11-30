@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { type Applied, BrandEditor } from "./BrandEditor";
 import { DeckReview } from "./DeckReview";
 import { DocumentPicker } from "./DocumentPicker";
-import { PlanView } from "./PlanView";
+import { SlidePlanView } from "./SlidePlanView";
 import { type TurnBody, type BrandDraft, EMPTY_DRAFT, draftIsEmpty, extOf, filePath, previewsFor } from "./presentation-ui";
 import { useBlobUrl } from "./useBlobUrl";
 
@@ -100,7 +100,7 @@ export function DeckPreview({ deck, state, focus, busy = false, onApplied, onReq
           }}
         />
       ) : shown === "plan" ? (
-        <PlanView deck={deck} busy={busy} onGate={(body, shown) => onGate?.(body, shown)} onSaved={(r) => onDeckChanged?.(r)} />
+        <SlidePlanView deck={deck} busy={busy} onGate={(body, shown) => onGate?.(body, shown)} onSaved={(r) => onDeckChanged?.(r)} />
       ) : shown === "review" ? (
         <DeckReview deckId={deckId} versions={reviewable} initialPath={reviewAt} {...(onRequestChange ? { onRequestChange } : {})} />
       ) : file ? (

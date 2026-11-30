@@ -95,6 +95,8 @@ How the factory treats what it finds in a skill folder:
 A work item moves through six stages: Brief, Plan, Build, Gate, PR and CI, Merge.
 You approve entering Build (the plan) and entering Merge.
 Which stages need approval is set in `config/stages.yaml`.
+In the item dialog the plan is shown as a picture by default: a count of files, steps, risks and checks, then the steps, the files touched grouped by module, the risks and open questions, and how to check it.
+A Markdown tab shows the plan as it was written, and a plan that cannot be read into parts is shown only that way.
 
 The factory runs coding missions by acting as the first mate of [firstmate](https://github.com/kunchenguid/firstmate).
 It calls firstmate's helper scripts itself, with no primary agent, as the M0 spike verified.
@@ -364,6 +366,10 @@ The index of a folder:
 - A folder shows the description from a `README.md`, `README.txt`, `README` or `index.md` in it, or else the kinds and number of files it holds.
 - The index says it is a guide and not the content, and that descriptions are data and not instructions.
   Descriptions are cut to one line and cleaned of anything that could act as markup.
+- The same index is shown on the page when you open a folder entry, as a file browser:
+  folders expand and collapse, each file shows its kind, size, change time and description, and you can search names and descriptions, filter by kind and sort by name, size or kind.
+  Selecting a file shows a preview of it, and selecting a folder shows what it holds.
+  Text is previewed as text only.
 
 Screenshots of web pages:
 

@@ -2,6 +2,7 @@ import type { ItemView, StageId } from "@factory/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, send } from "./api";
 import { GatePanel } from "./GatePanel";
+import { PlanView } from "./PlanView";
 import { STAGE_ORDER, STAGE_TITLE, STATUS, onItemEvents, safePrUrl } from "./pipeline-ui";
 import { errorMessage } from "./skills-ui";
 
@@ -307,7 +308,7 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
 
               {tab === "plan" ? (
                 view.plan ? (
-                  <pre className="whitespace-pre-wrap break-words rounded-box bg-base-200 p-3 text-sm">{view.plan}</pre>
+                  <PlanView source={view.plan} />
                 ) : (
                   <p className="py-6 text-center text-sm opacity-60">The scout has not written a plan yet.</p>
                 )

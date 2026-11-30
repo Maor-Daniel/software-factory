@@ -1,3 +1,4 @@
+export * from "./catalog";
 export * from "./describe";
 export * from "./files";
 export * from "./guard";

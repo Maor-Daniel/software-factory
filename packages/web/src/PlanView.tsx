@@ -1,218 +1,206 @@
-import type { DeckMeta, DeckState, Plan, PlanSlide } from "@factory/core";
-import { useCallback, useEffect, useState } from "react";
-import { api, send } from "./api";
-import { editsFor, moveWithinStation, planChanged, planStats, sourceLabel, sourceState, stationsOf, toggleIncluded } from "./plan-ui";
-import type { TurnBody } from "./presentation-ui";
-import { errorMessage } from "./skills-ui";
+import { useMemo, useState } from "react";
+import { Markdown } from "./MarkdownView";
+import { type ParsedPlan, type PlanItem, type RiskLevel, groupFiles, parsePlan } from "./plan-ui";
 
-interface Props {
-  deck: DeckMeta;
-  busy?: boolean;
-  /** Approve, or ask for changes, as the next turn. The same gate buttons the brand book and the template have. */
-  onGate(body: TurnBody, shown: string): void;
-  onSaved?(result: { deck: DeckMeta; state: DeckState }): void;
-}
+const RISK_BADGE: Record<RiskLevel | "note", { text: string; cls: string }> = {
+  high: { text: "High", cls: "badge-soft badge-error" },
+  medium: { text: "Medium", cls: "badge-soft badge-warning" },
+  low: { text: "Low", cls: "badge-soft badge-info" },
+  note: { text: "Note", cls: "badge-ghost" },
+};
 
-interface Loaded {
-  plan: Plan | null;
-  problem: string | null;
-  approved: boolean;
-}
-
-/**
- * The deck's slide plan as a journey: each chapter is a station, each slide a card on the way, with where its facts come from. The person can
- * move slides inside a station and leave some out, then approve it or ask for changes. The plan is the worker's file and is not trusted: it
- * is validated on the server, and only the order and which slides are in can be changed from here.
- */
-export function PlanView({ deck, busy = false, onGate, onSaved }: Props) {
-  const base = `/api/presentations/${encodeURIComponent(deck.id)}/plan`;
-  const [loaded, setLoaded] = useState<Loaded | null>(null);
-  const [slides, setSlides] = useState<PlanSlide[]>([]);
-  const [problem, setProblem] = useState<string | null>(null);
-  const [changing, setChanging] = useState(false);
-  const [changes, setChanges] = useState("");
-  const [saving, setSaving] = useState(false);
-  const picks = deck.documents ?? [];
-
-  const load = useCallback(
-    async (signal?: AbortSignal) => {
-      try {
-        const got = await api<Loaded>(base, signal);
-        setLoaded(got);
-        setSlides(got.plan?.slides ?? []);
-        setProblem(null);
-      } catch (err) {
-        if (!signal?.aborted) setProblem(errorMessage(err));
-      }
-    },
-    [base],
-  );
-  // The plan is read again when the deck changes under it: the worker may have written a new one.
-  useEffect(() => {
-    const controller = new AbortController();
-    void load(controller.signal);
-    return () => controller.abort();
-  }, [load, deck.updated_at]);
-
-  if (loaded === null) return problem ? <div role="alert" className="alert alert-error text-sm">{problem}</div> : <p className="py-6 text-center text-sm opacity-60">Loading the plan...</p>;
-  if (loaded.plan === null)
-    return (
-      <p className="rounded-box border border-dashed border-base-300 p-6 text-center text-sm opacity-70">
-        {loaded.problem ?? "There is no slide plan yet. The worker writes it after the template is approved, and it appears here."}
-      </p>
-    );
-
-  const saved = loaded.plan;
-  const dirty = planChanged(saved, slides);
-  const stats = planStats(slides, picks);
-  const locked = loaded.approved || busy;
-  const stations = stationsOf(slides);
-
-  async function persist(): Promise<boolean> {
-    if (!dirty) return true;
-    setSaving(true);
-    try {
-      const res = await send<{ deck: DeckMeta; state: DeckState; plan: Plan }>("PUT", base, editsFor(slides));
-      setLoaded({ plan: res.plan, problem: null, approved: false });
-      onSaved?.({ deck: res.deck, state: res.state });
-      return true;
-    } catch (err) {
-      setProblem(errorMessage(err));
-      return false;
-    } finally {
-      setSaving(false);
-    }
-  }
-
+/** Text from the plan, shown as the Markdown it was written in. Nothing in it becomes HTML. */
+function Inline({ text }: { text: string }) {
   return (
-    <section className="space-y-3" aria-label="Slide plan">
-      <div className="flex flex-wrap items-center gap-2 text-sm">
-        <span className="badge badge-primary badge-soft">{stats.included} of {stats.total} slides in</span>
-        {stats.unsourced > 0 ? <span className="badge badge-error badge-soft">{stats.unsourced} with no source</span> : null}
-        {stats.missing > 0 ? <span className="badge badge-warning badge-soft">{stats.missing} use a document you did not choose</span> : null}
-        {loaded.approved ? <span className="badge badge-success">Approved</span> : null}
-        {dirty ? <span className="badge badge-info badge-soft">Unsaved changes</span> : null}
-      </div>
-      {problem ? <div role="alert" className="alert alert-error text-sm">{problem}</div> : null}
+    <div className="min-w-0 space-y-1 break-words [&>p]:m-0">
+      <Markdown source={text} />
+    </div>
+  );
+}
 
-      <ol className="grid gap-x-4 gap-y-5 sm:grid-cols-2" aria-label="Chapters of the deck">
-        {stations.map((station, n) => (
-          <li key={`${station.name}:${n}`} className="min-w-0">
-            <div className="relative mb-2 flex items-center gap-2" aria-hidden="true">
-              <span className="grid size-6 shrink-0 place-items-center rounded-full bg-primary text-xs font-bold text-primary-content">{n + 1}</span>
-              <span className="h-0.5 flex-1 rounded bg-primary/30" />
-            </div>
-            <h3 className="mb-2 text-sm font-semibold" dir="auto">
-              {station.name || "Not placed in a chapter"}
-            </h3>
-            <ul className="space-y-2">
-              {station.slides.map(({ slide, index }) => (
-                <li key={slide.id} className={`rounded-box border p-2 text-sm ${slide.included ? "border-base-300 bg-base-100" : "border-dashed border-base-300 bg-base-200/60 opacity-60"}`}>
-                  <div className="flex items-start gap-2">
-                    <span className="font-mono text-xs opacity-60">{index + 1}</span>
-                    <div className="min-w-0 flex-1">
-                      <p className={`break-words font-medium ${slide.included ? "" : "line-through"}`} dir="auto">
-                        {slide.title}
-                      </p>
-                      <p className="text-xs opacity-60">
-                        <span className="font-mono">{slide.id}</span> - {slide.type}
-                      </p>
-                    </div>
-                  </div>
-                  <ul className="mt-1 flex flex-wrap gap-1" aria-label={`Sources of ${slide.title}`}>
-                    {slide.sources.length === 0 ? <li className="badge badge-error badge-soft badge-sm">No source</li> : null}
-                    {slide.sources.map((s) => {
-                      const state = sourceState(s, picks);
-                      return (
-                        <li key={s} title={s} className={`badge badge-sm max-w-full ${state === "document" ? "badge-success badge-soft" : state === "missing" ? "badge-warning badge-soft" : "badge-ghost"}`}>
-                          <span className="truncate" dir="auto">
-                            {sourceLabel(s)}
-                          </span>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                  {!loaded.approved ? (
-                    <div className="mt-2 flex items-center gap-1">
-                      <button type="button" className="btn btn-xs btn-ghost" disabled={locked} aria-label={`Move ${slide.title} up`} onClick={() => setSlides((s) => moveWithinStation(s, slide.id, -1))}>
-                        Up
-                      </button>
-                      <button type="button" className="btn btn-xs btn-ghost" disabled={locked} aria-label={`Move ${slide.title} down`} onClick={() => setSlides((s) => moveWithinStation(s, slide.id, 1))}>
-                        Down
-                      </button>
-                      <label className="ml-auto flex items-center gap-1 text-xs">
-                        <input type="checkbox" className="toggle toggle-xs" disabled={locked} checked={slide.included} aria-label={`Keep ${slide.title} in the deck`} onChange={() => setSlides((s) => toggleIncluded(s, slide.id))} />
-                        In
-                      </label>
-                    </div>
-                  ) : null}
-                </li>
-              ))}
-            </ul>
-          </li>
-        ))}
-      </ol>
+function Section({ title, count, children }: { title: string; count?: number; children: React.ReactNode }) {
+  return (
+    <section className="space-y-2" aria-label={title}>
+      <h3 className="flex items-baseline gap-2 text-sm font-semibold">
+        {title}
+        {count !== undefined ? <span className="text-xs font-normal opacity-60">{count}</span> : null}
+      </h3>
+      {children}
+    </section>
+  );
+}
 
-      <p className="flex flex-wrap gap-x-4 gap-y-1 text-xs opacity-70" aria-label="Legend">
-        <span className="flex items-center gap-1"><span className="inline-block size-2.5 rounded-sm bg-success/50" aria-hidden="true" />a document you chose</span>
-        <span className="flex items-center gap-1"><span className="inline-block size-2.5 rounded-sm bg-warning/60" aria-hidden="true" />a document you did not choose</span>
-        <span className="flex items-center gap-1"><span className="inline-block size-2.5 rounded-sm bg-base-300" aria-hidden="true" />a note: from you or the worker</span>
-        <span className="flex items-center gap-1"><span className="inline-block size-2.5 rounded-sm bg-error/50" aria-hidden="true" />no source given</span>
-      </p>
-
-      {!loaded.approved ? (
-        <div className="space-y-2 rounded-box border border-primary/40 bg-primary/5 p-3">
-          <p className="text-sm font-medium">Is this the deck you want?</p>
-          {changing ? (
-            <textarea className="textarea w-full" dir="auto" rows={3} aria-label="What should change in the plan?" placeholder="What should change in the plan?" value={changes} onChange={(e) => setChanges(e.target.value)} />
-          ) : null}
-          <div className="flex flex-wrap gap-2">
-            {changing ? (
-              <>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-primary"
-                  disabled={locked || saving || changes.trim() === ""}
-                  onClick={async () => {
-                    if (await persist()) onGate({ changes: "plan", prompt: changes.trim() }, changes.trim());
-                  }}
-                >
-                  Send changes
-                </button>
-                <button type="button" className="btn btn-sm" onClick={() => setChanging(false)}>
-                  Back
-                </button>
-              </>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-primary"
-                  disabled={locked || saving}
-                  onClick={async () => {
-                    if (await persist()) onGate({ approve: "plan" }, "Approved");
-                  }}
-                >
-                  {dirty ? "Save and approve the plan" : "Approve the plan"}
-                </button>
-                <button type="button" className="btn btn-sm" disabled={locked} onClick={() => setChanging(true)}>
-                  Request changes
-                </button>
-                {dirty ? (
-                  <>
-                    <button type="button" className="btn btn-sm btn-ghost" disabled={saving || locked} onClick={() => void persist()}>
-                      Save
-                    </button>
-                    <button type="button" className="btn btn-sm btn-ghost" disabled={saving} onClick={() => setSlides(saved.slides)}>
-                      Undo
-                    </button>
-                  </>
-                ) : null}
-              </>
-            )}
+function Steps({ steps }: { steps: PlanItem[] }) {
+  return (
+    <ol className="space-y-0">
+      {steps.map((s, i) => (
+        <li key={i} className="relative flex gap-3 pb-4 last:pb-0">
+          {i < steps.length - 1 ? <span aria-hidden="true" className="absolute left-3 top-7 bottom-0 w-px bg-base-300" /> : null}
+          <span aria-hidden="true" className="z-[1] flex size-6 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-content">
+            {i + 1}
+          </span>
+          <div className="min-w-0 flex-1 space-y-1 pt-0.5 text-sm">
+            <Inline text={s.text} />
+            {s.details.length > 0 ? (
+              <ul className="space-y-0.5 text-xs opacity-75">
+                {s.details.map((d, j) => (
+                  <li key={j}>
+                    <Inline text={d} />
+                  </li>
+                ))}
+              </ul>
+            ) : null}
           </div>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function Checklist({ items }: { items: PlanItem[] }) {
+  const [done, setDone] = useState<ReadonlySet<number>>(new Set());
+  return (
+    <ul className="space-y-1">
+      {items.map((t, i) => (
+        <li key={i}>
+          <label className="flex cursor-pointer items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="checkbox checkbox-xs mt-1"
+              checked={done.has(i)}
+              onChange={() =>
+                setDone((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(i)) next.delete(i);
+                  else next.add(i);
+                  return next;
+                })
+              }
+            />
+            <span className={`min-w-0 break-words ${done.has(i) ? "line-through opacity-60" : ""}`}>{t.text}</span>
+          </label>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** A plan as a picture: the order of the work, the files it touches by module, what could go wrong, and what to check. */
+export function VisualPlan({ plan }: { plan: ParsedPlan }) {
+  const files = useMemo(() => groupFiles(plan.files), [plan.files]);
+  const steps = plan.groups.reduce((n, g) => n + g.steps.length, 0);
+  const stats = [
+    { n: plan.files.length, label: "files" },
+    { n: steps, label: "steps" },
+    { n: plan.risks.length, label: "risks" },
+    { n: plan.tests.length, label: "checks" },
+  ].filter((s) => s.n > 0);
+  return (
+    <div className="space-y-5">
+      {plan.title ? <h2 className="break-words text-base font-semibold">{plan.title}</h2> : null}
+      {stats.length > 0 ? (
+        <div className="stats stats-vertical w-full border border-base-300 sm:stats-horizontal" aria-label="Plan at a glance">
+          {stats.map((s) => (
+            <div key={s.label} className="stat px-4 py-2">
+              <div className="stat-value text-xl">{s.n}</div>
+              <div className="stat-title text-xs">{s.label}</div>
+            </div>
+          ))}
         </div>
       ) : null}
-    </section>
+
+      {plan.groups.map((g, i) => (
+        <Section key={i} title={g.title} count={g.steps.length}>
+          <Steps steps={g.steps} />
+        </Section>
+      ))}
+
+      {files.length > 0 ? (
+        <Section title="Files touched" count={plan.files.length}>
+          <div className="space-y-3">
+            {files.map((g) => (
+              <div key={g.module} className="space-y-1">
+                <div className="text-xs font-medium opacity-60">{g.module || "Top level"}</div>
+                <ul className="grid gap-2 sm:grid-cols-2">
+                  {g.files.map((f, i) => (
+                    <li key={i} className="min-w-0 rounded-box border border-base-300 bg-base-200 px-3 py-2">
+                      {f.path ? <code className="break-all font-mono text-xs">{g.module && f.path.startsWith(`${g.module}/`) ? f.path.slice(g.module.length + 1) : f.path}</code> : null}
+                      {f.note ? <p className="break-words text-xs opacity-75">{f.note}</p> : null}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        </Section>
+      ) : null}
+
+      {plan.risks.length > 0 ? (
+        <Section title="Risks and open questions" count={plan.risks.length}>
+          <ul className="space-y-2">
+            {plan.risks.map((r, i) => {
+              const b = RISK_BADGE[r.level ?? "note"];
+              return (
+                <li key={i} className="flex items-start gap-2 text-sm">
+                  <span className={`badge badge-sm mt-0.5 shrink-0 ${b.cls}`}>{b.text}</span>
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <Inline text={r.text} />
+                    {r.details.map((d, j) => (
+                      <div key={j} className="text-xs opacity-75">
+                        <Inline text={d} />
+                      </div>
+                    ))}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </Section>
+      ) : null}
+
+      {plan.tests.length > 0 ? (
+        <Section title="How to check it" count={plan.tests.length}>
+          <Checklist items={plan.tests} />
+        </Section>
+      ) : null}
+
+      {plan.other.map((o, i) =>
+        o.body ? (
+          <Section key={i} title={o.heading || "Notes"}>
+            <div className="space-y-2 text-sm">
+              <Markdown source={o.body} />
+            </div>
+          </Section>
+        ) : null,
+      )}
+    </div>
+  );
+}
+
+/** The plan of an item, as a picture or as the Markdown it was written in. A plan that cannot be read into parts is only shown as Markdown. */
+export function PlanView({ source }: { source: string }) {
+  const plan = useMemo(() => parsePlan(source), [source]);
+  const [mode, setMode] = useState<"visual" | "markdown">("visual");
+  const visual = plan !== null && mode === "visual";
+  return (
+    <div className="space-y-3">
+      {plan ? (
+        <div role="tablist" className="tabs tabs-box tabs-sm w-fit" aria-label="Plan view">
+          <button type="button" role="tab" aria-selected={mode === "visual"} className={`tab ${mode === "visual" ? "tab-active" : ""}`} onClick={() => setMode("visual")}>
+            Visual
+          </button>
+          <button type="button" role="tab" aria-selected={mode === "markdown"} className={`tab ${mode === "markdown" ? "tab-active" : ""}`} onClick={() => setMode("markdown")}>
+            Markdown
+          </button>
+        </div>
+      ) : null}
+      {visual && plan ? (
+        <VisualPlan plan={plan} />
+      ) : (
+        <div className="space-y-2 rounded-box bg-base-200 p-3 text-sm">
+          <Markdown source={source} />
+        </div>
+      )}
+    </div>
   );
 }
