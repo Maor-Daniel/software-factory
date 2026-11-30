@@ -177,6 +177,35 @@ export const ReferenceSchema = z
   .refine((r) => r.url !== undefined || r.file !== undefined || r.tree === true, "a reference needs a url, a file or to be a folder");
 export type Reference = z.infer<typeof ReferenceSchema>;
 
+const TreeKindSchema = z.enum(["image", "pdf", "video", "text", "table", "json"]);
+
+/** The files of a folder entry as a person browses them: what the server sends, and what the web app can rely on. */
+export const FileCatalogSchema = z.object({
+  truncated: z.boolean(),
+  files: z.array(
+    z.object({
+      path: safeRelativePath,
+      name: z.string().min(1),
+      kind: TreeKindSchema,
+      bytes: z.number().int().nonnegative(),
+      mtime: z.number().int().nonnegative(),
+      description: z.string(),
+    }),
+  ),
+  folders: z.array(
+    z.object({
+      path: safeRelativePath,
+      name: z.string().min(1),
+      summary: z.string(),
+      kinds: z.partialRecord(TreeKindSchema, z.number().int().positive()),
+      count: z.number().int().nonnegative(),
+      bytes: z.number().int().nonnegative(),
+    }),
+  ),
+  count: z.number().int().nonnegative(),
+  bytes: z.number().int().nonnegative(),
+});
+
 // ---- ledger/events.jsonl ----------------------------------------------------
 
 export const LedgerEventSchema = z.object({

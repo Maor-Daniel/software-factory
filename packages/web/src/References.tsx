@@ -254,8 +254,8 @@ function Card({ r, uses, bust, onFiles, onEdit, onDelete, onTag, onError }: { r:
               Open page
             </a>
           ) : r.tree ? (
-            <button type="button" className="btn btn-xs" onClick={onFiles}>
-              Files
+            <button type="button" className="btn btn-xs" onClick={onFiles} title="Browse the files and see what each one is about">
+              Browse files
             </button>
           ) : r.file ? (
             <button type="button" className="btn btn-xs" onClick={() => void openReferenceFile(r).catch((err) => onError(errorMessage(err)))}>

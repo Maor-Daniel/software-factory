@@ -17,8 +17,8 @@ export const UI_CSP = [
   "base-uri 'none'",
   "form-action 'self'",
   "frame-ancestors 'none'",
-  // Only a presentation preview is framed: a blob made from a file fetched with the token, inside a sandbox with no scripts.
-  "frame-src blob:",
+  // Only a presentation preview is framed: a deck page of ours, reached with a short-lived ticket, inside a sandbox with no origin.
+  "frame-src 'self' blob:",
 ].join("; ");
 
 /**

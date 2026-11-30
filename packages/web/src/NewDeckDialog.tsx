@@ -17,6 +17,7 @@ export function NewDeckDialog({ onClose, onCreated }: Props) {
   const [company, setCompany] = useState("");
   const [website, setWebsite] = useState("");
   const [meeting, setMeeting] = useState("");
+  const [topic, setTopic] = useState("");
   const [date, setDate] = useState("");
   const [language, setLanguage] = useState<"he" | "en">("he");
   const [busy, setBusy] = useState(false);
@@ -32,7 +33,7 @@ export function NewDeckDialog({ onClose, onCreated }: Props) {
     setBusy(true);
     setError(null);
     try {
-      const { deck } = await send<{ deck: DeckMeta }>("POST", "/api/presentations", { company, website, meeting, date, language });
+      const { deck } = await send<{ deck: DeckMeta }>("POST", "/api/presentations", { company, website, meeting, topic, date, language });
       onCreated(deck);
       ref.current?.close();
     } catch (err) {
@@ -67,6 +68,11 @@ export function NewDeckDialog({ onClose, onCreated }: Props) {
         <label className="form-control block">
           <span className="label-text text-sm font-medium">Website</span>
           <input className="input w-full" dir="ltr" inputMode="url" placeholder="https://" value={website} onChange={(e) => setWebsite(e.target.value)} />
+        </label>
+        <label className="form-control block">
+          <span className="label-text text-sm font-medium">Topic (optional)</span>
+          <input className="input w-full" dir="auto" maxLength={200} placeholder="What the deck is about, in a few words" value={topic} onChange={(e) => setTopic(e.target.value)} />
+          <span className="label-text-alt opacity-70">Documents from your library are suggested by this topic.</span>
         </label>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="form-control block">

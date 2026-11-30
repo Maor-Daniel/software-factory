@@ -1,21 +1,13 @@
-import type { Reference } from "@factory/core";
+import type { FileCatalog, Reference } from "@factory/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, send, sendForm } from "./api";
+import { FilesBrowser } from "./FilesBrowser";
 import { errorMessage, formatBytes } from "./skills-ui";
 
-interface Folder {
-  path: string;
-  name: string;
-  files: { path: string; name: string; bytes: number; kind: string }[];
-  folders: Folder[];
-  count: number;
-  bytes: number;
-}
-
 interface TreeData {
-  tree: Folder;
   truncated: boolean;
   index: string;
+  catalog: FileCatalog;
 }
 
 const ACCEPT = ".md,.txt,.csv,.tsv,.json,.png,.jpg,.jpeg,.gif,.webp,.pdf,.mp4,.webm";
@@ -90,38 +82,7 @@ export function NewFolderDialog({ onClose, onSaved }: { onClose(): void; onSaved
   );
 }
 
-function FolderRows({ folder, depth, onRemove, busy }: { folder: Folder; depth: number; onRemove(path: string): void; busy: boolean }) {
-  return (
-    <>
-      {folder.folders.map((f) => (
-        <li key={f.path}>
-          <div className="flex items-center gap-2 py-1 text-sm font-medium" style={{ paddingLeft: depth * 16 }}>
-            <span aria-hidden="true">▸</span>
-            <span className="min-w-0 break-all">{f.name}/</span>
-            <span className="text-xs font-normal opacity-60">
-              {f.count} {f.count === 1 ? "file" : "files"}, {formatBytes(f.bytes)}
-            </span>
-          </div>
-          <ul>
-            <FolderRows folder={f} depth={depth + 1} onRemove={onRemove} busy={busy} />
-          </ul>
-        </li>
-      ))}
-      {folder.files.map((f) => (
-        <li key={f.path} className="flex items-center gap-2 py-1 text-sm" style={{ paddingLeft: depth * 16 }}>
-          <span className="min-w-0 flex-1 break-all">{f.name}</span>
-          <span className="badge badge-xs badge-ghost">{f.kind}</span>
-          <span className="w-16 text-right text-xs opacity-60">{formatBytes(f.bytes)}</span>
-          <button type="button" className="btn btn-xs btn-ghost text-error" disabled={busy} aria-label={`Remove ${f.path}`} onClick={() => onRemove(f.path)}>
-            Remove
-          </button>
-        </li>
-      ))}
-    </>
-  );
-}
-
-/** The files of a folder entry, upload by path, removal, and a read-only view of the index a worker is handed for it. */
+/** The files of a folder entry: browse them and see what each is about, upload by path, remove, and read the index a worker is handed for them. */
 export function FolderDialog({ r, onClose, onChanged }: { r: Reference; onClose(): void; onChanged(): void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [data, setData] = useState<TreeData | null>(null);
@@ -129,6 +90,7 @@ export function FolderDialog({ r, onClose, onChanged }: { r: Reference; onClose(
   const [where, setWhere] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<"browse" | "worker">("browse");
 
   const load = useCallback(async () => {
     try {
@@ -181,7 +143,7 @@ export function FolderDialog({ r, onClose, onChanged }: { r: Reference; onClose(
 
   return (
     <dialog ref={dialog} className="modal" aria-labelledby="folder-title" onClose={onClose}>
-      <div className="modal-box w-11/12 max-w-3xl space-y-4">
+      <div className="modal-box w-11/12 max-w-5xl space-y-4">
         <h2 id="folder-title" className="break-words text-lg font-bold">
           {r.title}
         </h2>
@@ -220,26 +182,30 @@ export function FolderDialog({ r, onClose, onChanged }: { r: Reference; onClose(
         ) : null}
 
         <section aria-label="Files">
-          <h3 className="mb-1 text-sm font-semibold">Files{data ? ` (${data.tree.count}, ${formatBytes(data.tree.bytes)})` : ""}</h3>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold">Files{data ? ` (${data.catalog.count}, ${formatBytes(data.catalog.bytes)})` : ""}</h3>
+            <div role="tablist" className="tabs tabs-box tabs-sm">
+              <button type="button" role="tab" aria-selected={tab === "browse"} className={`tab ${tab === "browse" ? "tab-active" : ""}`} onClick={() => setTab("browse")}>
+                Browse
+              </button>
+              <button type="button" role="tab" aria-selected={tab === "worker"} className={`tab ${tab === "worker" ? "tab-active" : ""}`} onClick={() => setTab("worker")}>
+                What the worker is told
+              </button>
+            </div>
+          </div>
           {data ? (
-            data.tree.count === 0 ? (
-              <p className="py-3 text-sm opacity-60">No files yet.</p>
+            tab === "browse" ? (
+              <FilesBrowser refId={r.id} catalog={data.catalog} onRemove={(p) => void remove(p)} busy={busy} />
             ) : (
-              <ul className="max-h-60 overflow-y-auto rounded-box bg-base-200 p-2">
-                <FolderRows folder={data.tree} depth={0} onRemove={(p) => void remove(p)} busy={busy} />
-              </ul>
+              <>
+                <p className="mb-1 text-xs opacity-60">The same descriptions, as the short index a worker is handed. It is a guide, not the content of the files.</p>
+                <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-box bg-base-200 p-2 text-xs">{data.index}</pre>
+              </>
             )
           ) : (
             <span className="loading loading-spinner loading-sm opacity-40" />
           )}
         </section>
-
-        {data ? (
-          <section aria-label="What the worker sees">
-            <h3 className="mb-1 text-sm font-semibold">What the worker is told</h3>
-            <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-box bg-base-200 p-2 text-xs">{data.index}</pre>
-          </section>
-        ) : null}
 
         <div className="modal-action">
           <form method="dialog">

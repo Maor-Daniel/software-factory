@@ -1036,7 +1036,7 @@ A worker with no tool that reads, writes or runs needs no hook, so `settingsJson
 It also ends a message with a `dream` block (JSON: `topic`, `coverage`, `brief`, `feasibility`, `ready`) before the `ask` block.
 That contract is read after the last word and checked by `applyDream`, and is not repaired when it is wrong.
 
-The `ask` block is the one contract the model keeps: a fenced block named `ask` at the end of a message, with one JSON object of type `single`, `multi`, `text` or `approve` (fixtures are in `packages/core/test/presentation.test.ts`).
+The `ask` block is the one contract the model keeps: a fenced block named `ask` at the end of a message, with one JSON object of type `single`, `multi`, `text`, `approve` or `documents` (fixtures are in `packages/core/test/presentation.test.ts`).
 
 ## 11. A hook that waits for a person (`PreToolUse`, checked 2026-11-30 on Claude Code in `-p` mode)
 

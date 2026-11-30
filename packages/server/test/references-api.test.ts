@@ -267,6 +267,9 @@ describe("references API", () => {
       expect(tree.json.tree.count).toBe(1);
       expect(tree.json.index).toContain("a/b/spec.md | text |");
       expect(tree.json.index).toContain("The spec");
+      expect(tree.json.catalog.files).toEqual([expect.objectContaining({ path: "a/b/spec.md", kind: "text", description: "The spec" })]);
+      expect(tree.json.catalog.folders.map((f: { path: string }) => f.path)).toEqual(["a", "a/b"]);
+      expect(tree.json.catalog.truncated).toBe(false);
       const got = await app.request(`/api/references/${id}/files?path=a/b/spec.md`, { headers: headers() });
       expect(got.status).toBe(200);
       expect(got.headers.get("x-content-type-options")).toBe("nosniff");

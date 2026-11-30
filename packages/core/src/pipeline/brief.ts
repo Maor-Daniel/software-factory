@@ -140,6 +140,7 @@ export function buildBrief(input: BriefInput): { taskText: string; specText: str
         "### What to deliver",
         "Investigate the codebase and write an implementation plan as your report. Do not change any code.",
         "Cover: which files and modules are affected, the approach in order, risks and open questions, and how to test it.",
+        "Give the report these headings where they apply, so it can be shown as a picture: `## Affected files` (one file per bullet, the path in backticks), `## Approach` (numbered steps), `## Risks` (one per bullet, starting with High, Medium or Low where it fits) and `## Testing` (one check per bullet).",
       ].join("\n") + "\n",
     );
     if (input.revision) {

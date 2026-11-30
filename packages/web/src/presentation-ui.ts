@@ -4,6 +4,7 @@ export const STAGES: { id: DeckStage; label: string; hint: string }[] = [
   { id: "company", label: "Company", hint: "Who the deck is for" },
   { id: "brand", label: "Brand book", hint: "Colours, fonts and logo from the site" },
   { id: "template", label: "Template", hint: "The full deck, in the brand" },
+  { id: "plan", label: "Slide plan", hint: "The slides in order, with their sources" },
   { id: "content", label: "Content rounds", hint: "Slide by slide, with checks" },
 ];
 
@@ -91,6 +92,8 @@ export function deckFacts(deck: DeckMeta, state: DeckState): { label: string; va
     { label: "Language", value: deck.language === "he" ? "Hebrew" : "English" },
     { label: "Brand book", value: deck.brand_approved ? "Approved" : "Waiting for your approval" },
     { label: "Template", value: deck.template_approved ? "Approved" : "Not approved yet" },
+    ...(deck.plan_approved === undefined ? [] : [{ label: "Slide plan", value: deck.plan_approved ? "Approved" : "Waiting for your approval" }]),
+    { label: "Documents", value: (deck.documents?.length ?? 0) === 0 ? "None chosen" : `${deck.documents?.length} chosen` },
     { label: "Version", value: latest ? (/deck-(v[\d.]+)\.html$/.exec(latest)?.[1] ?? latest) : "None yet" },
   ];
 }
@@ -294,4 +297,80 @@ export function workingLine(activity: string | null, label: (tool: string) => st
 /** The decks the list says are working, by id. */
 export function workingIds(working: Record<string, unknown> | undefined): string[] {
   return Object.keys(working ?? {});
+}
+
+export interface ReviewSlide {
+  id: string;
+  title: string;
+}
+
+export interface ReviewState {
+  index: number;
+  total: number;
+  grid: boolean;
+  flat: boolean;
+  /** Present on the first message and when the frame is asked to say hello again. */
+  slides?: ReviewSlide[];
+}
+
+const clean = (v: unknown, max: number): string => (typeof v === "string" ? v.slice(0, max) : "");
+
+/**
+ * What the deck frame says, checked. The frame runs the worker's own page, so a message from it is data and nothing more: anything that
+ * is not exactly the shape the bridge sends is dropped, and the counts and texts are bounded.
+ */
+export function parseDeckMessage(data: unknown): ReviewState | null {
+  if (typeof data !== "object" || data === null) return null;
+  const m = data as Record<string, unknown>;
+  if (m.factory !== "deck") return null;
+  const total = m.total;
+  const index = m.index;
+  if (typeof total !== "number" || typeof index !== "number" || !Number.isInteger(total) || !Number.isInteger(index) || total < 0 || total > 500 || index < 0) return null;
+  const out: ReviewState = { index: total === 0 ? 0 : Math.min(index, total - 1), total, grid: m.grid === true, flat: m.flat === true };
+  if (Array.isArray(m.slides)) {
+    out.slides = m.slides.slice(0, 500).map((s, k) => {
+      const o = (typeof s === "object" && s !== null ? s : {}) as Record<string, unknown>;
+      return { id: clean(o.id, 80) || String(k + 1), title: clean(o.title, 140) };
+    });
+  }
+  return out;
+}
+
+export const clampSlide = (n: number, total: number): number => (total <= 0 ? 0 : Math.max(0, Math.min(total - 1, n)));
+
+/** The start of a message that asks for a change on one slide, in the form the worker's round protocol uses: its ids, not numbers. */
+export const slideChangePrefix = (id: string): string => `On slide ${id}: `;
+
+/** The label of a slide in the filmstrip: its place, its id when that says more, and its title. */
+export function slideLabel(slide: ReviewSlide, index: number): string {
+  const place = String(index + 1);
+  const named = slide.id === place ? "" : slide.id;
+  return [place, named, slide.title].filter((p) => p !== "").join(" - ");
+}
+
+/** The name of a draft in the version switcher: `v2.1` for `drafts/deck-v2.1.html`, and the final deck as itself. */
+export function versionLabel(rel: string): string {
+  return /deck-(v[\d.]+)\.html$/.exec(rel)?.[1] ?? (rel === "final/deck.html" ? "Final" : rel);
+}
+
+export interface Need {
+  id: string;
+  text: string;
+}
+
+const GATE_WORDS: Record<Gate, string> = { brand: "the brand book", template: "the template", plan: "the slide plan" };
+
+/**
+ * What the worker is waiting on the person for, in the order to look at it: an open question or gate first, then the slide plan when it is
+ * ready, then the documents when none are chosen. Nothing is asked while the worker is busy, because there is nothing to do yet.
+ */
+export function needsFromYou(deck: DeckMeta, state: DeckState, ask: Ask | null, busy: boolean): Need[] {
+  if (busy) return [];
+  const out: Need[] = [];
+  if (ask?.type === "approve") out.push({ id: `gate-${ask.gate}`, text: `Approve ${GATE_WORDS[ask.gate]}, or ask for changes` });
+  else if (ask?.type === "documents") out.push({ id: "documents-ask", text: "Choose the documents the deck may draw on, or skip them" });
+  else if (ask) out.push({ id: "question", text: "Answer the worker's question" });
+  if (state.stage === "plan" && ask?.type !== "approve") out.push({ id: "plan", text: "The slide plan is ready for your approval" });
+  if (deck.conversation !== null && state.stage !== "company" && (deck.documents?.length ?? 0) === 0 && ask?.type !== "documents") out.push({ id: "documents", text: "No documents chosen yet. This is optional: without them the worker uses only what you say" });
+  return out;
 }

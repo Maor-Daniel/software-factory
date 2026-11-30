@@ -91,6 +91,21 @@ function PromptTab() {
         This is the worker's own prompt. It tells the worker to follow the skill and to ask you questions as forms. It is saved on this machine and not exported.{" "}
         <span className={`badge badge-sm ${state.is_default && !dirty ? "badge-ghost" : "badge-info badge-soft"}`}>{state.is_default && !dirty ? "Default" : "Changed from the default"}</span>
       </p>
+      {state.update_available ? (
+        <div role="status" className="alert alert-info alert-soft items-start text-sm">
+          <div className="space-y-1">
+            <p className="font-medium">A newer default prompt is available.</p>
+            <p>
+              Yours is version {state.version} and the default is version {state.default_version}. The newer one teaches the worker to ask which documents to use and to write a slide plan for your approval. Your edits are kept until you reset: look
+              at the changes, then reset to take the new default, or copy what you need into your own.
+            </p>
+            <p className="opacity-70">The skill itself is outside the factory and has no plan step, so this prompt is what drives it.</p>
+            <button type="button" className="btn btn-xs" aria-pressed={showDiff} onClick={() => setShowDiff(true)}>
+              Show what changed
+            </button>
+          </div>
+        </div>
+      ) : null}
       {error ? <div role="alert" className="alert alert-error text-sm">{error}</div> : null}
       {note ? <div role="status" className="alert alert-success alert-soft text-sm">{note}</div> : null}
       <textarea className="textarea h-72 w-full font-mono text-xs" dir="auto" aria-label="Agent prompt" value={text} onChange={(e) => setText(e.target.value)} />

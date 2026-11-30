@@ -6,6 +6,7 @@ import { workspaceHref } from "./route";
 import { EnableRealWorkersDialog } from "./EnableRealWorkersDialog";
 import { GatePanel } from "./GatePanel";
 import { Markdown } from "./MarkdownView";
+import { PlanView } from "./PlanView";
 import { SCREEN_POLL_MS, STAGE_ORDER, STAGE_TITLE, STATUS, canContinue, canRestartPlan, continueHint, deleteWarning, isConsentError, onItemEvents, reflowScreenText, safeBoardUrl, safePrUrl, waitsForDecision } from "./pipeline-ui";
 import { errorMessage } from "./skills-ui";
 
@@ -587,7 +588,7 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
                       </p>
                     ) : null}
                     {view.plan ? (
-                      <pre className="whitespace-pre-wrap break-words rounded-box bg-base-200 p-3 text-sm">{view.plan}</pre>
+                      <PlanView source={view.plan} />
                     ) : (
                       <p className="py-6 text-center text-sm opacity-60">The scout has not written a plan yet.</p>
                     )}

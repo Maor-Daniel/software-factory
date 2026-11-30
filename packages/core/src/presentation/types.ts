@@ -6,26 +6,42 @@ export const WORKER_AGENT = "presentation-worker";
 
 export const DECK_LANGUAGES = ["he", "en"] as const;
 
+/** One chosen document: an entry of the library, and the file in it when the entry is a folder. */
+export const DocumentPickSchema = z.object({ ref: z.string().regex(/^[A-Za-z0-9_-]{4,64}$/), path: z.string().min(1).max(600).optional() }).strict();
+export type DocumentPick = z.infer<typeof DocumentPickSchema>;
+
+export const DOCUMENT_LIMITS = { count: 40, fileBytes: 25 * 1024 * 1024, totalBytes: 100 * 1024 * 1024 } as const;
+
 export const DeckMetaSchema = z.object({
   id: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
   slug: z.string().regex(/^[a-z0-9][a-z0-9-]{0,60}$/),
   company: z.string().min(1).max(120),
   website: z.string().max(300),
   meeting: z.string().max(200),
+  /** What the deck is about, in a few words: documents are ranked by it. Optional, so older decks load as they were. */
+  topic: z.string().max(200).optional(),
   date: z.string().max(60),
   language: z.enum(DECK_LANGUAGES),
   /** The chat conversation behind this deck, once the first turn has started. */
   conversation: z.string().nullable(),
   brand_approved: z.boolean(),
   template_approved: z.boolean(),
+  /** The slide plan was approved. Optional: a deck made before plans existed has none, and is never moved back a step by this. */
+  plan_approved: z.boolean().optional(),
+  /** The person changed the plan in the factory, and the worker has not been told yet. */
+  plan_edited: z.boolean().optional(),
   /** The person changed the brand in the factory, and the worker has not been told yet. */
   brand_edited: z.boolean().optional(),
+  /** The documents the person chose from the reference library. Optional, so a deck made before this existed loads as it was. */
+  documents: z.array(DocumentPickSchema).max(200).optional(),
+  /** The person chose or changed documents, and the worker has not been told yet. */
+  documents_edited: z.boolean().optional(),
   created_at: z.string(),
   updated_at: z.string(),
 });
 export type DeckMeta = z.infer<typeof DeckMetaSchema>;
 
-export const DECK_STAGES = ["company", "brand", "template", "content"] as const;
+export const DECK_STAGES = ["company", "brand", "template", "plan", "content"] as const;
 export type DeckStage = (typeof DECK_STAGES)[number];
 
 /** What the person types into the new-deck form. The worker is told all of it in its first message, so it never has to ask again. */
@@ -34,6 +50,7 @@ export const NewDeckSchema = z
     company: z.string().trim().min(1).max(120),
     website: z.string().trim().max(300).default(""),
     meeting: z.string().trim().max(200).default(""),
+    topic: z.string().trim().max(200).default(""),
     date: z.string().trim().max(60).default(""),
     language: z.enum(DECK_LANGUAGES).default("he"),
   })
@@ -41,7 +58,7 @@ export const NewDeckSchema = z
 export type NewDeckInput = z.input<typeof NewDeckSchema>;
 
 /** The gates in the skill that wait for a person. An `approve` question names the one it is for, and the answer is recorded against it. */
-export const GATES = ["brand", "template"] as const;
+export const GATES = ["brand", "template", "plan"] as const;
 export type Gate = (typeof GATES)[number];
 
 const OptionSchema = z.union([z.string().min(1).max(200), z.object({ label: z.string().min(1).max(200), description: z.string().max(400).optional() })]);
@@ -61,6 +78,8 @@ export const AskSchema = z.discriminatedUnion("type", [
     /** A file in the deck folder to look at before answering, such as the brand book page or the contact sheet. */
     preview: z.string().max(300).optional(),
   }),
+  /** The worker wants the person to choose the documents the deck draws on, from the reference library. `topic` seeds the search. */
+  z.object({ type: z.literal("documents"), question: z.string().min(1).max(600), topic: z.string().max(200).optional() }),
 ]);
 export type Ask = z.infer<typeof AskSchema>;
 export type AskOption = { label: string; description?: string };
