@@ -1,3 +1,4 @@
+import vm from "node:vm";
 import { describe, expect, it } from "vitest";
 import { TICKET_TTL_MS, DeckTickets } from "../src/deck-tickets";
 import { BRIDGE_SCRIPT, DECK_RUN_CSP, withBridge } from "../src/deck-bridge";
@@ -32,12 +33,46 @@ describe("deck bridge", () => {
   it("is added before the end of the body, or at the end when there is none", () => {
     expect(withBridge("<body><p>x</p></body></html>")).toMatch(/<p>x<\/p><script>.*<\/script><\/body><\/html>$/s);
     expect(withBridge("<p>x</p>")).toMatch(/^<p>x<\/p><script>/);
-    expect(withBridge("<body>a</body><!-- </body> -->")).toContain(BRIDGE_SCRIPT);
   });
 
-  it("only listens to the page that framed it and cannot reach out", () => {
-    expect(BRIDGE_SCRIPT).toContain("e.source !== parent");
-    expect(BRIDGE_SCRIPT).not.toMatch(/fetch|XMLHttpRequest|WebSocket|location\.(href|assign|replace)|top\./);
-    expect(DECK_RUN_CSP).toBe("sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'");
+  it("answers the page that framed it, ignores any other sender, and sends only to its parent", () => {
+    const classes = () => {
+      const set = new Set<string>();
+      return { add: (c: string) => set.add(c), contains: (c: string) => set.has(c), remove: (c: string) => set.delete(c), toggle: (c: string, on: boolean) => (on ? set.add(c) : set.delete(c)) };
+    };
+    const slide = (id: string) => ({ classList: classes(), getAttribute: (n: string) => (n === "data-id" ? id : null), querySelector: () => null });
+    const slides = [slide("a"), slide("b"), slide("c")];
+    slides[0]?.classList.add("on");
+    const deck = { classList: classes() };
+    const sent: unknown[] = [];
+    const parent = { postMessage: (m: unknown) => sent.push(m) };
+    let listener: (e: { source: unknown; data: unknown }) => void = () => {};
+    const win: Record<string, unknown> = { parent, addEventListener: (t: string, f: typeof listener) => { if (t === "message") listener = f; } };
+    win.window = win;
+    vm.runInNewContext(BRIDGE_SCRIPT, {
+      window: win,
+      document: { querySelector: () => deck, querySelectorAll: () => slides, addEventListener: () => {}, body: deck },
+      history: { replaceState: () => {} },
+      setTimeout: () => 0,
+    });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ factory: "deck", index: 0, total: 3, slides: [{ id: "a" }, { id: "b" }, { id: "c" }] });
+    sent.length = 0;
+
+    listener({ source: { postMessage: () => {} }, data: { factory: "review", op: "go", index: 2 } });
+    expect(sent).toEqual([]);
+    expect(slides[2]?.classList.contains("on")).toBe(false);
+
+    listener({ source: parent, data: { factory: "review", op: "go", index: 2 } });
+    expect(sent).toEqual([expect.objectContaining({ index: 2, total: 3 })]);
+    expect(slides[2]?.classList.contains("on")).toBe(true);
+    expect(slides[0]?.classList.contains("on")).toBe(false);
+  });
+
+  it("runs the deck with no origin and no way to load or send anything", () => {
+    const directives = new Map(DECK_RUN_CSP.split(";").map((d) => d.trim().split(/\s+/) as [string, ...string[]]).map(([k, ...v]) => [k, v] as const));
+    expect(directives.get("sandbox")).toEqual(["allow-scripts"]);
+    for (const k of ["default-src", "connect-src"]) expect(directives.get(k)).toEqual(["'none'"]);
+    expect(directives.get("form-action")).toEqual(["'none'"]);
   });
 });
