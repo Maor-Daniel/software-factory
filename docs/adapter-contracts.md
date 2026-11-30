@@ -554,6 +554,12 @@ with the stand-in worker) has: `id, kind, harness, mode, yolo, branch, project, 
 ledger/status log, with `current_state` as a liveness hint only**. `paths.status_log.last_event.age_seconds` is
 a plain number. Keep the zod schema `.passthrough()` (rows grow fields). A `claude` worker's `current_state`
 values are unverified.
+**A worker whose terminal is gone** (checked on 2026-11-30 by running the real script against a throwaway home whose
+task record named a tmux window that does not exist): `endpoint.exists` is `false` and `endpoint.status` is `absent`,
+while `endpoint.exists` is `null` when firstmate could not tell. Only a plain `false` means gone. The task's row,
+`paths.worktree` and `paths.status_log` are still there, and `paths.worktree.present` says whether the checkout is.
+`fm-control.sh relaunch` and `fm-spawn.sh --relaunch` refuse such a task by design, so the factory starts it again by
+`retire` and a new `dispatch` (see "A worker whose terminal is gone" in the README).
 Also written by snapshot/spawn: `state/home-summary.json` (fixture `fm-home-summary.json`).
 
 ### 4.6 E2 - fleet ledger

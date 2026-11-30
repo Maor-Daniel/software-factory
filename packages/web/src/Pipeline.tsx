@@ -9,7 +9,7 @@ import { hashParam } from "./search-ui";
 import { attentionCount, firstMateLabel } from "./first-mate-ui";
 import { ProjectDialog } from "./ProjectDialog";
 import { SetupMissionsDialog } from "./SetupMissionsDialog";
-import { ATTENTION_STYLE, BOARD_STAGES, STAGE_TITLE, STATUS, attentionFirst, countNeedsYou, filterItemsByTitle, filterNeedsYou, onItemEvents, safePrUrl } from "./pipeline-ui";
+import { ATTENTION_STYLE, BOARD_STAGES, STAGE_TITLE, STATUS, attentionFirst, countNeedsYou, filterItemsByTitle, filterNeedsYou, lostCardLine, onItemEvents, safePrUrl } from "./pipeline-ui";
 import { errorMessage } from "./skills-ui";
 
 interface MissionsInfo {
@@ -280,6 +280,8 @@ function ItemCard({ item, onOpen }: { item: ItemSummary; onOpen(): void }) {
   const pr = safePrUrl(item.pr);
   const attention = item.attention;
   const style = attention ? ATTENTION_STYLE[attention.level] : null;
+  // A worker that is gone still has "Worker is building" as its stage's detail, which is not true any more.
+  const detail = lostCardLine(attention) ?? s?.detail;
   return (
     <button
       type="button"
@@ -304,7 +306,7 @@ function ItemCard({ item, onOpen }: { item: ItemSummary; onOpen(): void }) {
         {pr ? <span className="badge badge-sm badge-ghost">PR</span> : null}
         {item.program ? <span className="badge badge-sm badge-ghost" title="Launched from a program">Program: {item.program.chunk}</span> : null}
       </div>
-      {s?.detail ? <div className="mt-2 line-clamp-2 text-xs opacity-70">{s.detail}</div> : null}
+      {detail ? <div className="mt-2 line-clamp-2 text-xs opacity-70">{detail}</div> : null}
     </button>
   );
 }

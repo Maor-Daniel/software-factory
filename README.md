@@ -163,6 +163,47 @@ Things to know:
   That is how a scout picks up something that was missing when it was first briefed, such as Lavish.
   It only works on the Plan stage while its scout is working or waiting for you, because a scout reads the code and changes none of it.
   It checks that a new scout can start before it stops the old one, and if the new one still cannot start, the plan shows as failed and Start plan goes on from there.
+- A worker whose terminal is gone no longer shows as running.
+  That is what a restart of the Mac leaves behind: the tmux server's folder under `/tmp` is wiped, every worker window is gone, and nothing will ever finish the stage.
+  The factory reads firstmate's snapshot at every reconcile, and a task whose endpoint does not exist is gone.
+  A Plan or Build stage in that state (or a Build that failed) shows as "Worker is gone" on the board and in the item, and a Gate shows as "Gate worker is gone".
+  A task that firstmate does not list at all counts as gone once its stage has not changed for 2 minutes.
+  It is shown as a problem, not as a question, so it is not counted in Needs you.
+  Nothing is written to the item's log for the look itself, because the log still says what it saw: the stage runs.
+  The result is kept in memory and found again after a restart, so a worker that came back is never held as gone.
+- The open item has Restart the worker for that state, which asks for a second click.
+  It looks at the fleet again first, and does nothing when the worker is there.
+  A build worker's work is saved before anything is stopped.
+  The factory builds a commit from a temporary copy of the checkout's index, with the worker's HEAD as its parent, holding the files the worker edited, staged, deleted and added (files that git ignores are not saved).
+  It keeps that commit as `refs/backup/<task>` in the repository the checkout belongs to, which outlasts the checkout, and then as `-2` and `-3` for a later backup, so an earlier one is never replaced.
+  The checkout itself is not touched: its files, index and status stay as they were.
+  A patch of the same changes, which `git apply` takes, and a note on how to get them back are in `FACTORY_HOME/.local/crash-backups/<date>/<task>/`, which is never exported.
+  The item's Activity tab says what was saved and where.
+  If the work cannot be saved, nothing is stopped.
+  Then the old worker is torn down and a new one starts on the same task from the plan.
+  It does not remember the old one: the saved changes are for you to look at.
+  A round after the first passes the request saved in `requests/<round>.md` and the PR, as Ask for changes does, and says the PR is still open when the old worker had been told on its branch.
+  A plan scout is started again from the idea, and its checkout is saved too when that works.
+  If the new worker cannot start, the build shows as failed with the reason and the old worker's work stays saved.
+  Once firstmate lists nothing for it for 2 minutes, the item shows "Worker is gone" again and can be restarted.
+  The same thing is at `POST /api/items/:id/worker/restart`.
+- A Gate whose worker is gone is not restarted by the factory, and the item says why.
+  The build is already finished and committed on its branch, so a new worker would do the whole build again.
+  Every step of the gate is run and answered inside that worker's own terminal, because the factory sends each decision there as a command, so there is no way to run the gate without a worker.
+  A new worker starts in a fresh checkout on the default branch, so having it pick up the finished branch would rest on instructions in a brief that no real worker has been checked against.
+- What a lost gate can do instead is go on from what the gate already did.
+  The gate runs in the no-mistakes daemon, which outlives the worker, so a run that got through its push and pull request steps has done its part, and only the worker's hand-off to the factory was lost.
+  On 2026-11-30 two items stood at Gate this way after the Mac restarted: their runs had opened pull requests, the daemon's CI watch had been interrupted, and GitHub already showed both merged.
+  The open item reads the gate's own run and the pull request on GitHub (through `gh`, a read only) and, when the run got that far, offers Continue from the pull request.
+  It is refused for a pull request that is a draft, closed without a merge, or has a check that is failing or still running, for a run that stopped earlier, for a pull request that is not in the project's repository, and for a run of another branch.
+  A pull request that is merged finishes the item: gate passed, PR ready, merged, and the dead worker is torn down like a merged one.
+  One that is open with no failing checks, or with no checks at all as in a repository with no workflows, moves the item on to PR and CI and has firstmate follow the pull request, as the worker's own hand-off would have.
+  The factory writes the same records the worker would have written, so the stage rules and the log do the rest, and the item's log says it continued from the pull request.
+  The open case registers the pull request with firstmate for a task whose terminal is gone, which has not been tried against a real worker: if firstmate refuses, the PR and CI stage shows that it needs you.
+  When it cannot be continued, the item says why and the way on is to finish the gate by hand in its checkout, or to delete the item.
+  Used at `GET` and `POST /api/items/:id/gate/continue`.
+- Restart the worker never saves or wipes a checkout that another task's record also names, because firstmate hands a checkout to another task once it is free and the factory cannot tell whose work is in it.
+  A build is then refused with the reason, and a scout is started again without touching it.
 - Once the PR is ready to merge or merged, the open item has an Ask for changes box, for when you want something changed by the same work.
   Your request starts the next round, which runs Build, Gate, PR and CI and Merge again, and the item shows which round it is on.
   Before the merge the same worker updates the same PR.

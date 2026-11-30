@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../src/api";
-import { canContinue, canRestartPlan, deleteWarning, filterItemsByTitle, isConsentError, reflowScreenText, safeBoardUrl, waitsForDecision } from "../src/pipeline-ui";
+import { GATE_BY_HAND, STATUS, attentionFirst, canContinue, canRestartPlan, continueText, countNeedsYou, deleteWarning, filterItemsByTitle, isConsentError, lostCardLine, lostHint, reflowScreenText, safeBoardUrl, stageBadge, waitsForDecision } from "../src/pipeline-ui";
 
 describe("isConsentError", () => {
   it("is true for the answer the server gives when real workers are off", () => {
@@ -187,5 +187,79 @@ describe("canContinue", () => {
     expect(canContinue("done", false)).toBe(true);
     expect(canContinue("done", true)).toBe(false);
     for (const s of ["pending", "running", "needs-human", "failed", undefined] as const) expect(canContinue(s, false)).toBe(false);
+  });
+});
+
+describe("a worker that is gone", () => {
+  it("is not shown as running: its stage badge says what is true, and every other stage keeps its own", () => {
+    expect(stageBadge("running", true)).toEqual({ text: "Worker is gone", cls: "badge-soft badge-error" });
+    expect(stageBadge("needs-human", true).text).toBe("Worker is gone");
+    expect(stageBadge("running", false)).toBe(STATUS.running);
+    expect(stageBadge("done", false)).toBe(STATUS.done);
+  });
+
+  it("tells the person what restarting does, by what the worker was doing", () => {
+    const plan = lostHint({ stage: "plan", restartable: true });
+    expect(plan).toContain("starts a new one from your idea");
+    expect(plan).toContain("Nothing in your code changes");
+
+    const build = lostHint({ stage: "build", restartable: true });
+    expect(build).toContain("saves everything the worker wrote, committed or not");
+    expect(build).toContain("from the plan.");
+    expect(build).toContain("does not remember the old one");
+    expect(build).toContain("Activity tab says where the saved copy is");
+    expect(lostHint({ stage: "build", restartable: true }, 2)).toContain("from the plan and your request for changes");
+  });
+
+  it("says plainly why a gate worker is not restarted, and what to do instead", () => {
+    const gate = lostHint({ stage: "gate", restartable: false });
+    expect(gate).toContain("already finished and committed");
+    expect(gate).toContain("would do the whole build again");
+    expect(gate).toContain("inside that worker's own terminal");
+    expect(gate).toContain("nothing is restarted for you");
+    expect(gate).not.toContain("saves everything");
+    // What to do instead depends on whether the gate's own pull request can be gone on from, so it is not part of this.
+    expect(gate).not.toContain("by hand");
+  });
+
+  it("replaces the stage's stale detail on a board card, and only for a worker that is gone", () => {
+    expect(lostCardLine({ kind: "worker-lost" })).toBe("Open it to restart the worker. Its changes are saved first.");
+    expect(lostCardLine({ kind: "gate-lost" })).toBe("Open it: the gate may already have finished.");
+    for (const kind of ["answer", "gate", "retry", "reopen", "approve-plan", "approve-merge"] as const) expect(lostCardLine({ kind })).toBeNull();
+    expect(lostCardLine(null)).toBeNull();
+    expect(lostCardLine(undefined)).toBeNull();
+  });
+
+  it("is shown among the problems: before items with nothing wrong, after the ones that wait for a person, and not counted as needing you", () => {
+    const attention = (kind: "worker-lost" | "answer" | null) =>
+      kind === "worker-lost" ? { level: "problem" as const, kind, stage: "build" as const, label: "Worker is gone" } : kind ? { level: "action" as const, kind, stage: "build" as const, label: "Answer the worker" } : null;
+    const items = [{ id: "fine", attention: attention(null) }, { id: "lost", attention: attention("worker-lost") }, { id: "asks", attention: attention("answer") }];
+    expect(attentionFirst(items).map((i) => i.id)).toEqual(["asks", "lost", "fine"]);
+    expect(countNeedsYou(items)).toBe(1);
+  });
+});
+
+describe("going on from the pull request a lost gate opened", () => {
+  it("says nothing until the factory has read the gate's own run and GitHub", () => {
+    expect(continueText(null)).toBeNull();
+  });
+
+  it("says what continuing does for a pull request that is merged, and for one that is open", () => {
+    const merged = continueText({ available: true, reason: null, state: "merged" }) ?? "";
+    expect(merged).toContain("GitHub shows it merged");
+    expect(merged).toContain("the item is done");
+    const open = continueText({ available: true, reason: null, state: "open" }) ?? "";
+    expect(open).toContain("open with no failing checks");
+    expect(open).toContain("PR & CI");
+    expect(open).toContain("firstmate follow the pull request");
+    expect(open).not.toContain("the item is done");
+  });
+
+  it("gives the factory's own reason when it cannot be done, and never offers it", () => {
+    expect(continueText({ available: false, reason: "The pull request is a draft", state: "open" })).toBe(
+      "Going on from the gate's own pull request is not possible: The pull request is a draft. Finish the gate by hand in its checkout, or delete this item.",
+    );
+    expect(continueText({ available: true, reason: null, state: "open" })).not.toContain("by hand");
+    expect(continueText({ available: false, reason: null, state: null })).toContain("the gate has not finished");
   });
 });

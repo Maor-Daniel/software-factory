@@ -1,4 +1,4 @@
-import type { Board, ItemView, ScreenDialog, StageId } from "@factory/core";
+import type { Board, GateContinuation, ItemView, ScreenDialog, StageId } from "@factory/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api, send } from "./api";
 import { CodeText } from "./CodeText";
@@ -7,7 +7,7 @@ import { EnableRealWorkersDialog } from "./EnableRealWorkersDialog";
 import { GatePanel } from "./GatePanel";
 import { Markdown } from "./MarkdownView";
 import { PlanView } from "./PlanView";
-import { SCREEN_POLL_MS, STAGE_ORDER, STAGE_TITLE, STATUS, canContinue, canRestartPlan, continueHint, deleteWarning, isConsentError, onItemEvents, reflowScreenText, safeBoardUrl, safePrUrl, waitsForDecision } from "./pipeline-ui";
+import { SCREEN_POLL_MS, STAGE_ORDER, STAGE_TITLE, STATUS, canContinue, canRestartPlan, continueHint, deleteWarning, GATE_BY_HAND, continueText, isConsentError, lostHint, onItemEvents, reflowScreenText, safeBoardUrl, safePrUrl, stageBadge, waitsForDecision } from "./pipeline-ui";
 import { errorMessage } from "./skills-ui";
 
 type Tab = "pipeline" | "plan" | "gate" | "activity";
@@ -58,6 +58,11 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
   // Throwing the plan scout away needs a second click.
   const [confirmingRestart, setConfirmingRestart] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  // Starting a worker again whose terminal is gone also needs a second click, because the old one is torn down.
+  const [confirmingWorker, setConfirmingWorker] = useState(false);
+  const confirmWorkerRef = useRef<HTMLDivElement>(null);
+  // For a gate whose worker is gone: whether it can be gone on from the pull request the gate opened. Null until it has been read, or when it could not be.
+  const [continuation, setContinuation] = useState<GateContinuation | null>(null);
 
   const base = `/api/items/${encodeURIComponent(id)}`;
 
@@ -113,6 +118,27 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
     d?.showModal();
     return () => d?.close();
   }, []);
+
+  // Looking at the gate's own run and at GitHub only reads. It is looked at again when the item's log grows.
+  const gateLostTask = view?.lost && !view.lost.restartable ? view.lost.task : null;
+  useEffect(() => {
+    if (!gateLostTask) {
+      setContinuation(null);
+      return;
+    }
+    let live = true;
+    api<GateContinuation>(`${base}/gate/continue`)
+      .then((c) => live && setContinuation(c))
+      .catch(() => live && setContinuation(null));
+    return () => {
+      live = false;
+    };
+  }, [base, gateLostTask, logLength]);
+
+  // The question comes up below the fold on a short window, with its buttons cut off, so it is brought into view.
+  useEffect(() => {
+    if (confirmingWorker) confirmWorkerRef.current?.scrollIntoView({ block: "nearest" });
+  }, [confirmingWorker]);
 
   useEffect(() => {
     if (!notice) return;
@@ -174,7 +200,9 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
   const current = state?.current ?? null;
   const cur = current && state ? state.stages[current] : null;
   const pr = safePrUrl(state?.pr);
-  const hasWorker = cur !== null && (cur.status === "running" || cur.status === "needs-human") && current !== "brief";
+  // A worker whose terminal is gone cannot be messaged, looked at or interrupted, so nothing that talks to it is shown.
+  const lost = view?.lost ?? null;
+  const hasWorker = cur !== null && (cur.status === "running" || cur.status === "needs-human") && current !== "brief" && lost === null;
   const awaiting = current && cur?.status === "awaiting-approval" ? current : null;
   const gateOpen = state?.stages.gate.status === "needs-human" && state.stages.gate.gate_key !== null;
   const rejected = state?.stopped ? state.rejected : null;
@@ -273,7 +301,7 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
                     Program chunk {view.item.program.chunk}
                   </a>
                 ) : null}
-                {cur && current ? <span className={`badge ${STATUS[cur.status].cls}`}>{STAGE_TITLE[current]}: {STATUS[cur.status].text}</span> : null}
+                {cur && current ? <span className={`badge ${stageBadge(cur.status, lost?.stage === current).cls}`}>{STAGE_TITLE[current]}: {stageBadge(cur.status, lost?.stage === current).text}</span> : null}
                 {state && current === null ? <span className="badge badge-soft badge-success">Merged</span> : null}
                 {state && state.round > 1 ? <span className="badge badge-soft badge-info">Round {state.round}</span> : null}
                 {state?.stopped ? <span className="badge badge-soft badge-error">Stopped</span> : null}
@@ -325,12 +353,72 @@ export function ItemDialog({ id, onClose, onChanged }: Props) {
                         return (
                           <li key={stage} className={`flex flex-wrap items-center gap-3 rounded-box px-3 py-2 ${stage === current ? "bg-base-200" : ""}`}>
                             <span className="w-20 text-sm font-medium">{STAGE_TITLE[stage]}</span>
-                            <span className={`badge badge-sm ${STATUS[s.status].cls}`}>{STATUS[s.status].text}</span>
-                            <span className="min-w-0 flex-1 text-xs opacity-70">{s.detail}</span>
+                            <span className={`badge badge-sm ${stageBadge(s.status, lost?.stage === stage).cls}`}>{stageBadge(s.status, lost?.stage === stage).text}</span>
+                            <span className="min-w-0 flex-1 text-xs opacity-70">{lost?.stage === stage ? "Its terminal is gone" : s.detail}</span>
                           </li>
                         );
                       })}
                     </ol>
+
+                    {lost ? (
+                      <div role="group" aria-labelledby="lost-title" className="rounded-box border border-error/40 bg-error/10 p-4">
+                        <h3 id="lost-title" className="font-semibold">{lost.restartable ? "The worker is gone" : "The gate worker is gone"}</h3>
+                        <p className="mt-1 text-sm opacity-80">{lostHint(lost, state.round)}</p>
+                        {!lost.restartable && continuation === null ? <p className="mt-1 text-sm opacity-80">{GATE_BY_HAND}</p> : null}
+                        {!lost.restartable && continueText(continuation) ? (
+                          <div className="mt-3 space-y-2 rounded-box border border-base-300 bg-base-100 p-3 text-sm">
+                            <p>{continueText(continuation)}</p>
+                            {safePrUrl(continuation?.pr) ? (
+                              <a className="link link-primary break-all text-xs" href={safePrUrl(continuation?.pr) ?? undefined} target="_blank" rel="noopener noreferrer">
+                                {continuation?.pr}
+                              </a>
+                            ) : null}
+                            {continuation?.available ? (
+                              <div>
+                                <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => void act("Continued from the pull request", () => send("POST", `${base}/gate/continue`))}>
+                                  {busy ? <span className="loading loading-spinner loading-xs" /> : null}
+                                  Continue from the pull request
+                                </button>
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : null}
+                        {!lost.restartable && lost.worktree ? (
+                          <p className="mt-2 break-all text-xs opacity-70">
+                            Its checkout: <code>{lost.worktree}</code>
+                          </p>
+                        ) : null}
+                        {lost.restartable && !confirmingWorker ? (
+                          <button type="button" className="btn btn-sm btn-primary mt-3" disabled={busy} onClick={() => setConfirmingWorker(true)}>
+                            Restart the worker
+                          </button>
+                        ) : null}
+                        {lost.restartable && confirmingWorker ? (
+                          <div ref={confirmWorkerRef} className="mt-3 space-y-2 rounded-box border border-error/40 bg-base-100 p-3 text-sm">
+                            <p>{lost.stage === "plan" ? "Stop the old scout and start a new one?" : "Save the old worker's changes, stop it and start a new worker?"} This can take a few minutes.</p>
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-error"
+                                disabled={busy}
+                                onClick={() =>
+                                  void act("Worker restarted", async () => {
+                                    await send("POST", `${base}/worker/restart`);
+                                    setConfirmingWorker(false);
+                                  })
+                                }
+                              >
+                                {busy ? <span className="loading loading-spinner loading-xs" /> : null}
+                                Yes, restart
+                              </button>
+                              <button type="button" className="btn btn-sm btn-ghost" disabled={busy} onClick={() => setConfirmingWorker(false)}>
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
 
                     {current === "plan" && (cur?.status === "pending" || cur?.status === "failed") && !state.stopped ? (
                       <div className="rounded-box border border-base-300 p-4">
