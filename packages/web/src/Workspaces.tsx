@@ -80,6 +80,31 @@ export function Workspaces() {
   );
 }
 
+/** Whether any presentation is being worked on. Asked once, and again every few seconds only while the answer is yes. */
+function useWorkerActivity(): boolean {
+  const [working, setWorking] = useState(false);
+  useEffect(() => {
+    let live = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const check = () =>
+      api<{ working?: Record<string, unknown> }>("/api/presentations").then(
+        (r) => {
+          if (!live) return;
+          const any = Object.keys(r.working ?? {}).length > 0;
+          setWorking(any);
+          if (any) timer = setTimeout(check, 5000);
+        },
+        () => undefined,
+      );
+    void check();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, []);
+  return working;
+}
+
 const PAGES = [
   { page: "overview", label: "Overview" },
   { page: "chat", label: "Chat" },
@@ -89,6 +114,7 @@ const PAGES = [
 
 /** The pages of one workspace, shown as tabs under its name so they work at any width. */
 export function WorkspaceHeader({ project, current }: { project: string; current: (typeof PAGES)[number]["page"] }) {
+  const working = useWorkerActivity();
   return (
     <div className="mb-5 space-y-2">
       <div className="flex items-center gap-2 text-sm">
@@ -104,6 +130,7 @@ export function WorkspaceHeader({ project, current }: { project: string; current
         {PAGES.map((p) => (
           <a key={p.page} href={workspaceHref(project, p.page)} className={`tab ${p.page === current ? "tab-active" : ""}`} aria-current={p.page === current ? "page" : undefined}>
             {p.label}
+            {p.page === "presentations" && working ? <span className="status status-primary ml-2 animate-pulse" role="status" aria-label="A presentation is being worked on" /> : null}
           </a>
         ))}
       </nav>

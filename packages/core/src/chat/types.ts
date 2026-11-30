@@ -39,6 +39,8 @@ export interface ChatWorkerSpec {
   settingsJson?: string;
   /** Run without the chat instructions: they are written for a chat, not for this worker. */
   skipInstructions?: boolean;
+  /** The longest this worker's turn may take, where the chat's own limit is not right for it. */
+  timeoutMs?: number;
 }
 
 export interface ChatMessage {

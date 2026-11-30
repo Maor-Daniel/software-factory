@@ -122,7 +122,7 @@ export class ChatService {
         // Events nobody ever started reading never reach the cleanup at the end of the run, so the place is given back here.
         if (!state.started) this.active.delete(conversation.id);
       },
-      events: this.run({ conversation, prompt, skill, args, cwd, env: withoutApiEnv(env), signal: controller.signal, state }),
+      events: this.run({ conversation, prompt, skill, args, cwd, env: withoutApiEnv(env), signal: controller.signal, state, timeoutMs: worker?.timeoutMs ?? this.opts.timeoutMs }),
     };
   }
 
@@ -147,7 +147,7 @@ export class ChatService {
     return checkout;
   }
 
-  private async *run(job: { conversation: ChatMeta; prompt: string; skill: string | null; args: string[]; cwd: string; env: NodeJS.ProcessEnv; signal: AbortSignal; state: { started: boolean } }): AsyncGenerator<ChatEvent> {
+  private async *run(job: { conversation: ChatMeta; prompt: string; skill: string | null; args: string[]; cwd: string; env: NodeJS.ProcessEnv; signal: AbortSignal; state: { started: boolean }; timeoutMs: number | undefined }): AsyncGenerator<ChatEvent> {
     const { home } = this.opts;
     const { conversation: meta } = job;
     job.state.started = true;
@@ -174,7 +174,7 @@ export class ChatService {
         cwd: job.cwd,
         env: job.env,
         signal: job.signal,
-        timeoutMs: this.opts.timeoutMs,
+        timeoutMs: job.timeoutMs,
         onLine: (line) => {
           for (const e of parser.parse(line)) {
             if (e.type === "session") {

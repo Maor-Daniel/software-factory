@@ -74,11 +74,21 @@ export interface DeckFile {
   modified: string;
 }
 
+/** The worker is at it. Kept by the server, so it is true after a reload and for whoever else looks. */
+export interface DeckWorking {
+  /** When this turn started. */
+  since: string;
+  /** The tool in use right now, by its name, or null between tools. */
+  activity: string | null;
+}
+
 export interface DeckState {
   stage: DeckStage;
   files: DeckFile[];
   /** The draft versions, oldest first, such as `drafts/deck-v2.0.html`. */
   versions: string[];
+  /** Null when the worker is idle. */
+  working: DeckWorking | null;
 }
 
 export interface DeckMessage {

@@ -272,3 +272,26 @@ export function readableOn(hex: string): "#000000" | "#ffffff" {
   const h = normalizeHex(hex) ?? "#ffffff";
   return (contrastRatio(h, "#000000") ?? 0) >= (contrastRatio(h, "#ffffff") ?? 0) ? "#000000" : "#ffffff";
 }
+
+// ---- Working ----
+
+/** How long the worker has been at it, as a person reads it: `42s`, `3m 05s`, `1h 02m`. Never negative, so a clock that is a bit off shows `0s`. */
+export function elapsedLabel(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const sec = total % 60;
+  if (h > 0) return `${h}h ${String(m).padStart(2, "0")}m`;
+  if (m > 0) return `${m}m ${String(sec).padStart(2, "0")}s`;
+  return `${sec}s`;
+}
+
+/** The line next to the spinner: what is going on right now, in words. */
+export function workingLine(activity: string | null, label: (tool: string) => string): string {
+  return activity === null ? "Working" : `Working: ${label(activity).toLowerCase()}`;
+}
+
+/** The decks the list says are working, by id. */
+export function workingIds(working: Record<string, unknown> | undefined): string[] {
+  return Object.keys(working ?? {});
+}

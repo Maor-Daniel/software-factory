@@ -11,8 +11,9 @@ import { type BrandResult, type BrandSelection, type BrandState, applyBrandSelec
 import { hookSettings, writeConfineScript } from "./confine";
 import { scanDeck, versionsOf } from "./scan";
 import { deckSkillDir, skillHealth } from "./skill";
+import { BackgroundRuns, type Subscription } from "./runs";
 import { createDeck, deckDir, deleteDeck, getDeck, listDecks, saveDeck } from "./store";
-import { DECK_SKILL, type DeckMessage, type DeckMeta, type DeckState, type Gate, type NewDeckInput, type PresentationEvent, WORKER_AGENT } from "./types";
+import { DECK_SKILL, type DeckMessage, type DeckMeta, type DeckState, type DeckWorking, type Gate, type NewDeckInput, type PresentationEvent, WORKER_AGENT } from "./types";
 
 export interface DeckTurnInput {
   /** What the person typed. The first turn may leave it empty, because the form already said everything. */
@@ -23,11 +24,20 @@ export interface DeckTurnInput {
   changes?: Gate;
 }
 
+/**
+ * A turn that is running in the background. `events` is a view of it: leaving it (`close`) does not stop the turn, only `abort` does.
+ */
 export interface DeckRun {
   deck: DeckMeta;
-  events: AsyncGenerator<PresentationEvent>;
+  events: Subscription<PresentationEvent>;
+  /** Ends the turn, and the process behind it. */
   abort: () => void;
+  /** Stops watching. The turn goes on. */
+  close: () => void;
 }
+
+/** A turn that nobody is watching must still end: this is the most it may take. */
+export const TURN_CEILING_MS = 60 * 60_000;
 
 export interface PresentationServiceOptions {
   home: FactoryHome;
@@ -78,6 +88,11 @@ function answerPrompt(input: DeckTurnInput): string {
  */
 export class PresentationService {
   private readonly starting = new Set<string>();
+  /** The turns that are running. They belong to the server, so a closed tab or another page does not end them. */
+  private readonly runs = new BackgroundRuns<PresentationEvent>({
+    merge: (prev, next) => (prev.type === "text" && next.type === "text" ? { type: "text", text: prev.text + next.text } : null),
+    describe: (e) => (e.type === "tool" ? (e.status === "running" ? e.name : null) : undefined),
+  });
 
   constructor(private readonly opts: PresentationServiceOptions) {}
 
@@ -91,10 +106,46 @@ export class PresentationService {
     return listDecks(this.opts.home);
   }
 
-  async state(deck: DeckMeta): Promise<DeckState> {
+  /** Whether a turn is running for the deck, or about to. */
+  private busy(id: string): boolean {
+    return this.starting.has(id) || this.runs.has(id);
+  }
+
+  /** What the worker is doing for a deck, or null when it is idle. */
+  working(id: string): DeckWorking | null {
+    const info = this.runs.info(id);
+    return info ? { since: new Date(info.startedAt).toISOString(), activity: info.activity } : null;
+  }
+
+  /** The decks that are working now, by id. */
+  workingNow(): Record<string, DeckWorking> {
+    const out: Record<string, DeckWorking> = {};
+    for (const id of this.runs.ids()) {
+      const w = this.working(id);
+      if (w) out[id] = w;
+    }
+    return out;
+  }
+
+  async state(deck: DeckMeta, working: DeckWorking | null = this.working(deck.id)): Promise<DeckState> {
     const files = await scanDeck(deckDir(this.opts.home, deck.slug));
     const stage = deck.conversation === null ? "company" : !deck.brand_approved ? "brand" : !deck.template_approved ? "template" : "content";
-    return { stage, files, versions: versionsOf(files) };
+    return { stage, files, versions: versionsOf(files), working };
+  }
+
+  /** Watches the turn that is running for a deck, from its first event. Null when the deck is idle. */
+  watch(id: string): Subscription<PresentationEvent> | null {
+    return this.runs.subscribe(id);
+  }
+
+  /** Ends the turn that is running for a deck, and the process behind it. Returns whether there was one. */
+  stop(id: string): boolean {
+    return this.runs.abort(id);
+  }
+
+  /** Ends every turn. For shutdown: a process must not outlive the server that was paying attention to it. */
+  stopAll(): void {
+    this.runs.abortAll();
   }
 
   async get(id: string): Promise<{ deck: DeckMeta; state: DeckState; messages: DeckMessage[] }> {
@@ -127,7 +178,7 @@ export class PresentationService {
     const { home, skills } = this.opts;
     let deck = await getDeck(home, id);
     if (deck.conversation === null) throw new FactoryError("presentation-invalid", "The worker has not made the brand yet");
-    if (this.starting.has(id)) throw new FactoryError("chat-busy", "This presentation is still working");
+    if (this.busy(id)) throw new FactoryError("chat-busy", "This presentation is still working");
     if (deck.template_approved && selection.resetTemplate !== true) throw new FactoryError("presentation-blocked", "The template is approved. Changing the brand means the template is built again: confirm that first");
     this.starting.add(id);
     try {
@@ -152,7 +203,7 @@ export class PresentationService {
 
   async remove(id: string): Promise<void> {
     const deck = await getDeck(this.opts.home, id);
-    if (this.starting.has(id)) throw new FactoryError("chat-busy", "This presentation is still working");
+    if (this.busy(id)) throw new FactoryError("chat-busy", "This presentation is still working");
     if (deck.conversation !== null) await deleteConversation(this.opts.home, deck.conversation).catch(() => undefined);
     await deleteDeck(this.opts.home, id);
   }
@@ -178,7 +229,7 @@ export class PresentationService {
   async turn(id: string, input: DeckTurnInput): Promise<DeckRun> {
     const { home, chat } = this.opts;
     let deck = await getDeck(home, id);
-    if (this.starting.has(id)) throw new FactoryError("chat-busy", "This presentation is still working");
+    if (this.busy(id)) throw new FactoryError("chat-busy", "This presentation is still working");
     this.starting.add(id);
     let run: ChatRun | undefined;
     try {
@@ -191,7 +242,7 @@ export class PresentationService {
       const text = !first && deck.brand_edited ? `${BRAND_EDITED_NOTE}\n\n${answer}` : answer;
       if (input.changes && (input.prompt ?? "").trim() === "") throw new FactoryError("chat-invalid", "Say what should change");
 
-      const worker = await this.worker(deck);
+      const worker = { ...(await this.worker(deck)), timeoutMs: TURN_CEILING_MS };
       run = await chat.send({
         ...(first ? { prompt: openingPrompt(deck, text), skill: DECK_SKILL } : { conversation: deck.conversation as string, prompt: text }),
         worker,
@@ -210,7 +261,10 @@ export class PresentationService {
       this.starting.delete(id);
       throw err;
     }
-    return { deck, abort: run.abort, events: this.events(deck, run) };
+    // From here the turn belongs to the server: it is read in the background whether or not anyone watches.
+    this.runs.start(id, this.events(deck, run), run.abort);
+    const events = this.runs.subscribe(id) as Subscription<PresentationEvent>;
+    return { deck, abort: run.abort, events, close: events.close };
   }
 
   private async *events(deck: DeckMeta, run: ChatRun): AsyncGenerator<PresentationEvent> {
@@ -228,6 +282,7 @@ export class PresentationService {
     }
     const parsed = failed ? null : parseAsk(text).ask;
     if (parsed) yield { type: "ask", ask: parsed };
-    yield { type: "deck", deck, state: await this.state(deck) };
+    // The turn is over, but it is still registered until this ends: say so, or the state would claim it is working.
+    yield { type: "deck", deck, state: await this.state(deck, null) };
   }
 }

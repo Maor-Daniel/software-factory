@@ -1,6 +1,6 @@
 import type { Ask, BrandState, DeckFile, DeckMeta, DeckState } from "@factory/core";
 import { describe, expect, it } from "vitest";
-import { EMPTY_DRAFT, answerFor, applyState, candidatePath, contrastNote, contrastRatio, draftIsEmpty, effectiveRoles, fontLabel, hexProblem, normalizeHex, readableOn, selectionFor, backupLabel, deckFacts, filePath, lineDiff, optionsOf, previewsFor, stepsFor, visibleText } from "../src/presentation-ui";
+import { EMPTY_DRAFT, answerFor, applyState, candidatePath, contrastNote, contrastRatio, draftIsEmpty, effectiveRoles, fontLabel, hexProblem, normalizeHex, readableOn, selectionFor, backupLabel, deckFacts, filePath, lineDiff, optionsOf, previewsFor, stepsFor, visibleText, elapsedLabel, workingLine, workingIds } from "../src/presentation-ui";
 
 const single: Ask = { type: "single", question: "Scene?", options: ["landscape", { label: "city", description: "Dense" }] };
 const multi: Ask = { type: "multi", question: "Which slides?", options: ["team", "timeline"] };
@@ -59,6 +59,7 @@ const file = (path: string, kind: DeckFile["kind"], modified = "2026-01-01T00:00
 describe("previewsFor and deckFacts", () => {
   const state: DeckState = {
     stage: "template",
+    working: null,
     versions: ["drafts/deck-v2.0.html", "drafts/deck-v2.1.html"],
     files: [file("out/brand-book.pdf", "brand-book"), file("out/brand-book.png", "brand-book"), file("verify/sheet.png", "contact-sheet"), file("final/deck.html", "deck")],
   };
@@ -68,7 +69,7 @@ describe("previewsFor and deckFacts", () => {
     expect(p.brandBook?.path).toBe("out/brand-book.png");
     expect(p.sheet?.path).toBe("verify/sheet.png");
     expect(p.deck?.path).toBe("final/deck.html");
-    expect(previewsFor({ stage: "company", files: [], versions: [] })).toEqual({ deck: null, brandBook: null, sheet: null, versions: [] });
+    expect(previewsFor({ stage: "company", files: [], versions: [], working: null })).toEqual({ deck: null, brandBook: null, sheet: null, versions: [] });
   });
 
   it("lists what is known about the deck", () => {
@@ -185,5 +186,25 @@ describe("brand paths and labels", () => {
     expect(fontLabel("Heebo", true)).toBe("Heebo");
     expect(fontLabel("Georgia", false)).toBe("Georgia (no file - fallback)");
     expect(fontLabel(null, false)).toBe("None set");
+  });
+});
+
+describe("the working indicator", () => {
+  it("reads the elapsed time the way a person says it, and never goes negative", () => {
+    expect(elapsedLabel(-5000)).toBe("0s");
+    expect(elapsedLabel(42_900)).toBe("42s");
+    expect(elapsedLabel(185_000)).toBe("3m 05s");
+    expect(elapsedLabel(3_720_000)).toBe("1h 02m");
+  });
+
+  it("says what the worker is doing, or just that it works", () => {
+    const label = (t: string) => (t === "Read" ? "Read a file" : t);
+    expect(workingLine(null, label)).toBe("Working");
+    expect(workingLine("Read", label)).toBe("Working: read a file");
+  });
+
+  it("lists the working decks from the list answer, and none when it is missing", () => {
+    expect(workingIds({ a: {}, b: {} })).toEqual(["a", "b"]);
+    expect(workingIds(undefined)).toEqual([]);
   });
 });

@@ -9,6 +9,7 @@ import {
   DECK_SKILL,
   DEFAULT_AGENT_PROMPT,
   FactoryHome,
+  BackgroundRuns,
   PresentationService,
   SKILL_REQUIRED_FILES,
   buildChatArgs,
@@ -62,7 +63,7 @@ async function setup(opts: { skill?: "none" | "stub" | "full" } = {}) {
   return { base, home, ctx, skillDir, fake, service, chat };
 }
 
-async function drain(run: { events: AsyncGenerator<{ type: string }> }) {
+async function drain(run: { events: AsyncIterable<{ type: string }> }) {
   const out: Record<string, unknown>[] = [];
   for await (const e of run.events) out.push(e as unknown as Record<string, unknown>);
   return out;
@@ -405,6 +406,45 @@ describe("PresentationService", () => {
     expect(await realpathOf(deckDir(home, deck.slug))).toBe(deckDir(home, deck.slug));
   });
 
+  it("keeps working when nobody watches, shows it in get() and the list, and lets a late viewer see the whole turn", async () => {
+    const { service, fake } = await setup();
+    const deck = await service.create({ company: "Acme" });
+    await fake.say(answer("Done thinking", "s"));
+    await writeFile(path.join(fake.dir, "slow"), "");
+    const run = await service.turn(deck.id, {});
+    run.close();
+    // Nobody is watching, and the turn is still there.
+    expect((await service.get(deck.id)).state.working).toMatchObject({ activity: null });
+    expect(Object.keys(service.workingNow())).toEqual([deck.id]);
+    await expect(service.turn(deck.id, { prompt: "again" })).rejects.toMatchObject({ code: "chat-busy" });
+    await expect(service.remove(deck.id)).rejects.toMatchObject({ code: "chat-busy" });
+    const late = service.watch(deck.id);
+    expect(late).not.toBeNull();
+    expect(service.stop(deck.id)).toBe(true);
+    const events = await drain({ events: late as AsyncIterable<{ type: string }> });
+    expect(events[0]).toMatchObject({ type: "session" });
+    expect(events.at(-1)).toMatchObject({ type: "deck", state: { working: null } });
+    expect((await service.get(deck.id)).state.working).toBeNull();
+    expect(service.workingNow()).toEqual({});
+    expect(service.watch(deck.id)).toBeNull();
+    expect(service.stop(deck.id)).toBe(false);
+  });
+
+  it("stopAll ends the turns that run, so the process does not outlive the server", async () => {
+    const { service, fake } = await setup();
+    const deck = await service.create({ company: "Acme" });
+    await writeFile(path.join(fake.dir, "slow"), "");
+    const run = await service.turn(deck.id, {});
+    await new Promise((r) => setTimeout(r, 300));
+    const pid = Number((await readFile(path.join(fake.dir, "pid"), "utf8")).trim());
+    expect(() => process.kill(pid, 0)).not.toThrow();
+    service.stopAll();
+    await drain(run);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(() => process.kill(pid, 0)).toThrow();
+    expect(service.workingNow()).toEqual({});
+  });
+
   it("will not let the chat page continue a worker conversation", async () => {
     const { service, fake, chat } = await setup();
     const deck = await service.create({ company: "Acme" });
@@ -412,6 +452,84 @@ describe("PresentationService", () => {
     await drain(await service.turn(deck.id, {}));
     const conversation = (await service.get(deck.id)).deck.conversation as string;
     await expect(chat.send({ conversation, prompt: "hi" })).rejects.toMatchObject({ code: "chat-invalid" });
+  });
+});
+
+describe("BackgroundRuns", () => {
+  /** A source the test feeds by hand, and ends by hand. */
+  function manual() {
+    const queue: (string | null)[] = [];
+    let wake: (() => void) | null = null;
+    const push = (v: string | null) => {
+      queue.push(v);
+      wake?.();
+    };
+    async function* source(): AsyncGenerator<string> {
+      for (;;) {
+        const next = queue.shift();
+        if (next === null) return;
+        if (next !== undefined) {
+          yield next;
+          continue;
+        }
+        await new Promise<void>((r) => (wake = r));
+      }
+    }
+    return { source: source(), push };
+  }
+  const read = async (it: AsyncIterable<string>) => {
+    const out: string[] = [];
+    for await (const e of it) out.push(e);
+    return out;
+  };
+
+  it("keeps running when its only viewer leaves, and a late viewer gets what happened and then what happens", async () => {
+    const runs = new BackgroundRuns<string>();
+    const m = manual();
+    runs.start("a", m.source, () => m.push(null));
+    const first = runs.subscribe("a");
+    m.push("one");
+    await new Promise((r) => setTimeout(r, 5));
+    first?.close();
+    expect(runs.has("a")).toBe(true);
+    m.push("two");
+    const late = runs.subscribe("a");
+    m.push("three");
+    m.push(null);
+    expect(await read(late as AsyncIterable<string>)).toEqual(["one", "two", "three"]);
+    expect(runs.has("a")).toBe(false);
+    expect(runs.subscribe("a")).toBeNull();
+  });
+
+  it("merges neighbours, caps the buffer, tracks the activity, and refuses a second run for an id", async () => {
+    const runs = new BackgroundRuns<string>({ merge: (p, n) => (p.startsWith("t") && n.startsWith("t") ? p + n : null), describe: (e) => (e.startsWith("tool:") ? e : e === "idle" ? null : undefined), limit: 3 });
+    const m = manual();
+    runs.start("a", m.source, () => m.push(null));
+    expect(() => runs.start("a", manual().source, () => undefined)).toThrow();
+    for (const e of ["t1", "t2", "tool:Read", "x", "y", "z"]) m.push(e);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(runs.info("a")?.activity).toBe("tool:Read");
+    m.push("idle");
+    await new Promise((r) => setTimeout(r, 5));
+    expect(runs.info("a")?.activity).toBeNull();
+    const late = runs.subscribe("a");
+    m.push(null);
+    expect(await read(late as AsyncIterable<string>)).toEqual(["y", "z", "idle"]);
+  });
+
+  it("ends a run with abort and abortAll, and tells every viewer", async () => {
+    const runs = new BackgroundRuns<string>();
+    const a = manual();
+    const b = manual();
+    runs.start("a", a.source, () => a.push(null));
+    runs.start("b", b.source, () => b.push(null));
+    const watching = read(runs.subscribe("a") as AsyncIterable<string>);
+    expect(runs.abort("a")).toBe(true);
+    expect(await watching).toEqual([]);
+    expect(runs.abort("a")).toBe(false);
+    runs.abortAll();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(runs.ids()).toEqual([]);
   });
 });
 
