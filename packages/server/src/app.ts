@@ -89,6 +89,7 @@ import { registerChatRoutes } from "./chat";
 import { registerDreamerRoutes } from "./dreamer";
 import { registerPresentationRoutes } from "./presentations";
 import { registerReferenceRoutes } from "./references";
+import type { Redeployer } from "./redeploy";
 import { registerSystemRoutes } from "./system";
 import { serveWeb } from "./static";
 
@@ -132,6 +133,8 @@ export interface AppOptions {
   /** Reports the state of the background loop that follows firstmate. */
   supervisorStatus?: () => SupervisorStatus | null;
   version?: string;
+  /** Redeploys the checkout the server runs from. Only a server started from a checkout has one. */
+  redeployer?: Redeployer;
   /** Where to look for the outside tools whose versions are pinned. Tests point it at stand-ins. */
   tools?: DetectOptions;
   /** Where the export download is made. The system's temporary folder unless a test gives its own, so that tests do not count each other's folders. */
@@ -296,6 +299,8 @@ export function createApp(opts: AppOptions): Hono {
     c.json({
       ok: true,
       version: opts.version ?? "0.0.0",
+      // Changes with every start, so a page can tell that the server it asked to restart is the new one.
+      boot_id: opts.redeployer?.bootId ?? null,
       factory_id: home.manifest.id,
       schema_version: home.manifest.schema_version,
     }),
@@ -645,7 +650,7 @@ export function createApp(opts: AppOptions): Hono {
     return c.json({ settings: next.missions });
   });
 
-  registerSystemRoutes(app, { home, version: opts.version ?? "0.0.0", tools: opts.tools, downloadDir: opts.downloadDir });
+  registerSystemRoutes(app, { home, version: opts.version ?? "0.0.0", tools: opts.tools, downloadDir: opts.downloadDir, redeployer: opts.redeployer });
 
   app.all("/api/*", (c) => c.json({ error: "not found" }, 404));
 
