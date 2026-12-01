@@ -246,12 +246,16 @@ function MissingToken({ turnedDown }: { turnedDown: boolean }) {
   return (
     <div role="alert" className="alert alert-warning">
       <div className="space-y-1">
-        <h1 className="font-bold">{turnedDown ? "The server did not accept this page's token" : "No API token"}</h1>
+        <h1 className="font-bold">{turnedDown ? "The server did not accept this page's sign-in" : "This page is not signed in to the factory"}</h1>
         <p className="text-sm">
-          {turnedDown ? "The token was changed, or this address belongs to another factory. " : ""}
+          {turnedDown ? "The sign-in was changed, or this address belongs to another factory. " : ""}
+          This is the factory's own local sign-in, not a Claude or Anthropic API key. Workers and chats run on your Claude subscription.
+        </p>
+        <p className="text-sm">
           Run <code>factory open</code> in a terminal and it opens the factory in your browser, already signed in. Or open the full URL that{" "}
           <code>factory serve</code> printed. It ends with <code>#token=...</code>, and that token is how this page proves it may talk to the server.
-          After that the plain address works in any tab.
+          After that the plain address works in any tab. The browser keeps the sign-in per address, so <code>localhost</code> and{" "}
+          <code>127.0.0.1</code> each need it once.
         </p>
       </div>
     </div>

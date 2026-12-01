@@ -26,7 +26,7 @@ export function partLabel(name: string): { title: string; hint: string } {
 /** Why each folder stays behind, for the ones a bundle never carries. */
 export const LEFT_OUT_REASON: Record<string, string> = {
   ".cache": "caches that are rebuilt",
-  ".secret": "the API token",
+  ".secret": "the page's local sign-in token",
   ".tools": "cloned third-party tools",
   ".local": "where repos are checked out here, skill install records and firstmate's working files",
 };

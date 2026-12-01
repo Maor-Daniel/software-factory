@@ -309,7 +309,7 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
         await mkdir(path.dirname(pidFile), { recursive: true });
         await writeFile(pidFile, `${process.pid}\n`);
         io.out(`Factory running. Open: ${server.url}`);
-        io.out("The part after # is your API token, so keep it private. Press Ctrl+C to stop.");
+        io.out("The part after # is the page's local sign-in token (not a Claude or Anthropic key), so keep it private. Press Ctrl+C to stop.");
         await new Promise<void>((resolve) => {
           process.once("SIGINT", resolve);
           process.once("SIGTERM", resolve);
