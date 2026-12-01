@@ -38,6 +38,7 @@ import {
   type PipelineEvent,
   PipelineService,
   DreamerService,
+  FeaturesService,
   ProgramService,
   PresentationService,
   ProjectGateSetup,
@@ -119,6 +120,7 @@ import type { Redeployer } from "./redeploy";
 import { registerSystemRoutes } from "./system";
 import { registerChatRoutes } from "./chats";
 import { registerInterviewRoutes } from "./interviews";
+import { registerFeatureRoutes } from "./features";
 import { registerProgramRoutes } from "./programs";
 import { registerWorkerRoutes } from "./workers";
 import { registerWorkspaceRoutes } from "./workspace";
@@ -177,6 +179,8 @@ export interface AppOptions {
   interviews?: InterviewService;
   /** Big changes broken into connected chunks, each launched as an ordinary item. Defaults to Claude Code on this machine for planning. */
   programs?: ProgramService;
+  /** The feature critiquer. Tests give one with stand-in commands. */
+  features?: FeaturesService;
   version?: string;
   /** Redeploys the checkout the server runs from. Only a server started from a checkout has one. */
   redeployer?: Redeployer;
@@ -226,6 +230,10 @@ const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503 | 504>> = {
   "program-invalid": 409,
   "program-conflict": 409,
   "program-unavailable": 503,
+  "features-not-found": 404,
+  "features-invalid": 409,
+  "features-conflict": 409,
+  "features-unavailable": 503,
   "chat-busy": 409,
   "presentation-not-found": 404,
   "presentation-blocked": 409,
@@ -398,6 +406,7 @@ export function createApp(opts: AppOptions): Hono {
     opts.interviews ??
     new InterviewService({ home, account, globalSkillsDir: ctx.globalDir, workers, publish: (e) => hub.publish({ type: e.type, data: e.data }) });
   const programService = (programs = opts.programs ?? new ProgramService({ home, pipeline, publish: (e) => hub.publish({ type: e.type, data: e.data }) }));
+  const featuresService = opts.features ?? new FeaturesService({ home, pipeline, globalSkillsDir: ctx.globalDir, publish: (e) => hub.publish({ type: e.type, data: e.data }) });
   const app = new Hono();
 
   app.use("*", securityHeaders());
@@ -542,6 +551,7 @@ export function createApp(opts: AppOptions): Hono {
   registerChatRoutes(app, { chats });
   registerInterviewRoutes(app, { interviews });
   registerProgramRoutes(app, { programs: programService });
+  registerFeatureRoutes(app, { features: featuresService });
   const chatService = opts.chat ?? new FactoryChatService({ home, login: claude.login, skills: ctx });
   registerFactoryChatRoutes(app, { home, skills: ctx, chat: chatService });
   registerFileRoutes(app, { home, changes: chatService.approvals.changes, opener: opts.openFile });

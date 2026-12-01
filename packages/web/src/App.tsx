@@ -18,6 +18,7 @@ import { Workspace } from "./Workspace";
 import { Presentations } from "./Presentations";
 import { RunningPanel, useRunning } from "./Running";
 import { Files } from "./Files";
+import { Features } from "./Features";
 import { Programs } from "./Programs";
 import { WorkspaceHeader, WorkspaceOverview, Workspaces } from "./Workspaces";
 
@@ -59,6 +60,7 @@ const WORKSPACE_NAV: { label: string; page: WorkspacePage }[] = [
   { label: "Files", page: "files" },
   { label: "Pipeline", page: "pipeline" },
   { label: "Programs", page: "programs" },
+  { label: "Features", page: "features" },
   { label: "Presentations", page: "presentations" },
 ];
 
@@ -107,6 +109,7 @@ function Screen({ route }: { route: Route }) {
       {page === "files" ? <Files key={project} project={project} /> : null}
       {page === "pipeline" ? <Pipeline key={project} workspace={project} /> : null}
       {page === "programs" ? <Programs key={project} project={project} programId={id} /> : null}
+      {page === "features" ? <Features key={project} project={project} /> : null}
       {page === "presentations" ? <Presentations project={project} deckId={id} /> : null}
     </>
   );

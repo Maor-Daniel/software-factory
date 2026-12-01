@@ -71,10 +71,12 @@ describe("the file catalog", () => {
   it("describes again after a file changes, and not before", async () => {
     const { home, ref } = await setup();
     await addFileToEntry(home, ref.id, "x.md", md("# First"));
-    expect((await buildFileCatalog(home, ref)).files[0]?.description).toBe("First");
     const abs = path.join(referenceFilePath(home, ref.id), "x.md");
+    // A whole-millisecond mtime, so restoring it through a Date gives back the exact same time.
+    const before = new Date(1_700_000_000_000);
+    await utimes(abs, before, before);
+    expect((await buildFileCatalog(home, ref)).files[0]?.description).toBe("First");
     // Same size, same mtime: the cached description is served.
-    const before = new Date((await buildFileCatalog(home, ref)).files[0]?.mtime ?? 0);
     await writeFile(abs, "# Other");
     await utimes(abs, before, before);
     expect((await buildFileCatalog(home, ref)).files[0]?.description).toBe("First");

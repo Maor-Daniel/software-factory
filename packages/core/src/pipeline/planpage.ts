@@ -164,6 +164,33 @@ export function parsePollOutput(output: string): PollResult {
   return { kind: "feedback", prompts, ended };
 }
 
+/**
+ * The data of every `tracked-batch` prompt a poll returned, as parsed JSON and nothing more: the caller checks it against what it stored.
+ * A board queues its final answer as text that ends with `Context data: <json>`, the same shape the plan form uses, so this does not depend on how
+ * the tool carries a prompt's own data. A row of another tag, one without that tail and one whose tail is not JSON are skipped.
+ */
+export function parseBatchRows(output: string, limit = 20): unknown[] {
+  if (field(output, "status") !== "feedback") return [];
+  const lines = output.split("\n");
+  const header = lines.findIndex((l) => /^\s*prompts\[\d+\]\{[^}]*\}:\s*$/.test(l));
+  if (header < 0) return [];
+  const out: unknown[] = [];
+  for (const line of lines.slice(header + 1)) {
+    if (!/^\s{2,}\S/.test(line) || out.length >= limit) break;
+    const cols = splitRow(line.trim());
+    if ((cols[3] ?? "").trim() !== "tracked-batch") continue;
+    const prompt = cols[1] ?? "";
+    const at = prompt.indexOf("Context data:");
+    if (at < 0) continue;
+    try {
+      out.push(JSON.parse(prompt.slice(at + "Context data:".length).trim()));
+    } catch {
+      // not a form the factory wrote
+    }
+  }
+  return out;
+}
+
 /** Whether the person only said "approved". Anything with more in it, or pointed at part of the page, is feedback, never an approval. */
 export function isApproval(prompts: BoardPrompt[]): boolean {
   return prompts.length === 1 && (prompts[0]?.selector ?? "") === "" && /^(approved?|lgtm)[.!\s]*$/i.test(prompts[0]?.text ?? "");

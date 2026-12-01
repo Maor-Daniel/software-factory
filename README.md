@@ -325,6 +325,39 @@ Each write bumps the program's `version`, and a save made from an older version 
 Deleting a program moves its folder to `.local/deleted-programs/`, and the items it launched stay.
 The API is under `/api/programs`.
 
+## Feature critiquer
+
+The feature critiquer reviews an app feature by feature and turns the findings you choose into pipeline items.
+It lives in a project's workspace, under Features, and works on any registered project that has a checkout on this machine.
+
+1. Detect features.
+   A headless Claude Code run that can only read (Read, Grep and Glob, no Bash and no Write) maps the app into big features with small ones nested in them, each with the paths it lives in.
+   The code checks the answer: ids are made from the main path (so a second detection keeps them), nesting is one level, every path exists inside the checkout, and a secret in the answer is refused.
+   The detection records the commit and branch it read, and warns when the checkout has uncommitted changes.
+   Detecting again keeps the features you ticked that still exist and says which are gone.
+2. Tick what to review.
+   Ticking a big feature covers the small ones in it.
+   Nothing runs until you press Run critique, which shows how many reviews will run.
+3. Critique.
+   One read-only run per feature, two at a time, using the text of the `criticizer` skill from the factory store with an override: scope is this feature only, and the report is JSON and never a file.
+   Every finding has file and line evidence, or is marked an unverified suspicion.
+   A run fails if the checkout's HEAD, branch or `git status` changed while it ran, so the review can never change code.
+   A review is pinned to the commit the run was made at, and fails with "Start a new review" when the checkout has moved to another commit.
+   A feature that fails keeps its reason and can be retried alone, while the checkout is still at that commit.
+   A review left pending or running by a server restart shows as failed ("The review was interrupted") and can be retried.
+4. Review on Lavish board.
+   The critique is written as one Lavish page with a checkbox for every finding.
+   You queue your picks once, as a `tracked-batch` carrying `factory-feature-fixes.v1` with the run id and the finding ids, and press Send to Agent.
+5. Only a pick creates anything.
+   The factory polls the board.
+   It accepts a pick only when its schema and run id match and every finding id exists in the stored critique, and it builds each item's idea from the stored findings, never from the page.
+   One pipeline item is made per feature, a finding already sent is never sent again, and the plan is not started unless you ticked "Also start the plan of each new item" on the board.
+   No API route creates an item.
+
+A run is stored under `projects/<project>/features/` as `detection.yaml` and `runs/fx-xxxxxxxx/` (`run.yaml` and `board.html`).
+The API is under `/api/features/:project`.
+The server listens to a board while it is open, in memory: after a restart, press Review on Lavish board again to listen again.
+
 ## The first mate
 
 By default the factory supervises the workers itself, and nothing here is on.
@@ -1002,7 +1035,7 @@ The tests use recorded output of the real tools in `fixtures/` and stand-in prog
 ## Layout
 
 ```
-packages/core     FactoryHome (the folder layout), schemas, skills, pipeline, programs, firstmate and no-mistakes adapters, export/import, secret scan, SQLite index, doctor
+packages/core     FactoryHome (the folder layout), schemas, skills, pipeline, programs, feature critiquer, firstmate and no-mistakes adapters, export/import, secret scan, SQLite index, doctor
 packages/server   Hono API on 127.0.0.1: bearer token, Host/Origin guard, SSE, static UI
 packages/web      React + Vite + Tailwind/DaisyUI
 packages/cli      the `factory` command
