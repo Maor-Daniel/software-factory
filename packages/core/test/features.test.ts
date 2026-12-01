@@ -22,7 +22,7 @@ import {
   slugOfPath,
   writeRun,
 } from "../src";
-import { cleanupTempDirs, tempDir } from "./helpers";
+import { cleanupTempDirs, eventually, tempDir } from "./helpers";
 
 cleanupTempDirs();
 
@@ -418,8 +418,12 @@ describe("the service", () => {
       },
     });
     await svc.openBoard("acme", r.id);
-    for (let i = 0; i < 200 && created.length === 0; i++) await new Promise((x) => setTimeout(x, 10));
+    // The item is created first and recorded as sent after that, so wait for the record too: on a busy machine the gap is long enough to read an empty one.
+    const sent = await eventually(async () => {
+      const run = await svc.getRun("acme", r.id);
+      return Object.keys(run.sent).length > 0 ? run.sent : null;
+    }, "the sent item to be recorded");
     expect(created).toEqual(["Fix 1 review finding: Sign in"]);
-    expect((await svc.getRun("acme", r.id)).sent).toEqual({ "src-auth-1": "w-00000009" });
+    expect(sent).toEqual({ "src-auth-1": "w-00000009" });
   });
 });
