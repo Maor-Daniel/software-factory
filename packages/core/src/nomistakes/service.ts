@@ -1,11 +1,12 @@
 import path from "node:path";
 import { z } from "zod";
 import { FactoryError } from "../errors";
+import type { PullRequestInfo } from "../activity/github";
 import type { FactoryHome } from "../home";
 import type { MissionRunner } from "../missions/types";
 import { type ItemState, type WorkItem, taskIdFor } from "../pipeline/types";
 import { listItems, readItemFile, writeItemFile } from "../pipeline/items";
-import type { PipelineService } from "../pipeline/service";
+import type { ItemView, PipelineService } from "../pipeline/service";
 import type { NoMistakesClient } from "./client";
 import { FINDING_ID, type GateLog, type GateRound, type GateRun, RUN_ID } from "./types";
 
@@ -56,6 +57,23 @@ export const DecisionSchema = z.discriminatedUnion("action", [
 ]);
 export type GateDecision = z.infer<typeof DecisionSchema>;
 
+/** Reads one pull request on GitHub. The factory's GitHub client is one. */
+export interface PullRequestReader {
+  pullRequest(url: string): Promise<PullRequestInfo>;
+}
+
+/** Whether a gate whose worker is gone can be gone on from the pull request it opened, and if not, why. */
+export interface GateContinuation {
+  /** True when the gate finished its steps up to the pull request, and the pull request is merged or open with no failing checks. */
+  available: boolean;
+  /** Why it is not, in words for a person. */
+  reason: string | null;
+  pr: string | null;
+  /** What GitHub says about the pull request, when it could be read. */
+  state: "merged" | "open" | null;
+  branch: string | null;
+}
+
 const GateRefSchema = z.object({ run: z.string().regex(RUN_ID), branch: z.string().optional() });
 
 /** A run that has ended and will not change again. A run waiting on CI still says running. */
@@ -71,6 +89,8 @@ export interface GateServiceDeps {
   runner: MissionRunner;
   /** How long a view is reused. A page that polls and an event stream that refreshes should not each run the tool. */
   cacheMs?: number;
+  /** Reads pull requests, to go on from one a lost gate opened. Without it nothing can be continued. */
+  github?: PullRequestReader;
 }
 
 /**
@@ -229,6 +249,51 @@ export class GateService {
       unsendable,
       can: { approve: true, fix: wait.findings.length > 0 && unsendable.length === 0, complete_coverage: wait.coverage_incomplete },
     };
+  }
+
+  // ---- going on without a worker ---------------------------------------------------------------------------------------
+
+  /**
+   * Whether a gate whose worker is gone can be gone on from. The gate runs in the no-mistakes daemon, which outlives the worker: a run that got
+   * through its push and pull request steps has done its part, and only the worker's hand-off to the factory was lost. That is shown from the run
+   * itself and from GitHub, never from anything the worker wrote. A pull request with a failing or running check, a draft, or a closed one is not gone on from.
+   */
+  async continuation(id: string): Promise<GateContinuation> {
+    const no = (reason: string, over: Partial<GateContinuation> = {}): GateContinuation => ({ available: false, reason, pr: null, state: null, branch: null, ...over });
+    const lost = (await this.deps.pipeline.get(id)).lost;
+    if (lost?.stage !== "gate") return no("The gate worker is not gone, so there is nothing to continue from");
+    const view = await this.view(id, { fresh: true });
+    const run = view.run;
+    if (!view.available || !run) return no(view.reason ?? "The gate's own run cannot be read");
+    const finished = (step: string) => run.steps.some((s) => s.step === step && s.status === "completed");
+    const found = { pr: run.pr, branch: run.branch || null };
+    if (!run.pr) return no("The gate has not opened a pull request, so there is nothing to continue from", found);
+    if (run.gate !== null || !finished("push") || !finished("pr") || run.outcome === "failed" || run.outcome === "cancelled") {
+      return no("The gate has not got as far as opening its pull request, or it stopped, so there is nothing to continue from", found);
+    }
+    if (!this.deps.github) return no("GitHub cannot be read from here, so the pull request cannot be checked", found);
+    let info: PullRequestInfo;
+    try {
+      info = await this.deps.github.pullRequest(run.pr);
+    } catch (err) {
+      if (err instanceof FactoryError) return no(`GitHub could not be read: ${err.message}`, found);
+      throw err;
+    }
+    if (info.state === "closed") return no("The pull request was closed without being merged", found);
+    if (info.state === "merged") return { available: true, reason: null, ...found, state: "merged" };
+    if (info.draft) return no("The pull request is a draft", { ...found, state: "open" });
+    if (info.checks === "failed") return no("A check on the pull request is failing. Look at it on GitHub", { ...found, state: "open" });
+    if (info.checks === "pending") return no("The pull request's checks are still running. Continue once they have finished", { ...found, state: "open" });
+    return { available: true, reason: null, ...found, state: "open" };
+  }
+
+  /** Goes on from the pull request a lost gate opened: see `continuation` for when, and `PipelineService.continueLostGate` for what it records. */
+  async continueFromPullRequest(id: string): Promise<ItemView> {
+    const c = await this.continuation(id);
+    if (!c.available || !c.pr || !c.state) throw new FactoryError("pipeline-invalid", c.reason ?? "Nothing can be continued from the gate");
+    const view = await this.deps.pipeline.continueLostGate(id, { pr: c.pr, merged: c.state === "merged", branch: c.branch });
+    this.cache.delete(id);
+    return view;
   }
 
   // ---- deciding ------------------------------------------------------------------------------------------------------------

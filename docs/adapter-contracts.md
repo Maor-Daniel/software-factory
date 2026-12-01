@@ -47,6 +47,15 @@ recommendation in [section 6](#6-recommendation-headless-vs-agent-driven-firstma
    the other exited 1 within 2 s with `this home's task set is locked by another spawn; refusing to create task
    e6-a rather than racing it`. The factory must serialise spawns per home (a queue), and treat that message as
    "retry", which is different from exit 75 ("deferred by capacity").
+   The project's Treehouse lock is a second source of the same kind of refusal.
+   Every home on the machine whose clone has the same origin shares it, and a teardown of another worker of that project holds it while it returns the slot.
+   A spawn made meanwhile exits 1 within 2 s with `another Treehouse slot allocation or return is in progress for <project>; refusing to race it` (fixture `fm-spawn.project-lock-refusal.txt`).
+   Nothing is created (no record, window or worktree), so it is a "retry" too.
+   `fm-spawn.sh` also refuses with `task set is locked by a forced teardown` and `task set is locked by another operation`, and on the orca backend with `another spawn or cleanup holds the shared project lock`.
+   The adapter treats all of these as "retry" and waits about a minute (10 tries, a little longer each time) before it reports one.
+   A lock whose holder died is taken over by the next try.
+   The guard's `WARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else.` often comes first on stderr.
+   It is advice for the supervisor and not the reason for the refusal, so the adapter drops it from messages.
 4. **`fm-spawn.sh` with the default `claude` harness launches `claude --dangerously-skip-permissions`** in the
    worker pane (opt-out: `config/claude-permission-mode` = `auto`), and registers workspace trust by editing
    `${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json` (`fm-claude-trust.sh`). Real spawns therefore write into the
@@ -545,6 +554,12 @@ with the stand-in worker) has: `id, kind, harness, mode, yolo, branch, project, 
 ledger/status log, with `current_state` as a liveness hint only**. `paths.status_log.last_event.age_seconds` is
 a plain number. Keep the zod schema `.passthrough()` (rows grow fields). A `claude` worker's `current_state`
 values are unverified.
+**A worker whose terminal is gone** (checked on 2026-11-30 by running the real script against a throwaway home whose
+task record named a tmux window that does not exist): `endpoint.exists` is `false` and `endpoint.status` is `absent`,
+while `endpoint.exists` is `null` when firstmate could not tell. Only a plain `false` means gone. The task's row,
+`paths.worktree` and `paths.status_log` are still there, and `paths.worktree.present` says whether the checkout is.
+`fm-control.sh relaunch` and `fm-spawn.sh --relaunch` refuse such a task by design, so the factory starts it again by
+`retire` and a new `dispatch` (see "A worker whose terminal is gone" in the README).
 Also written by snapshot/spawn: `state/home-summary.json` (fixture `fm-home-summary.json`).
 
 ### 4.6 E2 - fleet ledger
@@ -966,3 +981,84 @@ Decisions this led to:
 - The home's backlog is set to `manual` before the first mate or any worker starts, and the policy forbids creating one.
 
 Not tested: a live first mate acting on these notes, a real held question under a live first mate, and a real merge that lifted a hold.
+## 11. Claude Code chat stream (`claude -p`)
+
+Captured on 2026-11-26 with Claude Code 2.1.332.
+The fixture is `fixtures/claude-stream.ok.jsonl`.
+It is a real run of a trivial prompt, cut down to the fields the factory reads and with the machine and account details removed.
+
+Command:
+
+```
+claude -p --output-format stream-json --include-partial-messages --verbose [--resume <session_id>] [--append-system-prompt <text>]
+       --tools "Read,Grep,Glob,WebSearch,WebFetch" --allowedTools "Read,Grep,Glob,WebSearch,WebFetch" --permission-mode default -- <prompt>
+```
+
+- `--bare` is not used. It reads only `ANTHROPIC_API_KEY` or an `apiKeyHelper` and never the OAuth login, and it skips CLAUDE.md, skills, plugins and hooks.
+- `--` before the prompt keeps a prompt that starts with a dash from being read as a flag, and keeps the variadic tool flags from taking it.
+- The stdin is closed and there is no terminal, so Claude Code cannot ask for approval. It also takes its own session id from the first `system/init` line of every turn, including a resumed one.
+- The user's own skills, agents and commands load by default in this mode (they are listed in `system/init` and `system/commands_changed`).
+
+Lines, one JSON object each (anything else is ignored):
+
+| `type` | What the factory takes from it |
+| --- | --- |
+| `system`, `subtype: init` | `session_id` |
+| `system`, `subtype: status` | `status` (for example `requesting`), shown while nothing has been written yet |
+| `stream_event` with `event.type: content_block_delta` and `delta.type: text_delta` | `delta.text`, the answer as it is written |
+| `stream_event` with `content_block_start` of a `tool_use` block, and `assistant` messages with a `tool_use` block | the tool's `id` and `name`, never its input |
+| `user` messages with a `tool_result` block | the `tool_use_id` and `is_error`, never the content |
+| `assistant` | its `text` blocks, only when no `text_delta` came before it (older CLI, or partial output off) |
+| `rate_limit_event` | `rate_limit_info.status`, `rateLimitType`, `resetsAt` |
+| `result` | `is_error`, and `result` or the `errors` list (the error text), `total_cost_usd`, `usage.input_tokens`, `usage.output_tokens`, `stop_reason`. With no text before it, `result` is the answer |
+
+Lines with a `parent_tool_use_id` (a subagent talking) are left out.
+A fallback if a future version changes this stream is `--output-format json`, which prints one object with `result`, `session_id` and `total_cost_usd`.
+The version is pinned by `factory tools pin`, so a change shows up in `factory doctor`.
+
+`--resume` was exercised for real: a second call with the first call's `session_id` remembered what the first one said.
+A session that Claude Code no longer has prints `No conversation found with session ID: ...` on stderr, and ends with an error `result` line that carries it in `errors` (`fixtures/claude-stream.error-resume.jsonl`).
+The factory turns that into a plain explanation.
+
+## 10. The presentation worker (`claude -p --agents ... --agent ...`)
+
+The worker is a chat turn run as an agent, in the deck's project folder, with its own tools and a hook.
+It is built by `buildChatArgs` when a `worker` is given, and only factory code can give one.
+
+```
+claude -p --output-format stream-json --include-partial-messages --verbose [--resume <session_id>]
+       --agents '{"presentation-worker":{"description":...,"prompt":<the saved prompt>}}' --agent presentation-worker
+       --settings '{"hooks":{"PreToolUse":[{"matcher":"Write|Edit|NotebookEdit|Read|Glob|Grep|Bash","hooks":[{"type":"command","command":"node <confine.mjs> <deck> <skill>"}]}]}}'
+       --add-dir <skill folder> --tools "Read,Glob,Grep,Write,Edit,WebFetch,Bash"
+       --allowedTools "Read,Glob,Grep,Write,Edit,WebFetch,Bash(python3 -I *),Bash(node *),..." --permission-mode default -- "/mantis-client-deck <first message>"
+```
+
+Checked against a real Claude Code on 2026-11-29 with a stand-in prompt and an empty skill folder:
+
+- `--agents` with `--agent` runs the main thread as that agent, and `--settings` with a `PreToolUse` hook is honoured in `-p` mode.
+- A Write inside the working folder is allowed. A Write outside the working folders is refused by Claude Code itself.
+- The hook also confines Read, Glob and Grep to the deck and skill folders, and refuses `..`, `{` and a leading `~` in a Glob pattern or Grep `glob` (tested in `packages/core/test/presentation.test.ts`).
+- A Bash command that names `/etc/hosts` is refused by the hook (exit code 2 with a reason on stderr), and the agent reports it without trying to get around it.
+- `--add-dir` and `--tools` as variadic flags are safe because the prompt follows `--`, and another flag always comes between them and it.
+
+Not checked, because the complete skill is not on this machine:
+
+- That `/mantis-client-deck <text>` in the first message loads the skill and runs its scripts end to end.
+- That the `Bash(...)` allow patterns cover every command the skill's workflow runs.
+
+A second worker, Dreamer, uses the same engine with `kind: "dreamer"`, the agent `dreamer`, `--tools WebSearch,WebFetch`, and no `--settings` and no `--add-dir`.
+A worker with no tool that reads, writes or runs needs no hook, so `settingsJson` and `addDirs` are optional in `ChatWorkerSpec` and `buildChatArgs` leaves the flags out when they are absent (tested in `packages/core/test/dreamer.test.ts`).
+It also ends a message with a `dream` block (JSON: `topic`, `coverage`, `brief`, `feasibility`, `ready`) before the `ask` block.
+That contract is read after the last word and checked by `applyDream`, and is not repaired when it is wrong.
+
+The `ask` block is the one contract the model keeps: a fenced block named `ask` at the end of a message, with one JSON object of type `single`, `multi`, `text`, `approve` or `documents` (fixtures are in `packages/core/test/presentation.test.ts`).
+
+## 11. A hook that waits for a person (`PreToolUse`, checked 2026-11-30 on Claude Code in `-p` mode)
+
+The chat mode "Ask me before changing files" gives `-p`, which cannot ask, a way to ask: `--tools Read,Grep,Glob,WebSearch,WebFetch,Write,Edit --allowedTools Read,Grep,Glob,WebSearch,WebFetch` and `--settings '{"hooks":{"PreToolUse":[{"matcher":"Write|Edit","hooks":[{"type":"command","command":"...","timeout":1320}]}]}}'`.
+
+- Claude Code runs the hook before the call and waits for it. A spike hook that slept 3 seconds and then printed `allow` let the `Write` through, and one that printed `deny` stopped it, with the file not created in either wait.
+- stdin is JSON with `tool_name`, `tool_use_id`, `cwd`, `permission_mode` and `tool_input` (`file_path` and `content` for `Write`, `file_path`, `old_string`, `new_string` and `replace_all` for `Edit`).
+- The decision is printed on stdout as `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"|"deny","permissionDecisionReason":"..."}}` with exit code 0. The reason is what Claude is told.
+- `timeout` is in seconds. The factory's hook waits 20 minutes for a person and the setting is set 2 minutes above that.
+- The hook is written in `packages/core/src/chat/approvals.ts` and is the only place that knows this format. `packages/core/test/chat-approvals.test.ts` runs the real script with crafted stdin.

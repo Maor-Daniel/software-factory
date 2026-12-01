@@ -129,6 +129,47 @@ describe("opening a page with lavish-axi", () => {
 });
 
 const POLL_HEAD = "session:\n  file: /x/plan.html\n  status: feedback\n  session_ended: false\n";
+/** What the plan board's decision form queues, in the shape its own tests give firstmate's adapter. */
+const formRow = (selection: string, note: string, over: Record<string, unknown> = {}) => {
+  const data = { schema: "fm-bearings-answer.v1", question: "w-0a1b2c3d", selection, note, ...over };
+  const prompt = `Decision: ${selection}. Context data: ${JSON.stringify(data)}`;
+  return `${POLL_HEAD}prompts[1]{uid,prompt,selector,tag,text}:\n  "",${JSON.stringify(prompt)},"",choice,"Decision"\n`;
+};
+
+describe("the plan board decision form", () => {
+  const promptsOf = (out: string) => {
+    const r = parsePollOutput(out);
+    return r.kind === "feedback" ? r.prompts : [];
+  };
+  it("reads Approve as the person saying approved, which approves the plan", () => {
+    const row = formRow("approve", "");
+    expect(parsePollOutput(row)).toMatchObject({ kind: "feedback", prompts: [{ text: "approved", selector: "" }] });
+    expect(isApproval(promptsOf(row))).toBe(true);
+  });
+
+  it("reads a change request and a question as comments for the scout, never as an approval", () => {
+    for (const [pick, lead] of [["changes", "Changes requested"], ["question", "Question about the plan"]] as const) {
+      const row = formRow(pick, "what about RTL?");
+      expect(parsePollOutput(row)).toMatchObject({ kind: "feedback", prompts: [{ text: `${lead}: what about RTL?`, selector: "" }] });
+      expect(isApproval(promptsOf(row))).toBe(false);
+    }
+  });
+
+  it("reads nothing into a form that is not the factory's, an answer that is not one of the three, or data that is not JSON", () => {
+    for (const row of [formRow("approve", "", { schema: "other" }), formRow("approve", "", { question: "bad key!" }), formRow("rm-rf", ""), formRow("approve", "").replace("Context data: {", "Context data: {{")]) {
+      expect(isApproval(promptsOf(row)), row).toBe(false);
+      // Left as it was: the prompt column is the comment, and nothing the form would have said is made up.
+      expect(promptsOf(row)[0]?.text, row).toMatch(/^Decision:/);
+    }
+  });
+
+  it("reads only a choice row as the form, so a typed message that happens to carry the same text is just a comment", () => {
+    const typed = formRow("approve", "").replace(",choice,", ",message,");
+    expect(promptsOf(typed)[0]?.text).toMatch(/^Decision: approve/);
+    expect(isApproval(promptsOf(typed))).toBe(false);
+  });
+});
+
 const POLL_APPROVED = `${POLL_HEAD.replace("false", "true")}  ended_by: user\nprompts[1]{uid,prompt,selector,tag,text}:\n  "",approved,"",message,Freeform message\nnext_step: Stop polling.\n`;
 
 describe("reading what lavish-axi poll printed", () => {

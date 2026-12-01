@@ -1,4 +1,4 @@
-import type { ItemSummary, StageId, StageStatus } from "@factory/core";
+import type { Attention, GateContinuation, ItemSummary, LostWorker, StageId, StageStatus } from "@factory/core";
 import { ApiError, subscribe } from "./api";
 
 export const STAGE_TITLE: Record<StageId, string> = {
@@ -28,6 +28,45 @@ export const STATUS: Record<StageStatus, { text: string; cls: string }> = {
 export function filterItemsByTitle<T extends Pick<ItemSummary, "title">>(items: T[], text: string): T[] {
   const q = text.trim().toLowerCase();
   return q ? items.filter((i) => i.title.toLowerCase().includes(q)) : items;
+}
+
+/** A stage whose worker is gone is not running, whatever the log still says, so its badge says what is true. */
+export function stageBadge(status: StageStatus, workerGone: boolean): { text: string; cls: string } {
+  return workerGone ? { text: "Worker is gone", cls: "badge-soft badge-error" } : STATUS[status];
+}
+
+/** What the person is told about a worker whose terminal is gone, by the stage it was working on. Written by the factory, so it is never worker text. */
+export function lostHint(lost: Pick<LostWorker, "stage" | "restartable">, round = 1): string {
+  if (lost.stage === "plan") {
+    return "The scout's terminal no longer exists, as after the Mac was restarted, so the plan will never be finished by itself. Restarting stops the old scout and starts a new one from your idea. Nothing in your code changes.";
+  }
+  if (!lost.restartable) {
+    return "The worker that was running the review gate is gone. Its build is already finished and committed on its branch, so a new worker would do the whole build again, and the gate can only be run and answered inside that worker's own terminal. So nothing is restarted for you.";
+  }
+  const from = round > 1 ? "the plan and your request for changes" : "the plan";
+  return `The worker's terminal no longer exists, as after the Mac was restarted, so the build will never go on by itself. Restarting first saves everything the worker wrote, committed or not, then starts a new worker from ${from}. The new worker does not remember the old one. The Activity tab says where the saved copy is.`;
+}
+
+/** What is left to do for a gate whose worker is gone when its own pull request cannot be gone on from. */
+export const GATE_BY_HAND = "Finish the gate by hand in its checkout, or delete this item.";
+
+/**
+ * What the person is told about going on from the pull request a lost gate opened, once the factory has read the gate's own run and GitHub. Null while that is not known.
+ * Written by the factory: the pull request's address is shown as a link by the screen, and the reason is the factory's own.
+ */
+export function continueText(c: Pick<GateContinuation, "available" | "reason" | "state"> | null): string | null {
+  if (!c) return null;
+  if (!c.available) return `Going on from the gate's own pull request is not possible: ${c.reason ?? "the gate has not finished"}. ${GATE_BY_HAND}`;
+  return c.state === "merged"
+    ? "The gate had already finished its steps and opened a pull request, and GitHub shows it merged. Continuing marks the gate passed and the pull request ready and merged here, and the item is done."
+    : "The gate had already finished its steps and opened a pull request, and GitHub shows it open with no failing checks. Continuing moves the item on to PR & CI and has firstmate follow the pull request, as the worker's hand-off would have.";
+}
+
+/** The one line a board card shows in place of the stage's own detail while the worker is gone, because that detail still says it is working. */
+export function lostCardLine(attention: Pick<Attention, "kind"> | null | undefined): string | null {
+  if (attention?.kind === "worker-lost") return "Open it to restart the worker. Its changes are saved first.";
+  if (attention?.kind === "gate-lost") return "Open it: the gate may already have finished.";
+  return null;
 }
 
 /** The plan scout can be thrown away and started again while it is working or waiting for a person. It only reads the code, so nothing of yours is lost. */
@@ -121,4 +160,31 @@ export const isConsentError = (err: unknown): boolean => err instanceof ApiError
  */
 export function waitsForDecision(current: StageId | null, status: StageStatus | undefined, gateOpen: boolean): boolean {
   return current !== null && current !== "brief" && status === "needs-human" && !gateOpen;
+}
+
+/** How many items wait for a person to act. Failed and stopped items show as problems but are not counted. */
+export function countNeedsYou(items: Pick<ItemSummary, "attention">[]): number {
+  return items.filter((i) => i.attention?.level === "action").length;
+}
+
+/** Items that need action first, otherwise in the given order. Stable, so it only reorders what must move up. */
+export function attentionFirst<T extends Pick<ItemSummary, "attention">>(items: T[]): T[] {
+  const rank = (i: T) => (i.attention?.level === "action" ? 0 : i.attention ? 1 : 2);
+  return items.map((item, n) => ({ item, n })).sort((a, b) => rank(a.item) - rank(b.item) || a.n - b.n).map((x) => x.item);
+}
+
+/** Keep only items that need action, when the "Needs you" filter is on. */
+export function filterNeedsYou<T extends Pick<ItemSummary, "attention">>(items: T[], on: boolean): T[] {
+  return on ? items.filter((i) => i.attention?.level === "action") : items;
+}
+
+export const ATTENTION_STYLE: Record<"action" | "problem", { badge: string; edge: string; icon: string }> = {
+  action: { badge: "badge-warning", edge: "border-l-4 border-l-warning bg-warning/10", icon: "\u25CF" },
+  problem: { badge: "badge-error badge-soft", edge: "border-l-4 border-l-error bg-error/5", icon: "\u25B2" },
+};
+
+export const APP_TITLE = "Software Factory";
+
+export function titleWithCount(count: number): string {
+  return count > 0 ? `(${count}) ${APP_TITLE}` : APP_TITLE;
 }

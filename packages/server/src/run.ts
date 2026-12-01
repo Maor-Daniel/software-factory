@@ -12,7 +12,7 @@ import {
   FleetLedgerTail,
   GateService,
   GithubClient,
-  Housekeeper,
+  WorkerCleaner,
   MissionSupervisor,
   PipelineService,
   PrimaryKeeper,
@@ -26,6 +26,8 @@ import { serve } from "@hono/node-server";
 import { loadOrCreateToken } from "./auth";
 import { createApp } from "./app";
 import { EventHub } from "./events";
+import { Redeployer, findCheckoutRoot } from "./redeploy";
+import { spawnRelauncher } from "./relaunch";
 
 export interface RunningServer {
   /** Where the UI is, with the API token in the fragment (fragments are never sent to a server). */
@@ -47,6 +49,10 @@ export interface StartOptions {
   version?: string;
   /** Follow firstmate in the background (ledger, reconcile, watcher). On by default, and tests turn it off. */
   supervise?: boolean;
+  /** The checkout the server runs from, for Redeploy. Found from this file's place by default, and not a checkout when installed as a package. */
+  checkoutRoot?: string;
+  /** How a redeploy ends this server. By default it signals itself, which takes the same road as Ctrl+C. */
+  stop?: () => void;
 }
 
 /** Start the factory server. It binds to 127.0.0.1 only, and there is deliberately no option to change that. */
@@ -64,20 +70,21 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
   let active = false;
   // A real first mate, when the settings say it supervises. It is started while there is work and stopped when there is none for a while.
   const keeper = new PrimaryKeeper({ primary: runner.primary, enabled: supervisedByFirstMate, wanted: () => active });
-  // A first mate tears down finished workers when it is asked to, so the pipeline asks it, while one supervises.
-  const housekeeping = new Housekeeper({ home: opts.home, scripts: runner.scripts, keeper, enabled: supervisedByFirstMate });
+  // A finished worker holds one of a fixed number of worktrees until it is torn down, and a first mate left to do it did not keep up, so the factory does it itself.
+  const cleanup = new WorkerCleaner({ scripts: runner.scripts });
   const pipeline = new PipelineService({
     home: opts.home,
     runner,
     globalSkillsDir,
     publish: (e) => hub.publish({ type: e.type, data: e.data }),
-    housekeeping,
+    cleanup,
   });
 
-  const gate = new GateService({ home: opts.home, client: noMistakes, pipeline, runner });
+  const github = new GithubClient();
+  const gate = new GateService({ home: opts.home, client: noMistakes, pipeline, runner, github });
   // The same client, daemon and runner as the builds use, so a gate set up by hand and one set up by a build are the same thing.
   const projectGate = new ProjectGateSetup({ home: opts.home, clones: runner, setup: gateSetup, client: noMistakes });
-  const activity = new ActivityService({ home: opts.home, github: new GithubClient(), publish: (e) => hub.publish({ type: e.type, data: e.data }) });
+  const activity = new ActivityService({ home: opts.home, github, publish: (e) => hub.publish({ type: e.type, data: e.data }) });
 
   const workers = new WorkerService({
     home: opts.home,
@@ -125,7 +132,36 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
     keeper.start();
   }
 
+  // Whatever the app runs in the background must end with the server: a worker must not go on, unseen, after Ctrl+C.
+  const closers: (() => void)[] = [];
+  // Redeploy: the pieces that bring this checkout up to date and start the same command again once this server is gone.
+  let boundPort = opts.port;
+  const redeployer = new Redeployer({
+    root: opts.checkoutRoot ?? findCheckoutRoot(import.meta.url),
+    publish: (job) => hub.publish({ type: "system.redeploy", data: job }),
+    relaunch: spawnRelauncher,
+    spec: () => ({
+      command: process.execPath,
+      args: [...process.execArgv, ...process.argv.slice(1)],
+      cwd: process.cwd(),
+      env: process.env,
+      pid: process.pid,
+      port: boundPort,
+      logDir: opts.home.resolve(".local", "logs"),
+    }),
+    stop:
+      opts.stop ??
+      (() => {
+        process.kill(process.pid, "SIGTERM");
+        // If something keeps the process from ending on its own, the replacement must not wait for it forever.
+        setTimeout(() => process.exit(0), 10_000).unref();
+      }),
+  });
+  await redeployer.init();
+
   const app = createApp({
+    redeployer,
+    onClose: (stop) => closers.push(stop),
     home: opts.home,
     token,
     allowedHosts,
@@ -155,6 +191,7 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
 
   const address = server.address();
   const port = typeof address === "object" && address ? address.port : opts.port;
+  boundPort = port;
   return {
     url: `http://127.0.0.1:${port}/#token=${token}`,
     port,
@@ -168,6 +205,7 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
       await new Promise<void>((resolve) => {
         keeper.stop();
         supervisor.stop();
+        for (const stop of closers) stop();
         server.close(() => resolve());
         // Open SSE streams would keep close() waiting forever.
         (server as { closeAllConnections?: () => void }).closeAllConnections?.();

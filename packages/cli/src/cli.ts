@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,9 +13,12 @@ import {
   FIRSTMATE_PINNED,
   FactoryHome,
   FirstmateRunner,
+  GitActions,
   GithubClient,
   type Inventory,
   MAX_UPLOAD_BYTES,
+  Organizer,
+  type OrganizePreview,
   type SkillScope,
   type SkillsContext,
   type ToolState,
@@ -27,6 +30,7 @@ import {
   cleanTags,
   createFileReference,
   createGate,
+  createNewProject,
   createUrlReference,
   defaultGlobalSkillsDir,
   deleteReference,
@@ -84,6 +88,7 @@ const USAGE = `factory <command> [options]
 Commands:
   init                     Create a new factory home
   serve [--port N]         Start the local web UI (binds to 127.0.0.1 only)
+  stop                     Stop a factory that Redeploy (or serve) started, using the pid it wrote in the home
   open [--port N]          Open the running factory in your browser, already signed in (--print shows the address instead)
   export [--out FILE]      Write a portable bundle (.tar.gz) of the home
          [--dry-run]       Show what the bundle would hold and what the secret scan says, and write nothing
@@ -93,7 +98,15 @@ Commands:
   tools                    Show the versions of the outside tools against the ones pinned in the home
   tools pin                Pin the versions in use now, so an export carries them and doctor can warn when one moves
   reindex                  Rebuild the SQLite index from the files
+  organize <folder>        Sort the files of a folder into sub-folders by kind (Presentations, Documents, Chats, Code and so on)
+         [--dry-run]       Show what would move, and move nothing
+         [--yes]           Move the files. Without it, only the list is shown
+  organize undo <folder>   Put back what the last organize of that folder moved
   project add <path>       Register a git checkout as a project (--name NAME to override)
+  project new <name>       Start a project from nothing: a folder, git, a private GitHub repository, the push, and the project
+         --parent DIR      The folder to make it in (it must not be a git checkout)
+         --owner OWNER     The GitHub account or organisation to create the repository under
+         [--idea TEXT]     What it is for, which goes into the README
   project list             List registered projects
   skills list              Show every skill in the global and project skill folders
   skills adopt <name>      Copy an existing skill into the factory
@@ -143,6 +156,22 @@ function formatInventory(inv: Inventory, only: SkillScope): string[] {
   return lines;
 }
 
+/** What a preview of organizing a folder says, as lines of text. */
+export function organizeLines(p: OrganizePreview): string[] {
+  if (p.blocked !== null) return [p.blocked];
+  if (p.tooMany) return [`${p.folder} has more than ${p.limit} files. Organize a smaller folder.`];
+  const lines: string[] = [];
+  if (p.moves.length === 0) lines.push(`Nothing to move in ${p.folder}.`);
+  else {
+    lines.push(`${p.moves.length} ${p.moves.length === 1 ? "file" : "files"} in ${p.folder} would move:`);
+    for (const m of p.moves) lines.push(`  ${m.from}  ->  ${m.to}`);
+    lines.push(Object.entries(p.counts).map(([folder, n]) => `${folder}: ${n}`).join(", "));
+  }
+  if (p.skippedCount > 0) lines.push(`${p.skippedCount} stay where they are${p.skipped.length > 0 ? `, for example ${p.skipped[0]?.path} (${p.skipped[0]?.reason})` : ""}.`);
+  for (const w of p.warnings) lines.push(`Note: ${w}`);
+  return lines;
+}
+
 export function resolveHome(flag: string | undefined, env: NodeJS.ProcessEnv): string {
   return path.resolve(flag ?? env.FACTORY_HOME ?? path.join(homedir(), ".software-factory"));
 }
@@ -185,6 +214,9 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
         kind: { type: "string" },
         "no-thumb": { type: "boolean" },
         name: { type: "string" },
+        parent: { type: "string" },
+        owner: { type: "string" },
+        idea: { type: "string" },
         overwrite: { type: "boolean" },
         force: { type: "boolean" },
         yes: { type: "boolean" },
@@ -272,14 +304,47 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
           globalSkillsDir: defaultGlobalSkillsDir(env),
           version: VERSION,
         });
+        // `factory stop` reads this, because a server that Redeploy started has no terminal to press Ctrl+C in.
+        const pidFile = home.resolve(".local", "serve.pid");
+        await mkdir(path.dirname(pidFile), { recursive: true });
+        await writeFile(pidFile, `${process.pid}\n`);
         io.out(`Factory running. Open: ${server.url}`);
-        io.out("The part after # is your API token, so keep it private. Press Ctrl+C to stop.");
+        io.out("The part after # is the page's local sign-in token (not a Claude or Anthropic key), so keep it private. Press Ctrl+C to stop.");
         await new Promise<void>((resolve) => {
           process.once("SIGINT", resolve);
           process.once("SIGTERM", resolve);
         });
         await server.close();
+        // Only remove the file if it is still ours: a replacement may already have written its own.
+        if ((await readFile(pidFile, "utf8").catch(() => "")).trim() === String(process.pid)) await rm(pidFile, { force: true });
         return 0;
+      }
+
+      case "stop": {
+        const pidFile = path.join(homeDir, ".local", "serve.pid");
+        const pid = Number((await readFile(pidFile, "utf8").catch(() => "")).trim());
+        if (!Number.isInteger(pid) || pid <= 1) {
+          io.err(`error: no running factory is recorded for ${homeDir}. Stop one that runs in a terminal with Ctrl+C.`);
+          return 1;
+        }
+        try {
+          process.kill(pid, "SIGTERM");
+        } catch {
+          await rm(pidFile, { force: true });
+          io.out(`The factory (pid ${pid}) was not running. Removed the stale record.`);
+          return 0;
+        }
+        for (let i = 0; i < 100; i++) {
+          try {
+            process.kill(pid, 0);
+          } catch {
+            io.out(`Stopped the factory (pid ${pid}).`);
+            return 0;
+          }
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        io.err(`error: the factory (pid ${pid}) is still running after 10 seconds.`);
+        return 1;
       }
 
       case "export": {
@@ -359,6 +424,40 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
         return 0;
       }
 
+      case "organize": {
+        const undo = rest[0] === "undo";
+        const target = undo ? rest[1] : rest[0];
+        if (!target) {
+          io.err(`error: organize needs the folder to organize, or \`organize undo <folder>\``);
+          return 2;
+        }
+        const organizer = new Organizer();
+        if (undo) {
+          const r = await organizer.undo(target);
+          io.out(`Put back ${r.restored} ${r.restored === 1 ? "file" : "files"}`);
+          for (const s of r.skipped) io.out(`  left: ${s.path} (${s.reason})`);
+          return r.skipped.length > 0 ? 1 : 0;
+        }
+        const preview = await organizer.preview(target);
+        for (const line of organizeLines(preview)) io.out(line);
+        if (preview.blocked !== null || preview.tooMany) return 1;
+        if (preview.moves.length === 0) return 0;
+        if (values["dry-run"] === true) return 0;
+        if (values.yes !== true) {
+          io.out("");
+          io.out("Nothing was moved. Run it again with --yes to move these files. `factory organize undo` puts them back.");
+          return 0;
+        }
+        const r = await organizer.apply(target, { fingerprint: preview.fingerprint });
+        io.out("");
+        io.out(`Moved ${r.moved} of ${r.total} ${r.total === 1 ? "file" : "files"}. \`factory organize undo ${target}\` puts them back.`);
+        if (r.failure) {
+          io.err(`error: stopped at ${r.failure.path}: ${r.failure.message}`);
+          return 1;
+        }
+        return 0;
+      }
+
       case "project": {
         const [sub, target] = rest;
         const home = await FactoryHome.open(homeDir);
@@ -371,13 +470,23 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
           io.out(`Registered ${project.name} (${project.remote}, default branch ${project.default_branch})`);
           return 0;
         }
+        if (sub === "new") {
+          if (!target || !values.parent || !values.owner) {
+            io.err("error: project new needs a name, --parent DIR and --owner OWNER");
+            return 2;
+          }
+          const res = await createNewProject(home, new GitActions({ env }), { name: target, parent: path.resolve(values.parent), owner: values.owner, idea: values.idea }, { env });
+          io.out(`Started ${res.project.name} in ${res.folder} (${res.remote}, private)`);
+          io.out(`Done: ${res.done.join(", ")}${res.skipped.length > 0 ? `. Already there: ${res.skipped.join(", ")}` : ""}`);
+          return 0;
+        }
         if (sub === "list") {
           const [projects, paths] = await Promise.all([listProjects(home), getLocalPaths(home)]);
           if (projects.length === 0) io.out("No projects yet. Add one with `factory project add <path>`");
           for (const p of projects) io.out(`${p.name.padEnd(24)} ${p.remote}  ${paths[p.name] ?? "(no checkout on this machine)"}`);
           return 0;
         }
-        io.err("error: use `project add <path>` or `project list`");
+        io.err("error: use `project add <path>`, `project new <name>` or `project list`");
         return 2;
       }
 

@@ -1,4 +1,4 @@
-import { mkdtemp, realpath, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { FactoryError } from "./errors";
@@ -8,6 +8,7 @@ import { stripCredentials } from "./project-add";
 import { type Run, type RunResult, runCommand } from "./run-command";
 import { serial } from "./queue";
 import { scanForPublishing } from "./secrets";
+import { PROJECT_NAME } from "./schemas";
 
 /**
  * The steps that turn a folder into a project the factory can build in, done from the screen instead of a terminal: put a folder under git, give it a
@@ -78,6 +79,8 @@ export interface PushResult {
 export interface GitActionsApi {
   previewInit(folder: string): Promise<InitPreview>;
   init(folder: string): Promise<InitResult>;
+  /** Makes one new, empty folder called `name` inside `parent`. It never makes the parent, and never uses a folder that is already there. */
+  createFolder(parent: string, name: string): Promise<{ folder: string }>;
   githubStatus(): Promise<GithubStatus>;
   createRepo(folder: string, req: { owner: string; name: string }): Promise<{ owner: string; name: string; url: string }>;
   push(checkout: string, branch: string, expectedRemote?: string): Promise<PushResult>;
@@ -161,6 +164,34 @@ export class GitActions implements GitActionsApi {
     return stat(path.join(root, ".gitignore")).then((s) => s.isFile(), () => false);
   }
 
+  /** Why a folder cannot be made a project, or a place for one, or null. Home, a bare repository and the inside of a checkout never can. */
+  private async blockedReason(root: string, home: string): Promise<string | null> {
+    const [inside, bare] = await Promise.all([enclosingRepo(root), enclosingBare(root)]);
+    if (root === home || path.dirname(root) === root) return "This is your home folder, or the top of the disk, and not the folder of one project. Pick the folder of the project.";
+    if (bare !== null) {
+      return `This is a bare git repository${bare === root ? "" : ` (${bare})`}, or inside one. It holds the history of a project and no files, and putting it under git would damage it. Clone it with \`git clone\` into a new folder, and use the clone.`;
+    }
+    if (inside !== null) return `This folder is already inside the git checkout ${inside}. Use that checkout.`;
+    return null;
+  }
+
+  async createFolder(parent: string, name: string): Promise<{ folder: string }> {
+    if (!PROJECT_NAME.test(name) || !REPO_NAME.test(name) || name.endsWith(".git")) {
+      throw refused("A project name starts with a letter or digit and has only letters, digits, dots, dashes and underscores, up to 100 of them.");
+    }
+    const root = await this.folderOf(parent);
+    const blocked = await this.blockedReason(root, await realpath(this.home).catch(() => this.home));
+    if (blocked !== null) throw refused(`The new project cannot go here. ${blocked}`);
+    const folder = path.join(root, name);
+    try {
+      await mkdir(folder);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") throw refused(`${folder} already exists. Pick another name, or another place.`);
+      throw failed(`The folder could not be made: ${(err as Error).message}`);
+    }
+    return { folder };
+  }
+
   // ---- 1. put a folder under git -------------------------------------------------------------------------------------------------
 
   async previewInit(folder: string): Promise<InitPreview> {
@@ -168,12 +199,7 @@ export class GitActions implements GitActionsApi {
     const empty = { folder: root, files: 0, sample: [], nested: [], unscanned: 0, findings: [], big: [], tooMany: false, limit: this.maxFiles, identity: false, identityMaybe: false, hasGitignore: false };
     const home = await realpath(this.home).catch(() => this.home);
 
-    const [inside, bare] = await Promise.all([enclosingRepo(root), enclosingBare(root)]);
-    let blocked: string | null = null;
-    if (root === home || path.dirname(root) === root) blocked = "This is your home folder, or the top of the disk, and not the folder of one project. Pick the folder of the project.";
-    else if (bare !== null) {
-      blocked = `This is a bare git repository${bare === root ? "" : ` (${bare})`}, or inside one. It holds the history of a project and no files, and putting it under git would damage it. Clone it with \`git clone\` into a new folder, and use the clone.`;
-    } else if (inside !== null) blocked = `This folder is already inside the git checkout ${inside}. Use that checkout.`;
+    const blocked = await this.blockedReason(root, home);
     const [name, email] = await Promise.all([this.git(root, ["config", "user.name"]), this.git(root, ["config", "user.email"])]);
     const identity = name.stdout.trim() !== "" && email.stdout.trim() !== "";
     // A rule such as includeIf "gitdir:~/work/" adds a name and email only once a repository exists there, so before that it can only be said that it may.

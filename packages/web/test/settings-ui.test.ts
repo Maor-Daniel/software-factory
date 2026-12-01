@@ -116,3 +116,38 @@ describe("parsePort", () => {
     for (const bad of ["", "80", "1023", "65536", "44.5", "-4400", "4400x", "0x1130", "１２３４"]) expect(parsePort(bad), bad).toBeNull();
   });
 });
+
+describe("redeploy helpers", () => {
+  const base = { supported: true, branch: "main", upstream: "origin/main", dirty: false, ahead: 0, behind: 0, job: null };
+
+  it("explains each reason the button cannot be used, and allows a clean checkout", async () => {
+    const { redeployBlocker } = await import("../src/settings-ui");
+    expect(redeployBlocker(base, true)).toBeNull();
+    expect(redeployBlocker({ ...base, supported: false }, true)).toMatch(/Not available/);
+    expect(redeployBlocker({ ...base, branch: null }, false)).toMatch(/not on a branch/);
+    expect(redeployBlocker({ ...base, dirty: true, behind: 2 }, true)).toMatch(/uncommitted/);
+    expect(redeployBlocker({ ...base, dirty: true, ahead: 1, behind: 2 }, true)).toMatch(/uncommitted/);
+    expect(redeployBlocker({ ...base, dirty: true, behind: 2 }, false)).toBeNull();
+    // With nothing behind, a pull moves no file, so uncommitted work is not in its way.
+    expect(redeployBlocker({ ...base, dirty: true }, true)).toBeNull();
+    expect(redeployBlocker({ ...base, dirty: true, ahead: 3 }, true)).toBeNull();
+    expect(redeployBlocker({ ...base, ahead: 1, behind: 2 }, true)).toMatch(/diverged/);
+    expect(redeployBlocker({ ...base, ahead: 1, behind: 2 }, false)).toBeNull();
+    expect(redeployBlocker({ ...base, upstream: null }, true)).toMatch(/does not track/);
+    expect(redeployBlocker({ ...base, job: { state: "running" } }, false)).toMatch(/already running/);
+  });
+
+  it("words the drift from origin and short commits, and spots a new boot id", async () => {
+    const { redeployDrift, shortCommit, hasRestarted } = await import("../src/settings-ui");
+    expect(redeployDrift({ upstream: null, ahead: 0, behind: 0 })).toMatch(/Not tracking/);
+    expect(redeployDrift({ upstream: "origin/main", ahead: 0, behind: 0 })).toBe("Up to date with origin/main");
+    expect(redeployDrift({ upstream: "origin/main", ahead: 0, behind: 3 })).toBe("3 behind origin/main");
+    expect(redeployDrift({ upstream: "origin/main", ahead: 2, behind: 0 })).toBe("2 ahead of origin/main");
+    expect(redeployDrift({ upstream: "origin/main", ahead: 2, behind: 3 })).toBe("3 behind and 2 ahead of origin/main");
+    expect(shortCommit("0123456789abcdef")).toBe("0123456");
+    expect(shortCommit(null)).toBe("-");
+    expect(hasRestarted("a", "b")).toBe(true);
+    expect(hasRestarted("a", "a")).toBe(false);
+    expect(hasRestarted("a", null)).toBe(false);
+  });
+});

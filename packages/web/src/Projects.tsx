@@ -1,10 +1,12 @@
-import type { GateFix, GateReadiness, GateSetUpResult, Project } from "@factory/core";
+import type { GateFix, GateReadiness, GateSetUpResult, NewProjectResult, Project } from "@factory/core";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
 import { CodeText } from "./CodeText";
 import { needsSetup, setupOutcome } from "./gate-ui";
 import { CreateRepoDialog, CredentialsDialog, IdentityDialog, PushDialog } from "./GitActionDialogs";
 import { type FixResult, doneText, fixLabel } from "./git-ui";
+import { NewProjectDialog } from "./NewProjectDialog";
+import { OrganizeDialog } from "./OrganizeDialog";
 import { ProjectDialog } from "./ProjectDialog";
 import { SetupGateDialog } from "./SetupGateDialog";
 import { errorMessage } from "./skills-ui";
@@ -51,8 +53,10 @@ export function Projects() {
   const [error, setError] = useState<string | null>(null);
   const [gate, setGate] = useState<Record<string, GateReadiness | "loading" | { error: string }>>({});
   const [adding, setAdding] = useState(false);
+  const [starting, setStarting] = useState(false);
   const [added, setAdded] = useState<string | null>(null);
   const [settingUp, setSettingUp] = useState<Project | null>(null);
+  const [organizing, setOrganizing] = useState<string | null>(null);
   // A step offered beside a check that fails, and what was said when the last one was done.
   const [action, setAction] = useState<{ project: Project; fix: GateFix } | null>(null);
   const [notice, setNotice] = useState<Record<string, string>>({});
@@ -98,9 +102,14 @@ export function Projects() {
           <h1 className="text-2xl font-bold">Projects</h1>
           <p className="text-sm opacity-70">Repositories the factory can build in.</p>
         </div>
-        <button type="button" className="btn btn-sm btn-primary" onClick={() => setAdding(true)}>
-          Add project
-        </button>
+        <div className="flex gap-2">
+          <button type="button" className="btn btn-sm" onClick={() => setStarting(true)}>
+            New project
+          </button>
+          <button type="button" className="btn btn-sm btn-primary" onClick={() => setAdding(true)}>
+            Add project
+          </button>
+        </div>
       </header>
 
       {added ? (
@@ -118,10 +127,15 @@ export function Projects() {
       {data && data.projects.length === 0 ? (
         <div className="space-y-3 rounded-box bg-base-100 p-10 text-center shadow">
           <p className="font-medium">No projects yet</p>
-          <p className="text-sm opacity-70">Add a git checkout that is on this machine, and the factory can build in it.</p>
-          <button type="button" className="btn btn-sm btn-primary" onClick={() => setAdding(true)}>
-            Add project
-          </button>
+          <p className="text-sm opacity-70">Add a git checkout that is on this machine, or start a new project from nothing, and the factory can build in it.</p>
+          <div className="flex justify-center gap-2">
+            <button type="button" className="btn btn-sm" onClick={() => setStarting(true)}>
+              New project
+            </button>
+            <button type="button" className="btn btn-sm btn-primary" onClick={() => setAdding(true)}>
+              Add project
+            </button>
+          </div>
         </div>
       ) : null}
 
@@ -153,12 +167,17 @@ export function Projects() {
                 </div>
 
                 {checkout ? (
-                  <div>
-                    <button type="button" className="btn btn-sm" disabled={g === "loading"} onClick={() => void check(p.name)}>
-                      {g === "loading" ? <span className="loading loading-spinner loading-xs" /> : null}
-                      Check gate readiness
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <button type="button" className="btn btn-sm" disabled={g === "loading"} onClick={() => void check(p.name)}>
+                        {g === "loading" ? <span className="loading loading-spinner loading-xs" /> : null}
+                        Check gate readiness
+                      </button>
+                      <span className="ml-3 text-xs opacity-60">Contacts the remote.</span>
+                    </div>
+                    <button type="button" className="btn btn-sm" onClick={() => setOrganizing(checkout)}>
+                      Organize folder
                     </button>
-                    <span className="ml-3 text-xs opacity-60">Contacts the remote.</span>
                   </div>
                 ) : null}
 
@@ -224,6 +243,8 @@ export function Projects() {
       {action?.fix === "set-identity" ? <IdentityDialog onClose={() => setAction(null)} onDone={(result) => finished(action.project, { fix: "set-identity", result })} /> : null}
       {action?.fix === "setup-credentials" ? <CredentialsDialog onClose={() => setAction(null)} onDone={(result) => finished(action.project, { fix: "setup-credentials", result })} /> : null}
 
+      {organizing !== null ? <OrganizeDialog path={organizing} onClose={() => setOrganizing(null)} /> : null}
+
       {settingUp ? (
         <SetupGateDialog
           project={settingUp}
@@ -241,6 +262,15 @@ export function Projects() {
           onClose={() => setAdding(false)}
           onAdded={(project) => {
             setAdded(project.name);
+            void load();
+          }}
+        />
+      ) : null}
+      {starting ? (
+        <NewProjectDialog
+          onClose={() => setStarting(false)}
+          onStarted={(result) => {
+            setAdded(result.project.name);
             void load();
           }}
         />

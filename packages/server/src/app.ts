@@ -7,6 +7,7 @@ import {
   ChangesService,
   ClaudeLoginReader,
   ChatService,
+  FactoryChatService,
   InterviewService,
   WorkerService,
   DecisionSchema,
@@ -23,6 +24,8 @@ import {
   GLOBAL_SCOPE,
   GateService,
   GitActions,
+  MAX_IDEA_CHARS,
+  createNewProject,
   type GitActionsApi,
   type GateProjectSetup,
   GithubClient,
@@ -30,12 +33,22 @@ import {
   MAX_MESSAGES,
   type MissionRunner,
   NoMistakesClient,
+  Organizer,
+  type OrganizerApi,
   type PipelineEvent,
   PipelineService,
+  DreamerService,
+  FeaturesService,
+  ProgramService,
+  PresentationService,
   ProjectGateSetup,
   STAGE_IDS,
   SkillScopeSchema,
   type SkillScope,
+  type FixAnswer,
+  type FixInput,
+  type ReviewInput,
+  type SecurityReview,
   type SkillGenerator,
   type SkillsContext,
   type SupervisorStatus,
@@ -53,6 +66,14 @@ import {
   deleteSkillFile,
   discoverGithubSkills,
   generateSkillTurn,
+  fixAccountItemSecurity,
+  fixSkillSecurity,
+  getAccountItemSecurity,
+  getSkillSecurity,
+  reviewAllAgentsSecurity,
+  reviewAllSkillsSecurity,
+  reviewAccountItemSecurity,
+  reviewSkillSecurity,
   firstmateRoot,
   deleteSkill,
   getAccountItemDetail,
@@ -90,10 +111,17 @@ import { ZodError, z } from "zod";
 import { EventHub } from "./events";
 import { bearerAuth, hostOriginGuard } from "./guard";
 import { jsonBodyLimit, securityHeaders } from "./headers";
+import { registerChatRoutes as registerFactoryChatRoutes } from "./chat";
+import { registerFileRoutes, type OpenMode } from "./files";
+import { registerDreamerRoutes } from "./dreamer";
+import { registerPresentationRoutes } from "./presentations";
 import { registerReferenceRoutes } from "./references";
+import type { Redeployer } from "./redeploy";
 import { registerSystemRoutes } from "./system";
 import { registerChatRoutes } from "./chats";
 import { registerInterviewRoutes } from "./interviews";
+import { registerFeatureRoutes } from "./features";
+import { registerProgramRoutes } from "./programs";
 import { registerWorkerRoutes } from "./workers";
 import { registerWorkspaceRoutes } from "./workspace";
 import { serveWeb } from "./static";
@@ -117,6 +145,8 @@ export interface AppOptions {
   gateSetup?: GateProjectSetup;
   /** The git and GitHub steps a person can ask for from the screen. Defaults to ones that use the git and gh on the PATH. */
   gitActions?: GitActionsApi;
+  /** Sorts a folder's files into sub-folders, and undoes it. */
+  organizer?: OrganizerApi;
   /** Takes a screenshot of a web address for a reference. Defaults to the Chrome on this machine. */
   captureScreenshot?: (url: string) => Promise<Buffer>;
   /** The merged timeline of GitHub Actions runs and factory events. Defaults to one that uses the gh on the PATH. */
@@ -125,6 +155,18 @@ export interface AppOptions {
   changes?: ChangesService;
   /** The Claude account the factory carries files from. Defaults to this machine's own (CLAUDE_CONFIG_DIR, else ~/.claude). */
   claude?: { configDir: string; login: ClaudeLoginReader };
+  /** Answers chat messages through Claude Code. Defaults to the claude on the PATH. Tests point it at a stand-in. */
+  chat?: FactoryChatService;
+  /** The presentation worker. Defaults to one that runs on the same chat service. */
+  presentations?: PresentationService;
+  /** Called with whatever must be ended when the server shuts down, such as the turns that run in the background. */
+  onClose?: (stop: () => void) => void;
+  /** Set to false to leave processes an earlier server left behind alone. Tests that share a folder with a live server use it. */
+  sweepOrphans?: boolean;
+  /** Shows or opens a workspace file with the system. Tests replace it, so that no window opens. */
+  openFile?: (mode: OpenMode, abs: string) => Promise<void>;
+  /** Dreamer, which shapes ideas and can bring one to the pipeline. Defaults to one on the same chat service and pipeline. */
+  dreamer?: DreamerService;
   /** Reports the state of the background loop that follows firstmate. */
   supervisorStatus?: () => SupervisorStatus | null;
   /** The first mate: whether it is on, what the person has told it, and what the workers are waiting on. Not there when the runner is not firstmate. */
@@ -135,7 +177,13 @@ export interface AppOptions {
   chats?: ChatService;
   /** Plans a presentation with the person, a few questions at a time. Defaults to Claude Code on this machine. Tests give one with a stand-in. */
   interviews?: InterviewService;
+  /** Big changes broken into connected chunks, each launched as an ordinary item. Defaults to Claude Code on this machine for planning. */
+  programs?: ProgramService;
+  /** The feature critiquer. Tests give one with stand-in commands. */
+  features?: FeaturesService;
   version?: string;
+  /** Redeploys the checkout the server runs from. Only a server started from a checkout has one. */
+  redeployer?: Redeployer;
   /** Where to look for the outside tools whose versions are pinned. Tests point it at stand-ins. */
   tools?: DetectOptions;
   /** Where the export download is made. The system's temporary folder unless a test gives its own, so that tests do not count each other's folders. */
@@ -144,14 +192,20 @@ export interface AppOptions {
   cloneSkills?: CloneFn;
   /** Drafts a skill from a conversation. Defaults to the Claude Code on this machine. Tests replace it, so none of them calls a model. */
   generateSkill?: SkillGenerator;
+  /** Reviews a skill or an agent file for security. Defaults to the local Claude Code CLI. Tests replace it, so none of them calls a model. */
+  reviewSecurity?: (input: ReviewInput) => Promise<SecurityReview>;
+  /** Rewrites files to fix security findings. Defaults to the local Claude Code CLI. Tests replace it, so none of them calls a model. */
+  fixSecurity?: (input: FixInput) => Promise<FixAnswer>;
   /** Fetches firstmate into the factory. Defaults to cloning it from GitHub. Tests replace it, so none of them touches the network. */
   installFirstmate?: () => Promise<FirstmateInstallResult>;
 }
 
-const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503>> = {
+const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503 | 504>> = {
   "folder-not-found": 404,
   "folder-unreadable": 403,
   "git-refused": 409,
+  "organize-refused": 409,
+  "organize-failed": 502,
   "git-failed": 502,
   "skill-not-found": 404,
   "item-not-found": 404,
@@ -172,6 +226,26 @@ const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503>> = {
   "interview-not-found": 404,
   "interview-conflict": 409,
   "interview-unavailable": 503,
+  "program-not-found": 404,
+  "program-invalid": 409,
+  "program-conflict": 409,
+  "program-unavailable": 503,
+  "features-not-found": 404,
+  "features-invalid": 409,
+  "features-conflict": 409,
+  "features-unavailable": 503,
+  "chat-busy": 409,
+  "presentation-not-found": 404,
+  "presentation-blocked": 409,
+  "presentation-skill-missing": 503,
+  "presentation-failed": 502,
+  "dream-not-found": 404,
+  "dream-blocked": 409,
+  "chat-blocked": 409,
+  "file-not-found": 404,
+  "file-blocked": 403,
+  "file-conflict": 409,
+  "chat-failed": 502,
   "account-not-found": 404,
   "account-exists": 409,
   "account-conflict": 409,
@@ -185,6 +259,7 @@ const STATUS: Partial<Record<ErrorCode, 403 | 404 | 409 | 502 | 503>> = {
   "missions-unavailable": 503,
   "gate-unavailable": 503,
   "mission-failed": 502,
+  "mission-timeout": 504,
   "gate-failed": 502,
 };
 
@@ -207,7 +282,7 @@ const NewItemBody = z
 const ApproveBody = z.object({ stage: Stage }).strict();
 const RejectBody = z.object({ stage: Stage, reason: z.string().max(500).optional() }).strict();
 const ReopenBody = z.object({ stage: Stage }).strict();
-const SteerBody = z.object({ text: z.string().min(1).max(4000), answers_gate: z.boolean().optional() }).strict();
+const SteerBody = z.object({ text: z.string().min(1).max(4000), answers_gate: z.boolean().optional(), answers_ask: z.boolean().optional() }).strict();
 const ContinueBody = z.object({ text: z.string().trim().min(1).max(4000) }).strict();
 const ControlBody = z.object({ action: z.enum(["interrupt", "exit", "relaunch"]) }).strict();
 const ScreenAnswerBody = z.object({ dialog: z.string().min(1).max(64), option: z.string().min(1).max(300) }).strict();
@@ -243,6 +318,15 @@ const ImportFolderBody = z.object({ scope: SkillScopeSchema, path: z.string().mi
 const GithubDiscoverBody = z.object({ scope: SkillScopeSchema, source: z.string().min(1).max(300) }).strict();
 const GithubImportBody = z.object({ scope: SkillScopeSchema, source: z.string().min(1).max(300), names: z.array(z.string().max(100)).min(1).max(100) }).strict();
 const NewProjectBody = z.object({ path: z.string().min(1).max(4096), name: z.string().max(100).optional() }).strict();
+const StartProjectBody = z
+  .object({
+    name: z.string().min(1).max(100),
+    parent: z.string().min(1).max(4096),
+    owner: z.string().min(1).max(100),
+    idea: z.string().max(MAX_IDEA_CHARS).optional(),
+    acknowledge: z.literal(true),
+  })
+  .strict();
 const FoldersQuery = z.object({ path: z.string().max(4096).optional(), hidden: z.enum(["0", "1"]).optional() }).strict();
 const GateSetupBody = z.object({ acknowledge: z.literal(true) }).strict();
 const GitInitBody = z.object({ path: z.string().min(1).max(4096), acknowledge: z.literal(true) }).strict();
@@ -251,6 +335,10 @@ const CreateRepoBody = z
   .strict();
 const PushBody = z.object({ acknowledge: z.literal(true) }).strict();
 const IdentityBody = z.object({ name: z.string().max(300), email: z.string().max(400), acknowledge: z.literal(true) }).strict();
+const OrganizeBody = z
+  .object({ path: z.string().min(1).max(4096), fingerprint: z.string().max(100).optional(), acknowledge: z.literal(true) })
+  .strict();
+const OrganizeUndoBody = z.object({ path: z.string().min(1).max(4096), id: z.string().min(1).max(100).optional(), acknowledge: z.literal(true) }).strict();
 const AcknowledgeBody = z.object({ acknowledge: z.literal(true) }).strict();
 const PathQuery = z.object({ path: z.string().min(1).max(4096) }).strict();
 const SetupMissionsBody = z.object({ acknowledge: z.literal(true) }).strict();
@@ -277,20 +365,27 @@ export function createApp(opts: AppOptions): Hono {
   const hub = opts.hub ?? new EventHub();
   const ctx: SkillsContext = { home, globalDir: opts.globalSkillsDir ?? defaultGlobalSkillsDir() };
   const runner = opts.runner ?? new FirstmateRunner({ home });
+  // Made after the pipeline it launches items through. The pipeline tells it when a slot frees up.
+  let programs: ProgramService | undefined;
   const pipeline =
     opts.pipeline ??
     new PipelineService({
       home,
       runner,
       globalSkillsDir: ctx.globalDir,
-      publish: (e: PipelineEvent) => hub.publish({ type: e.type, data: e.data }),
+      publish: (e: PipelineEvent) => {
+        hub.publish({ type: e.type, data: e.data });
+        // A worker that finished frees a slot, so the next queued chunk of a program can start.
+        if (e.type === "item.updated") void programs?.tick().catch(() => undefined);
+      },
     });
   const activity = opts.activity ?? new ActivityService({ home, github: new GithubClient(), publish: (e) => hub.publish({ type: e.type, data: e.data }) });
   const changes = opts.changes ?? new ChangesService({ home, github: new GithubClient(), publish: (e) => hub.publish({ type: e.type, data: e.data }) });
   const claude = opts.claude ?? { configDir: claudeConfigDir(), login: new ClaudeLoginReader() };
   const account: AccountContext = { home, configDir: claude.configDir };
-  const gate = opts.gate ?? new GateService({ home, client: new NoMistakesClient({ home }), pipeline, runner });
+  const gate = opts.gate ?? new GateService({ home, client: new NoMistakesClient({ home }), pipeline, runner, github: new GithubClient() });
   const gitActions = opts.gitActions ?? new GitActions();
+  const organizer = opts.organizer ?? new Organizer();
   const gateSetup =
     opts.gateSetup ??
     (() => {
@@ -310,6 +405,8 @@ export function createApp(opts: AppOptions): Hono {
   const interviews =
     opts.interviews ??
     new InterviewService({ home, account, globalSkillsDir: ctx.globalDir, workers, publish: (e) => hub.publish({ type: e.type, data: e.data }) });
+  const programService = (programs = opts.programs ?? new ProgramService({ home, pipeline, publish: (e) => hub.publish({ type: e.type, data: e.data }) }));
+  const featuresService = opts.features ?? new FeaturesService({ home, pipeline, globalSkillsDir: ctx.globalDir, publish: (e) => hub.publish({ type: e.type, data: e.data }) });
   const app = new Hono();
 
   app.use("*", securityHeaders());
@@ -321,6 +418,8 @@ export function createApp(opts: AppOptions): Hono {
     c.json({
       ok: true,
       version: opts.version ?? "0.0.0",
+      // Changes with every start, so a page can tell that the server it asked to restart is the new one.
+      boot_id: opts.redeployer?.bootId ?? null,
       factory_id: home.manifest.id,
       schema_version: home.manifest.schema_version,
     }),
@@ -390,6 +489,32 @@ export function createApp(opts: AppOptions): Hono {
     return c.json(await gitActions.init(localPath(given, "folder")), 201);
   });
 
+  // Starts a project from nothing: a new folder, git, a private GitHub repository, the first push, and the project. Running it again carries on after a failure.
+  app.post("/api/projects/new", async (c) => {
+    const { name, parent, owner, idea } = await body(c, StartProjectBody);
+    return c.json(await createNewProject(home, gitActions, { name, parent: localPath(parent, "folder"), owner, idea }), 201);
+  });
+
+  // ---- organize a folder --------------------------------------------------------------------------------------------------------
+  // Sorting a folder's files into sub-folders by kind. The preview changes nothing. Moving needs the person's `acknowledge: true`, goes only to the files the preview
+  // listed (the fingerprint says which list that was), never overwrites, and keeps a record in the folder that undo reads.
+  app.get("/api/organize/preview", async (c) => {
+    const { path: given } = PathQuery.parse(c.req.query());
+    return c.json(await organizer.preview(localPath(given, "folder")));
+  });
+  app.post("/api/organize", async (c) => {
+    const { path: given, fingerprint } = await body(c, OrganizeBody);
+    return c.json(await organizer.apply(localPath(given, "folder"), { fingerprint }), 201);
+  });
+  app.get("/api/organize/history", async (c) => {
+    const { path: given } = PathQuery.parse(c.req.query());
+    return c.json({ runs: await organizer.history(localPath(given, "folder")) });
+  });
+  app.post("/api/organize/undo", async (c) => {
+    const { path: given, id } = await body(c, OrganizeUndoBody);
+    return c.json(await organizer.undo(localPath(given, "folder"), id));
+  });
+
   // Which GitHub account and organisations a repository can be created under, and why not when it cannot be.
   app.get("/api/github/owners", async (c) => c.json(await gitActions.githubStatus()));
   app.post("/api/git/create-repo", async (c) => {
@@ -425,6 +550,32 @@ export function createApp(opts: AppOptions): Hono {
   registerWorkerRoutes(app, { workers });
   registerChatRoutes(app, { chats });
   registerInterviewRoutes(app, { interviews });
+  registerProgramRoutes(app, { programs: programService });
+  registerFeatureRoutes(app, { features: featuresService });
+  const chatService = opts.chat ?? new FactoryChatService({ home, login: claude.login, skills: ctx });
+  registerFactoryChatRoutes(app, { home, skills: ctx, chat: chatService });
+  registerFileRoutes(app, { home, changes: chatService.approvals.changes, opener: opts.openFile });
+  const presentations = opts.presentations ?? new PresentationService({ home, chat: chatService, skills: ctx });
+  registerPresentationRoutes(app, { home, skills: ctx, presentations });
+  const dreamer = opts.dreamer ?? new DreamerService({ home, chat: chatService, pipeline });
+  registerDreamerRoutes(app, { home, dreamer });
+  // Every session belongs to this server and ends with it: no process may outlive the server that was paying attention to it.
+  opts.onClose?.(() => {
+    presentations.stopAll();
+    dreamer.stopAll();
+    chatService.stopAll();
+  });
+  // A server that was killed hard left its processes behind. They are written down, so they can be found and ended now.
+  if (opts.sweepOrphans !== false) void chatService.sweepOrphans().catch(() => undefined);
+
+  // Everything that is generating, for the badge and the panel that lists it and stops it.
+  app.get("/api/working", (c) => c.json({ working: chatService.running() }));
+  app.post("/api/working/stop-all", (c) => {
+    const stopped = chatService.running().length;
+    chatService.stopAll();
+    return c.json({ stopped });
+  });
+  app.post("/api/working/:id/stop", (c) => c.json({ stopped: chatService.stop(c.req.param("id")) }));
 
   // ---- skills ---------------------------------------------------------------
   const scopeOf = (c: Context): SkillScope => {
@@ -434,6 +585,22 @@ export function createApp(opts: AppOptions): Hono {
   const nameOf = (c: Context): string => c.req.param("name") ?? "";
 
   app.get("/api/skills", async (c) => c.json(await inventory(ctx)));
+
+  // One security review at a time, so a repeated click cannot start a pile of model runs. A browser that goes away ends the run.
+  let reviewing = false;
+  async function reviewOnce<T>(work: () => Promise<T>): Promise<T> {
+    if (reviewing) throw new FactoryError("skill-conflict", "A security review is already running. Wait for it to finish");
+    reviewing = true;
+    try {
+      return await work();
+    } finally {
+      reviewing = false;
+    }
+  }
+  const securityDeps = async (c: Context) => ({ review: opts.reviewSecurity, model: (await readSettings(home)).skills.security_model, signal: c.req.raw.signal, fix: opts.fixSecurity });
+
+  // Every skill in turn, one model run each. It shares the one-at-a-time lock with single reviews.
+  app.post("/api/skills/security-review-all", async (c) => c.json({ results: await reviewOnce(async () => reviewAllSkillsSecurity(ctx, await securityDeps(c))) }));
 
   for (const base of ["/api/skills/global/:name", "/api/projects/:project/skills/:name"]) {
     app.get(base, async (c) => c.json(await getSkillDetail(ctx, scopeOf(c), nameOf(c))));
@@ -461,6 +628,15 @@ export function createApp(opts: AppOptions): Hono {
       const { force } = await body(c, UninstallBody);
       return c.json(await uninstallSkill(ctx, scopeOf(c), nameOf(c), { force }));
     });
+
+    // The last security review, and whether the skill changed since. A review calls the model, one at a time.
+    app.get(`${base}/security-review`, async (c) => c.json(await getSkillSecurity(ctx, scopeOf(c), nameOf(c))));
+    app.post(`${base}/security-review`, async (c) =>
+      c.json(await reviewOnce(async () => reviewSkillSecurity(ctx, scopeOf(c), nameOf(c), await securityDeps(c)))),
+    );
+
+    // Fixes what the last review found, in the factory's copy, and reviews again. The review must be current.
+    app.post(`${base}/security-fix`, async (c) => c.json(await reviewOnce(async () => fixSkillSecurity(ctx, scopeOf(c), nameOf(c), await securityDeps(c)))));
 
     app.post(`${base}/adopt`, async (c) => c.json(await adoptSkill(ctx, scopeOf(c), nameOf(c))));
 
@@ -544,6 +720,8 @@ export function createApp(opts: AppOptions): Hono {
 
   // Stops the plan scout and starts a new one from the idea. What the old one wrote is set aside, not shown again.
   app.post("/api/items/:id/plan/restart", async (c) => c.json(await pipeline.restartPlan(c.req.param("id"))));
+  // Starts a worker again whose terminal is gone (the Mac was restarted). A build worker's changes are saved first. A gate worker is refused.
+  app.post("/api/items/:id/worker/restart", async (c) => c.json(await pipeline.restartWorker(c.req.param("id"))));
 
   app.post("/api/items/:id/approve", async (c) => {
     const { stage } = await body(c, ApproveBody);
@@ -561,8 +739,8 @@ export function createApp(opts: AppOptions): Hono {
   });
 
   app.post("/api/items/:id/steer", async (c) => {
-    const { text, answers_gate } = await body(c, SteerBody);
-    await pipeline.steer(c.req.param("id"), text, { answersGate: answers_gate });
+    const { text, answers_gate, answers_ask } = await body(c, SteerBody);
+    await pipeline.steer(c.req.param("id"), text, { answersGate: answers_gate, answersAsk: answers_ask });
     return c.json({ ok: true });
   });
 
@@ -612,6 +790,9 @@ export function createApp(opts: AppOptions): Hono {
 
   // A person's decision at the gate. It goes to the worker holding the decision, as an exact command, after being checked against the run.
   app.post("/api/items/:id/gate/decision", async (c) => c.json(await gate.decide(c.req.param("id"), await body(c, DecisionSchema))));
+  // A gate whose worker is gone: whether it can be gone on from the pull request it opened, and doing so.
+  app.get("/api/items/:id/gate/continue", async (c) => c.json(await gate.continuation(c.req.param("id"))));
+  app.post("/api/items/:id/gate/continue", async (c) => c.json(await gate.continueFromPullRequest(c.req.param("id"))));
 
   // ---- activity -------------------------------------------------------------
   // GitHub Actions runs and the factory's own events in one list. Reading never waits for GitHub: it answers from the cache and starts a
@@ -644,6 +825,16 @@ export function createApp(opts: AppOptions): Hono {
   app.get("/api/claude/item", async (c) => c.json(await getAccountItemDetail(account, c.req.query("id") ?? "")));
   // A new instructions file, agent or command, written from scratch. It goes into the factory, and installing it is its own step.
   app.post("/api/claude/item", async (c) => c.json(await createAccountItem(account, await body(c, NewAccountItemBody)), 201));
+  app.get("/api/claude/item/security-review", async (c) => c.json(await getAccountItemSecurity(account, c.req.query("id") ?? "")));
+  app.post("/api/claude/item/security-review", async (c) => {
+    const { id } = await body(c, AccountIdBody);
+    return c.json(await reviewOnce(async () => reviewAccountItemSecurity(account, id, await securityDeps(c))));
+  });
+  app.post("/api/claude/security-review-all", async (c) => c.json({ results: await reviewOnce(async () => reviewAllAgentsSecurity(account, await securityDeps(c))) }));
+  app.post("/api/claude/item/security-fix", async (c) => {
+    const { id } = await body(c, AccountIdBody);
+    return c.json(await reviewOnce(async () => fixAccountItemSecurity(account, id, await securityDeps(c))));
+  });
   app.put("/api/claude/item", async (c) => {
     const { id, content } = await body(c, AccountSaveBody);
     await saveAccountItem(account, id, content);
@@ -723,7 +914,7 @@ export function createApp(opts: AppOptions): Hono {
     return c.json({ settings: next.missions });
   });
 
-  registerSystemRoutes(app, { home, version: opts.version ?? "0.0.0", tools: opts.tools, downloadDir: opts.downloadDir });
+  registerSystemRoutes(app, { home, version: opts.version ?? "0.0.0", tools: opts.tools, downloadDir: opts.downloadDir, redeployer: opts.redeployer });
 
   app.all("/api/*", (c) => c.json({ error: "not found" }, 404));
 

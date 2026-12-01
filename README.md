@@ -19,6 +19,21 @@ npm run factory -- serve           # prints a URL ending in #token=... so open t
 npm run factory -- open            # in another terminal: opens the running factory in your browser, already signed in
 ```
 
+### Redeploy after a merge
+
+When you run the factory from a checkout and a change has been merged, **Settings > Redeploy** brings the running server up to date.
+It pulls the latest code from origin (fast-forward only, and switch it off with "Pull the latest from origin first"), runs `npm ci` only if `node_modules` is behind `package-lock.json`, builds the web UI, and restarts the server.
+A checkout with no upstream, one that has diverged from it, or one with uncommitted changes while origin has newer commits is refused before anything changes.
+Uncommitted changes alone do not stop a redeploy when there is nothing new to pull, and the build then includes them.
+A step that fails stops the job and leaves the running server alone, with the output of the failed step on screen.
+A restart ends running presentation workers and chat or Dreamer answers that are still being written, and the dialog says so before the click.
+Pressing the button is your approval to run the code in the checkout, so it takes no path or command from the page.
+
+The restarted server runs in the background, detached from the terminal that started the first one.
+Its log is in `FACTORY_HOME/.local/logs/serve-<time>.log`, and its pid in `FACTORY_HOME/.local/serve.pid`.
+Stop it with `npm run factory -- stop`.
+The package installed with npx has no checkout, so the card says it is not available there.
+
 `serve` binds to `127.0.0.1` only.
 The token after `#` authorises the browser.
 It is stored in `FACTORY_HOME/.secret/token` (mode 0600) and is never exported.
@@ -75,6 +90,17 @@ Adding skills:
   It uses a shallow `git clone` over https only, with no password prompt and no repository hook, into a temporary folder that is removed afterwards.
   Only github.com is accepted, nothing is installed or run, and a skill that already exists, has no valid `SKILL.md`, has a link inside it or has a secret in it is skipped with the reason.
 
+Security review:
+
+- A skill, or an agent or other Markdown file of the Claude account, can be reviewed for risks such as hidden instructions, remote code execution, destructive actions, credential access and obfuscation.
+  A review is run on request from the dialog, for every skill at once with Review all on the Skills page, or for every agent file at once with Review all agents on the Claude page, and the last result is kept and marked stale once the files change.
+  Fix findings in the dialog has the model rewrite the files that have findings, in the factory's copy, then reviews again so the screen shows what is left.
+  What it cannot fix is listed with the reason, and the change can be checked in the Changes tab.
+- The local Claude Code reads the files (same sign-in and no-tools setup as Describe it), and the factory adds its own pattern scan, which needs no model.
+  The verdict is safe, caution or unsafe, and it is lifted to caution when the pattern scan finds something, a file was too large or binary to send, or nothing was reviewed.
+  Files that were not sent are listed as coverage gaps.
+- The model is `skills.security_model` in `config/settings.yaml` (default `sonnet`).
+
 How the factory treats what it finds in a skill folder:
 
 - Skills it installed are tracked by content hash, so an edit made outside the factory shows up as drift.
@@ -87,6 +113,8 @@ How the factory treats what it finds in a skill folder:
 A work item moves through six stages: Brief, Plan, Build, Gate, PR and CI, Merge.
 You approve entering Build (the plan) and entering Merge.
 Which stages need approval is set in `config/stages.yaml`.
+In the item dialog the plan is shown as a picture by default: a count of files, steps, risks and checks, then the steps, the files touched grouped by module, the risks and open questions, and how to check it.
+A Markdown tab shows the plan as it was written, and a plan that cannot be read into parts is shown only that way.
 
 The factory runs coding missions by acting as the first mate of [firstmate](https://github.com/kunchenguid/firstmate).
 It calls firstmate's helper scripts itself, with no primary agent, as the M0 spike verified.
@@ -102,6 +130,13 @@ npm run factory -- items list
 
 Everything above can also be done from the UI.
 The Projects page has an Add project button, which registers a git checkout the same way as `factory project add`.
+The Projects page also has a New project button, for when there is nothing yet: no folder and no repository.
+It asks for a name, the folder to make it in, the GitHub account or organisation, and optionally what the project is for.
+Then it makes the folder with a README.md and a .gitignore, runs `git init` and one commit on main, creates a private GitHub repository, pushes main, and adds the project.
+`factory project new <name> --parent DIR --owner OWNER [--idea TEXT]` does the same from a terminal.
+If a step fails, what was done is kept, and running it again with the same name carries on from there without making anything twice.
+The idea text goes into the README and is pushed, so it is checked for secrets first.
+Setting the review gate up for the new project is a separate step on the same page.
 The Pipeline page always shows its stages, even with no projects, and says what is missing.
 A search box on the Pipeline page filters the visible items by title as you type.
 When firstmate is not installed it has a Set up firstmate button.
@@ -129,11 +164,58 @@ Things to know:
   That is how a scout picks up something that was missing when it was first briefed, such as Lavish.
   It only works on the Plan stage while its scout is working or waiting for you, because a scout reads the code and changes none of it.
   It checks that a new scout can start before it stops the old one, and if the new one still cannot start, the plan shows as failed and Start plan goes on from there.
+- A worker whose terminal is gone no longer shows as running.
+  That is what a restart of the Mac leaves behind: the tmux server's folder under `/tmp` is wiped, every worker window is gone, and nothing will ever finish the stage.
+  The factory reads firstmate's snapshot at every reconcile, and a task whose endpoint does not exist is gone.
+  A Plan or Build stage in that state (or a Build that failed) shows as "Worker is gone" on the board and in the item, and a Gate shows as "Gate worker is gone".
+  A task that firstmate does not list at all counts as gone once its stage has not changed for 2 minutes.
+  It is shown as a problem, not as a question, so it is not counted in Needs you.
+  Nothing is written to the item's log for the look itself, because the log still says what it saw: the stage runs.
+  The result is kept in memory and found again after a restart, so a worker that came back is never held as gone.
+- The open item has Restart the worker for that state, which asks for a second click.
+  It looks at the fleet again first, and does nothing when the worker is there.
+  A build worker's work is saved before anything is stopped.
+  The factory builds a commit from a temporary copy of the checkout's index, with the worker's HEAD as its parent, holding the files the worker edited, staged, deleted and added (files that git ignores are not saved).
+  It keeps that commit as `refs/backup/<task>` in the repository the checkout belongs to, which outlasts the checkout, and then as `-2` and `-3` for a later backup, so an earlier one is never replaced.
+  The checkout itself is not touched: its files, index and status stay as they were.
+  A patch of the same changes, which `git apply` takes, and a note on how to get them back are in `FACTORY_HOME/.local/crash-backups/<date>/<task>/`, which is never exported.
+  The item's Activity tab says what was saved and where.
+  If the work cannot be saved, nothing is stopped.
+  Then the old worker is torn down and a new one starts on the same task from the plan.
+  It does not remember the old one: the saved changes are for you to look at.
+  A round after the first passes the request saved in `requests/<round>.md` and the PR, as Ask for changes does, and says the PR is still open when the old worker had been told on its branch.
+  A plan scout is started again from the idea, and its checkout is saved too when that works.
+  If the new worker cannot start, the build shows as failed with the reason and the old worker's work stays saved.
+  Once firstmate lists nothing for it for 2 minutes, the item shows "Worker is gone" again and can be restarted.
+  The same thing is at `POST /api/items/:id/worker/restart`.
+- A Gate whose worker is gone is not restarted by the factory, and the item says why.
+  The build is already finished and committed on its branch, so a new worker would do the whole build again.
+  Every step of the gate is run and answered inside that worker's own terminal, because the factory sends each decision there as a command, so there is no way to run the gate without a worker.
+  A new worker starts in a fresh checkout on the default branch, so having it pick up the finished branch would rest on instructions in a brief that no real worker has been checked against.
+- What a lost gate can do instead is go on from what the gate already did.
+  The gate runs in the no-mistakes daemon, which outlives the worker, so a run that got through its push and pull request steps has done its part, and only the worker's hand-off to the factory was lost.
+  On 2026-11-30 two items stood at Gate this way after the Mac restarted: their runs had opened pull requests, the daemon's CI watch had been interrupted, and GitHub already showed both merged.
+  The open item reads the gate's own run and the pull request on GitHub (through `gh`, a read only) and, when the run got that far, offers Continue from the pull request.
+  It is refused for a pull request that is a draft, closed without a merge, or has a check that is failing or still running, for a run that stopped earlier, for a pull request that is not in the project's repository, and for a run of another branch.
+  A pull request that is merged finishes the item: gate passed, PR ready, merged, and the dead worker is torn down like a merged one.
+  One that is open with no failing checks, or with no checks at all as in a repository with no workflows, moves the item on to PR and CI and has firstmate follow the pull request, as the worker's own hand-off would have.
+  The factory writes the same records the worker would have written, so the stage rules and the log do the rest, and the item's log says it continued from the pull request.
+  The open case registers the pull request with firstmate for a task whose terminal is gone, which has not been tried against a real worker: if firstmate refuses, the PR and CI stage shows that it needs you.
+  When it cannot be continued, the item says why and the way on is to finish the gate by hand in its checkout, or to delete the item.
+  Used at `GET` and `POST /api/items/:id/gate/continue`.
+- Restart the worker never saves or wipes a checkout that another task's record also names, because firstmate hands a checkout to another task once it is free and the factory cannot tell whose work is in it.
+  A build is then refused with the reason, and a scout is started again without touching it.
 - Once the PR is ready to merge or merged, the open item has an Ask for changes box, for when you want something changed by the same work.
   Your request starts the next round, which runs Build, Gate, PR and CI and Merge again, and the item shows which round it is on.
   Before the merge the same worker updates the same PR.
   After the merge a new worker starts from the updated main branch, and is given the plan, the merged PR and your request, but does not remember the first round.
   It is not offered on a rejected item.
+- A worker that asks a question or reports it is blocked shows a "waiting for your answer" card in the item, with the question as plain text, quick replies (Yes, No, Continue) and a box for your own words.
+  The answer is delivered to the worker's inbox, wrapped as the captain's answer, and closes the worker's decision key when it opened one.
+  The question is worker text, so it is kept in memory only, clipped to 2 KB, and never written to events, exports or the live event stream.
+  After a restart it is read again from the firstmate snapshot.
+  The nav shows how many items wait for you, and the browser tab title carries the same count.
+  A permission prompt inside the worker's own terminal is not covered by this: it still needs the terminal.
 - `missions setup` is a deliberate step, because firstmate is third-party code that the factory will run.
   The button asks first, and shows where it downloads from, which commit and into which folder.
   It only downloads after you tick that you understand, and two clicks at once start one download.
@@ -186,9 +268,9 @@ Things to know:
   You say yes on the Pipeline page with Review and enable, which shows the warning and needs a ticked box, or with `factory missions enable-real-workers --yes`.
   The Settings screen can only turn them off again.
   When a job is refused because they are off, the job dialog says so and has a Review and enable real workers button, and once you have said yes it goes ahead with what you had asked for.
-- By default Claude Code keeps its permission prompts on for build workers.
-- A plan scout only reads, so it never gets those prompts.
+- By default every worker, plan scouts and build workers alike, starts in Claude Code's `auto` permission mode.
 - Set `permission_mode: skip-permissions` under `missions` in `config/settings.yaml` only if you want `--dangerously-skip-permissions`.
+  Claude Code asks you to accept that mode once, in the worker's terminal, before the first worker that uses it can go on.
 - Workers branch from a clone kept in `.local/fm-home/projects`, never from your own checkout.
 - firstmate gets its own tmux server and its own home (`.local/fm-home`), which holds verbatim worker output and is never exported.
 - Rejecting a stage stops the item until you reopen it.
@@ -205,6 +287,95 @@ Things to know:
 - The stage log only holds facts the factory wrote, never a worker's own words.
 - The `harness` setting can be a raw launch command (it contains a space), which is how stand-in workers are used for testing.
   The worker finds its task id in `$FM_TASK_ID`.
+
+## Programs
+
+A program is for a change too big for one idea and one session, such as a new product.
+It lives in a project's workspace, under Programs.
+
+1. Write the goal and, if you like, a shared context (conventions, constraints).
+   A secret in either is refused, and the context is capped at 20,000 characters.
+2. Break it down.
+   A headless Claude Code run (read-only, no tools) proposes 3 to 12 chunks, each with a spec, acceptance checks and the chunks it waits for.
+   The code checks the result: unique ids, known dependencies, no cycles, at most 12 chunks.
+   One bad answer is retried once.
+3. Edit the chunks: change, add, split or remove them, and set what each waits for.
+   Nothing launches until you approve the plan, and saving an edit sets the program back to draft.
+4. Launch a chunk, or Launch all ready.
+   A chunk becomes an ordinary pipeline item whose idea holds the goal, the chunk's spec and checks, a line for each merged chunk it builds on, and the shared context.
+   A chunk waits until the chunks it depends on are merged, so there are no stacked PRs.
+5. Replan remaining rewrites only the chunks that were not launched, and says why in the program's history.
+
+Chunk status is never stored.
+It is worked out from the item's own events (not ready, ready, queued, running, needs you, done, or detached when the item was removed from the pipeline), so a lost session loses nothing.
+The only thing kept about a finished chunk is a one-line summary, which is passed to the chunks that depend on it.
+
+Limits, so one program cannot take the whole machine:
+
+- A program runs at most 3 chunks at once by default (`max_running`, 1 to 10).
+- A full worktree pool never fails a chunk.
+  The chunk stays ready, the page says so with the pool's own message (which names `max_trees` in `treehouse.toml`), and it launches when a worktree is free.
+- Launch all ready queues the ready chunks.
+  Each starts by itself, in order, when a slot and a worktree are free.
+  Nothing is queued unless you ask.
+  If a queued chunk cannot launch for another reason, the page shows "Launch failed" with the cause on that chunk until it launches or is edited.
+- A brief over the item's idea limit (60,000 characters) refuses with the number and never cuts anything.
+
+A program is stored under `projects/<project>/programs/pg-xxxxxxxx/` as `program.yaml`, `context.md`, `chunks.yaml` and `history.jsonl`.
+Each write bumps the program's `version`, and a save made from an older version is refused, so two tabs never overwrite each other.
+Deleting a program moves its folder to `.local/deleted-programs/`, and the items it launched stay.
+The API is under `/api/programs`.
+
+## Feature critiquer
+
+The feature critiquer reviews an app feature by feature and turns the findings you choose into pipeline items.
+It lives in a project's workspace, under Features, and works on any registered project that has a checkout on this machine.
+
+1. Detect features.
+   A headless Claude Code run that can only read (Read, Grep and Glob, no Bash and no Write) maps the app into big features with small ones nested in them, each with the paths it lives in.
+   The code checks the answer: ids are made from the main path (so a second detection keeps them), nesting is one level, every path exists inside the checkout, and a secret in the answer is refused.
+   The detection records the commit and branch it read, and warns when the checkout has uncommitted changes.
+   Detecting again keeps the features you ticked that still exist and says which are gone.
+2. Tick what to review.
+   Ticking a big feature covers the small ones in it.
+   Nothing runs until you press Run critique, which shows how many reviews will run.
+3. Say what you are trying to achieve.
+   A review is only useful against the right goal, so Run critique asks first.
+   One more read-only run reads the README and the code of the ticked features, guesses the end goal, and writes at most five questions that only you can answer, each with its best guess.
+   No review starts yet.
+   When the questions are ready, the Features page offers Open the Lavish popup.
+   The popup is one form: the goal as guessed (edit it), anything else the critiquer should know, the questions with the guesses filled in, and Your own questions, one per line, at most five.
+   You queue it once, as a `choice` prompt carrying `factory-feature-intent.v1` with the run id, and press Send to Agent.
+   The factory accepts it only when its schema and run id match and every question id exists in the stored run.
+   A goal left empty keeps the guess, and a secret in anything you wrote is refused and not kept.
+   Your own questions are answered from the code by one more read-only run before the reviews start, and the answers show in the popup and on the Features page.
+   A question that cannot be answered says why, and never keeps a review from starting.
+   Without questions (or Review without questions on the Features page) skips this step: the reviewer assumes the goal and says so in its scope.
+   A run that waits for you survives a restart, and preparing the questions can be retried.
+4. Critique.
+   One read-only run per feature, two at a time, using the text of the `criticizer` skill from the factory store with an override: scope is this feature only, and the report is JSON and never a file.
+   Every review is given your goal, details and answers as quoted data and treats them as confirmed, so it measures the feature against your goal from a functional and a technical standpoint.
+   Every finding has file and line evidence, or is marked an unverified suspicion.
+   A run fails if the checkout's HEAD, branch or `git status` changed while it ran, so the review can never change code.
+   A review is pinned to the commit the run was made at, and fails with "Start a new review" when the checkout has moved to another commit.
+   A feature that fails keeps its reason and can be retried alone, while the checkout is still at that commit.
+   A review left pending or running by a server restart shows as failed ("The review was interrupted") and can be retried.
+5. Review on Lavish board.
+   The critique is written as one Lavish page: your intent, and a checkbox for every finding.
+   You queue your picks once, as a `tracked-batch` carrying `factory-feature-fixes.v1` with the run id and the finding ids, and press Send to Agent.
+   The same page lets you change the intent after the reviews.
+   You can ask more questions, which are answered either way, or tick Review these features again to measure the features against a new goal.
+   That makes a new run, made from the old one, and leaves the old run's findings and sent items as they are.
+   A new goal, details or answers without Review these features again are not kept, because the reviews already used the old ones.
+6. Only a pick creates anything.
+   The factory polls the board.
+   It accepts a pick only when its schema and run id match and every finding id exists in the stored critique, and it builds each item's idea from the stored findings, never from the page.
+   One pipeline item is made per feature, a finding already sent is never sent again, and the plan is not started unless you ticked "Also start the plan of each new item" on the board.
+   No API route creates an item or sets an intent.
+
+A run is stored under `projects/<project>/features/` as `detection.yaml` and `runs/fx-xxxxxxxx/` (`run.yaml` and `board.html`).
+The API is under `/api/features/:project`.
+The server listens to a board while it is open, in memory: after a restart, press Open the Lavish popup or Review on Lavish board again to listen again.
 
 ## The first mate
 
@@ -522,6 +693,32 @@ What can be kept:
   SVG and HTML are refused, because they can run code.
   The stored name is rebuilt from plain characters, and the name you uploaded is kept for display only.
 
+A folder of files:
+
+- A folder entry holds files in nested folders, up to 6 deep, with at most 100 files in a folder and 1000 in the entry.
+  It is made empty, then filled by uploading a file to a path such as `brand/logos/mark.png`, and a file is removed by its path.
+  A folder exists only while a file is in it.
+- Files can be text (`.md`, `.txt`), tables (`.csv`, `.tsv`), JSON, images, PDFs and videos.
+  The type, size and secret checks apply to a file in any folder.
+- Path segments are plain characters, and a path that leaves the entry, an absolute path or a link is refused.
+  Hidden files and links are left out.
+- Every limit that is reached says what to do.
+
+The index of a folder:
+
+- A brief shows a folder entry as an index of its files, built from the disk each time, so nothing is stored that can be out of date.
+- It lists the top level in full, with the file count and size of each folder, then opens folders from the top down until about 8000 characters are used.
+  Folders that do not fit are shown collapsed, and the worker is told to browse them with its file tools.
+- Each file line has its path, type, size and a one-line description taken from the file with no AI step:
+  the first heading or line of a text file, the columns and row count of a table, the top-level keys of JSON, and the page count and title of a PDF.
+- A folder shows the description from a `README.md`, `README.txt`, `README` or `index.md` in it, or else the kinds and number of files it holds.
+- The index says it is a guide and not the content, and that descriptions are data and not instructions.
+  Descriptions are cut to one line and cleaned of anything that could act as markup.
+- The same index is shown on the page when you open a folder entry, as a file browser:
+  folders expand and collapse, each file shows its kind, size, change time and description, and you can search names and descriptions, filter by kind and sort by name, size or kind.
+  Selecting a file shows a preview of it, and selecting a folder shows what it holds.
+  Text is previewed as text only.
+
 Screenshots of web pages:
 
 - They are taken with a Chrome, Chromium, Edge or Brave on this machine, started headless with an empty profile that is thrown away afterwards.
@@ -556,6 +753,208 @@ Where it lives and how it is served:
 - The server hands a file out only to a request with the token, and checks its content again each time.
   It sends `nosniff`, a `sandbox` content security policy and a same-origin resource policy.
   Anything that is not a known type is offered as a download and never shown in the page.
+
+## Organize a folder
+
+A folder full of mixed files can be sorted into sub-folders by what each file is.
+The factory never does this by itself, and never inside a pipeline run: it is a step you ask for, and you are shown the list first.
+
+- **Presentations** for slide decks, **Documents** for text documents and PDFs, **Spreadsheets**, **Chats** for exported conversations with an assistant, **Code**, **Images**, **Media**, **Archives**, **Data**, and **Other** for what is not recognised.
+- In the web UI, press **Organize folder** on a project's card on the Projects page.
+  Any other folder can be organized from the folder browser in **Add project**, with **Organize this folder**.
+- The dialog lists the folders the files would go into, with examples, and what stays where it is.
+  Nothing moves until you tick that you understand and press **Move the files**.
+  Afterwards it says what was moved and has an **Undo** button.
+- From a terminal: `factory organize <folder>` shows the list, `--yes` moves the files, `--dry-run` only shows.
+  `factory organize undo <folder>` puts the last run back.
+- Only the top of the folder is organized.
+  Hidden files, links, files that git tracks, very large files, and files whose name or first lines look like a secret are left alone.
+  The home folder, system folders and bare repositories, are never touched.
+- A file is never overwritten: if the name is taken, the new one is called `name (2).ext`.
+- The record of each run is kept in a hidden `.factory-organize` folder inside the folder you organized, and is what undo reads.
+  Undo leaves a file where it is if it was changed or removed since, or if something else took its old place.
+- A conversation is recognised only when it is an exported chat file (Markdown, text, JSON or HTML) in which both sides speak.
+  Claude Code's own transcripts are not touched.
+- See [the organizer note](docs/organize.md).
+
+## Chat
+
+The Chat page is a normal conversation with Claude, like the Claude app, with your own setup behind it.
+It runs your own Claude Code (`claude -p`) from the factory server, so the answer comes from the signed-in claude.ai subscription.
+It loads the same global `CLAUDE.md`, skills, agents, commands and plugins that Claude Code does, including the ones the Skills and Claude account screens manage.
+No API key is used, and none is needed: a Claude Code that is not signed in to the subscription is refused with the reason, and the factory strips `ANTHROPIC_API_KEY` and the like from the environment it gives Claude Code.
+
+The front page lists one workspace per registered project.
+A workspace has its own Overview, Chat, Files, Pipeline and Presentations pages (`#/w/<project>/...`), and chat inside it starts in that project.
+The Presentations page runs the presentation worker, described below.
+The factory-wide Chat, Pipeline and Status pages stay available from the menu.
+
+### Files in a workspace
+
+The Files page of a workspace shows the project's folder as a tree, next to a viewer.
+Text and Markdown open (Markdown rendered, with an editor), pictures and PDFs are shown from a blob fetched with the token, and anything else can be shown in the system's file manager.
+Open with the system's app is offered only for what the viewer shows plus plain data and source file types, never for scripts and launchers such as `.command`, `.bat`, `.ps1` or `.desktop`.
+You can create, edit and delete files there, filter by name, show hidden files, and select files to bring into a chat.
+An edit is saved with the hash of what you read, so a file that changed meanwhile (by Claude or another editor) answers 409 instead of being overwritten.
+Every path is resolved against the project's real folder with links followed, so `..`, absolute paths and a link that leads out are refused.
+
+In a chat started with `Ask me before changing files`, Claude can propose new files and edits, and nothing is saved until you allow it:
+
+- `claude -p` cannot ask, so the chat runs Claude Code with `Write` and `Edit` offered but not allowed, behind a `PreToolUse` hook (`chat/approvals.ts`, a plain `node` script like the presentation worker's).
+  The hook refuses at once a change outside the project or to a protected file, and otherwise writes a request file in `.local/chat/approvals/<conversation>/` and waits for the answer file, up to 20 minutes, then refuses.
+  There is no `Bash` in this mode.
+- The server turns the request into an approval card in the thread: a readable preview (a new Markdown file rendered, an edit as the words that changed), with the raw text one click away.
+  The card is answered with `POST /api/chat/conversations/:id/approvals/:approval` (`{ decision: "allow" | "deny" }`).
+  Allowing a file that changed after it was proposed answers 409: you would be approving something you did not see.
+- The server, not the event stream, knows what is waiting: `GET /api/chat/conversations/:id` lists the pending approvals, so a reload does not lose a card.
+  A conversation that waits shows "Needs you" in the chat list and on the workspace's Chat tab, and keeps waiting while you are on another page.
+- Each saved change is recorded with what the file was before (`.local/files/changes/`, never exported), so the Files page marks the file "by Claude", the thread has Open and Undo, and Undo puts the old text back unless the file has been touched since.
+  A file over 1 MiB is changed but cannot be undone from here.
+
+The routes are `GET /api/files/:project/list`, `file`, `media` and `search`, `PUT` and `DELETE /api/files/:project/file`, `POST /api/files/:project/open` and `POST /api/files/:project/changes/:id/undo`.
+
+### Presentation worker
+
+The Presentations page makes a client deck with a worker that follows your own `mantis-client-deck` skill.
+The skill is not shipped with the factory: it is the one in your global skill folder (`~/.claude/skills/mantis-client-deck`), and the page says so plainly when it is missing or incomplete.
+Without the scripts, references and verify files the skill points to, the worker can talk about decks but cannot build one.
+The Presentations page lists them under "Skill setup" in the worker settings.
+
+- **New presentation** is a form for the company, its website, the meeting, a topic, the date and the deck language.
+  The worker gets all of it in its first message, so it does not open with an interview.
+  The topic is what documents are ranked by.
+- **Questions are forms.**
+  `claude -p` cannot stop and wait, so the worker ends a turn with a fenced `ask` block and the next turn starts with your answer.
+  The kinds are `single`, `multi`, `text`, `approve` and `documents`.
+  `approve` is a gate (the brand book, the template, then the slide plan) with Approve and Request changes, and the approval is recorded.
+  `documents` shows the document picker inside the question.
+  A block that is not valid is shown as plain text and you answer in the box.
+- **The page** shows the stepper (Company, Brand book, Template, Slide plan, Content rounds), a "What I need from you" box with the open gate, question or missing documents, the facts about the deck, and the tabs: Documents, Brand book, Slide plan, Contact sheet and Review.
+- **Review** runs the deck.
+  The deck is one HTML file whose own script shows one slide at a time, so it has to run to be looked at.
+  It is the worker's output and is not trusted, so it runs in a frame with no origin (`sandbox="allow-scripts"` without `allow-same-origin`), reached through a ticket that lasts two minutes and opens one file of one deck with a GET.
+  Its policy (`connect-src 'none'`, no form, no navigation, inline images and fonts only) leaves its script nothing to reach, and a small script of the factory's own is added so the page can ask for a slide by number.
+  You get the version switcher (every draft and the final deck), a filmstrip of slide ids and titles, Previous and Next, Grid, Flat and Full screen, and Request a change on a slide, which puts `On slide <id>:` in the message box.
+  The brand book page and the contact sheet are still shown from a local copy in a frame with no permissions.
+- **Documents** are chosen from the reference library, ranked by the deck's topic (or what you type), and never by a model.
+  The ranking reads names, tags, notes, paths and the one-line descriptions of the folder index, and says what matched.
+  What you choose is copied into `sources/documents/` in the deck folder, with a `MANIFEST.md`, because the worker can only read inside its folder.
+  Every choice is checked again on the server (the entry and file must exist, no links, only kinds the worker reads, size limits, and text that looks like a secret is left out and reported).
+  A copy is deleted with the deck.
+  The worker is told once, and a chosen file that changes in the library is copied again before its next turn.
+  Choosing is optional, and the page says so.
+- **The slide plan** is `sources/plan.json`, written by the worker after the template is approved: the slides in order, each with an id, a type, a title, a chapter (the stations of the journey) and its sources.
+  The Slide plan tab draws it as a journey, with the sources as chips (a document you chose, one you did not, a note, or none).
+  You can move slides inside a chapter and leave some out, then approve it or ask for changes.
+  Only the order and which slides are in can be changed from the page, and the file is validated every time it is read.
+  A deck made before plans existed never gets this step.
+  Your `mantis-client-deck` skill has no plan step, so the worker's prompt drives it: a prompt you edited keeps your edits, and Worker settings tells you when a newer default exists, with the changes and Reset.
+- **The brand book is editable.**
+  You pick the colours, the logo and the tagline from what the worker found on the site, and the page is regenerated from your choices.
+  The worker is told once, on its next turn, that the brand changed.
+  An approved template goes back to unapproved after an edit, and you confirm the reset first.
+  Editing is refused while the worker is running.
+- **Worker settings** has two tabs.
+  *Agent prompt* is the worker's own prompt.
+  It is seeded once and never overwritten, can be reset, shows the changes from the default, and has a Prompt check that warns when the ask rules are removed.
+  *Skill* edits the real global `SKILL.md`.
+  A dated backup is taken before every save, any backup can be restored, and the page warns that a change affects every Claude session on this machine.
+- **Where things are kept.**
+  Each deck is a project folder for the skill in `<factory home>/.local/presentations/projects/<slug>/`, with a record in `.local/presentations/meta/`.
+  Nothing is in a project checkout, nothing is exported, and the worker's conversation is not in the Chat page.
+- **What the worker may do.**
+  It runs through the same chat engine, so it shares the three generation slots.
+  A turn belongs to the server, so closing the tab or going to another page does not stop it, and the page picks it up again when you return.
+  While a turn runs, a Working banner shows what the worker is doing, and Stop on it ends the turn and the process behind it.
+  Stopping the server also ends it.
+  It can read, search, write and edit files, read web pages and run `python3 -I`, `node` and the skill's own scripts, with the deck folder as its working directory.
+  A hook refuses writes outside the deck folder, reads, searches and file patterns that reach outside the deck and skill folders, and commands that name a path outside them.
+  A command can still hide a path inside a script it runs, so the allowlist and the working folder are the other two layers, and this is not a sandbox.
+
+- **Chat instructions** (the button on the page) is `chat/instructions.md` in the factory.
+  It is added to Claude Code's own system prompt on every turn and never replaces it.
+  It is exported with the factory, so a file that looks like it holds a secret is refused when saved.
+- **Project**: a new chat can run inside one of your registered projects, so that project's `CLAUDE.md`, skills and files are in reach.
+  Without one it runs in an empty folder under `.local/chat-cwd`, never in the factory folder, which holds the API token.
+- **Tools**: by default Claude may read files, search them and use the web (`Read`, `Grep`, `Glob`, `WebSearch`, `WebFetch`) and nothing that edits or runs commands.
+  `Ask me before changing files` (only in a workspace) adds `Write` and `Edit`, and every change waits for your yes: see "Files in a workspace" below.
+  `Answer only` allows no tools at all.
+  A chat keeps the choice it started with.
+  `claude -p` cannot ask for approval, so anything not allowed is simply not available, and the factory never passes `--dangerously-skip-permissions`.
+- **Files**: the Files button in a workspace chat searches or browses the project and attaches up to ten files to the next message, shown as chips on it and handed to Claude as a list of paths to read.
+  Files picked on the Files page arrive here with "Add to chat".
+  A file that looks like it holds a secret (`.env*`, `*.pem`, `*.key`, `id_rsa`, `credentials.*`) or sits inside `.git` can be seen in the list but is never opened, attached or changed.
+- **Skill**: the Skill button beside the tools (or typing `/` in the box) lists the installed skills Claude Code can see from the chat's project: the project's `.claude/skills` first, then the global folder, with a project skill winning a name clash.
+  A picked skill shows as a chip and applies to the next message only.
+  It is sent as `/skill-name your text`, which Claude Code resolves itself, so supporting files and frontmatter behave as in the terminal.
+  The message is stored as what you typed, with the skill beside it.
+  Skills only in the factory's store (not installed) and skills marked `user-invocable: false` are not offered.
+  With read-only tools, a skill that needs to run commands or edit files cannot get approval under `claude -p`.
+- **Follow-ups** resume Claude Code's own session (`--resume`), so Claude Code keeps the context.
+  If Claude Code no longer has the session (it cleans old ones), the chat carries on in a fresh session that is given the saved transcript, the words only and the latest part of a long one, and says "continuing from the saved transcript".
+  An old conversation can always be read, and continued.
+- **A turn belongs to the server.**
+  Closing the tab, opening another chat or going to another page only closes your view of the turn: Claude keeps working and the answer is saved.
+  Come back and the page picks the turn up from its first word.
+  A conversation that is working shows a spinner in the list, the nav shows what is running, and the Running panel in the nav lists every session (chat, Dreamer and presentations) with Stop for each and Stop all.
+  A conversation that is working cannot be deleted: stop it first.
+- **Stop** ends the turn and the whole process group behind it.
+  Stopping the server ends every turn too, and a process left behind by a server that was killed hard is found and ended the next time the server starts.
+- **Guard rails.**
+  A turn is one `claude -p` process that exists only while it generates, so an idle conversation costs nothing.
+  At most three turns generate at once across chat, Dreamer and presentations, at most two for one project, and a conversation answers one message at a time.
+  A turn that prints nothing for ten minutes is ended as stuck, unless a tool it started is still running, and no turn runs past 30 minutes (60 for presentations).
+  When a limit is reached the message names the sessions that hold the places, so one can be stopped.
+- **Limits**: chat shares the subscription's windows with missions and the gate.
+  A warning from Claude Code is shown above the box, and the cost of each answer is shown under it.
+
+Where it lives:
+
+- Conversations are in `.local/chat/conversations/<id>/` (`meta.json` and an append-only `messages.jsonl`).
+  They stay on this machine and are never exported, because people paste secrets into chats and an export refuses secrets.
+- Claude Code also keeps its own transcript of each session in its own folder (`~/.claude/projects`).
+  Deleting a conversation here does not delete that copy.
+- `POST /api/chat` takes `{ conversation?, prompt, project?, tools?, skill?, files? }` and answers with Server-Sent Events: `session`, `status`, `text`, `tool`, `limit`, `approval`, `approval_resolved`, `done` or `error`.
+  `GET /api/chat/skills?project=` (the picker's list), `GET /api/chat/conversations`, `GET` and `DELETE /api/chat/conversations/:id`, and `GET` and `PUT /api/chat/instructions` are the rest.
+  `GET /api/chat/conversations/:id/events` is the running turn from its first event (204 when idle), `POST /api/chat/conversations/:id/stop` ends it, and Dreamer has the same two under `/api/dreams/:id/`.
+  `GET /api/working` lists everything that is generating, `POST /api/working/:id/stop` ends one and `POST /api/working/stop-all` ends all.
+- The format of Claude Code's `stream-json` output is read in one place (`packages/core/src/chat/stream.ts`) and is described in `docs/adapter-contracts.md`.
+
+## Dreamer
+
+The Dreamer page turns a loose idea into a short brief, says whether it looks feasible, and then brings it to a project's pipeline.
+It is for the moment before there is a work item: an idea has no project yet, so Dreamer is a page of its own (`#/dreamer`, and `#/dreamer/<id>` for one dream) under Factory in the menu.
+
+- **A new dream opens with a question.**
+  The greeting and the first question, with three suggested answers, are written by the factory and not by a model, so a new dream is instant and costs nothing.
+- **One question at a time, in a form.**
+  Dreamer covers seven topics: problem, users, outcome, data, where it runs, scale and constraints.
+  It ends each turn with a fenced `ask` block (the same one the presentation worker uses, `single` with "Something else" for suggested answers, `multi` or `text`), and the next turn starts with your answer.
+  Every question can be answered in your own words, and **Not sure, suggest something** makes Dreamer propose a default, mark the topic as assumed and move on.
+  What you pick from a suggestion is your word, not a verified fact.
+- **The checklist, the brief and the feasibility read.**
+  Dreamer also ends each turn with a fenced `dream` block that updates the checklist (open, covered or assumed), the brief and the feasibility read (a verdict, the reasons, risks, assumptions and what to find out first).
+  The factory checks the block before it uses it: unknown topics are dropped, a topic cannot be covered without having been asked or written down, a topic that is covered is not asked again, a verdict needs reasons, and the dream is only ready when no topic is open.
+  `claude -p` cannot be asked to try again, so a block that is not valid keeps the earlier state, the message is shown as plain text, and the page says the update was not used in full.
+  If a reply is cut off before its `dream` block (for example when you close the page), the next turn tells Dreamer that its state is behind, so it reads the conversation and records what you said instead of asking again.
+  You can edit the brief yourself at any time, and Dreamer sees your edit on the next turn.
+- **Bringing it to the pipeline is your click.**
+  When the dream is ready, **Bring to the pipeline** asks for a project, a title, the idea text and, as in a new item, the skills the worker should follow.
+  You see exactly the text that is sent, and topics Dreamer only assumed are listed under "Assumed, not confirmed", so a later stage does not read a guess as a fact.
+  It creates a work item in the project, and starts the Plan stage only if you tick **Start planning now**.
+  Doing it twice never makes a second item.
+  A project in local-only mode cannot receive an item, because the pipeline has no stages for it yet.
+- **The web is on, so mind what you paste.**
+  Dreamer may use `WebSearch` and `WebFetch` for general facts, and nothing else: it has no tool that reads or writes a file or runs a command, and it runs in an empty folder under `.local/dreamer/cwd`.
+  Its prompt tells it never to put names, company details or text from your idea into a search, but that is an instruction and not a filter.
+  Do not paste secrets or anything you would not want in a search query.
+- **Dreamer prompt** (the button on the page) is Dreamer's own prompt.
+  It is seeded once and never overwritten, can be reset, shows the changes from the default, refuses text that looks like it holds a secret, and has a Prompt check that warns when the two blocks, a topic or the Not sure phrase are removed.
+- **Where things are kept.**
+  A dream is a record in `<factory home>/.local/dreamer/meta/<id>.json`, and its conversation is in the chat store as its own kind, so it is not in the Chat page.
+  None of it is exported, because an idea can hold anything you typed.
+  Dreamer runs through the chat engine, so it shares the generation limits with chat and the presentation worker, and a busy factory can answer that it is busy. A turn goes on when you leave the page and is picked up again when you return.
+- The routes are `GET` and `POST /api/dreams`, `GET` and `DELETE /api/dreams/:id`, `PUT /api/dreams/:id/brief`, `POST /api/dreams/:id/turn` (Server-Sent Events: the chat events, then `ask`, then `dream`), `POST /api/dreams/:id/promote` and the prompt routes under `/api/dreams/worker/prompt`.
 
 ## Export and settings
 
@@ -655,7 +1054,7 @@ The tests use recorded output of the real tools in `fixtures/` and stand-in prog
 ## Layout
 
 ```
-packages/core     FactoryHome (the folder layout), schemas, skills, pipeline, firstmate and no-mistakes adapters, export/import, secret scan, SQLite index, doctor
+packages/core     FactoryHome (the folder layout), schemas, skills, pipeline, programs, feature critiquer, firstmate and no-mistakes adapters, export/import, secret scan, SQLite index, doctor
 packages/server   Hono API on 127.0.0.1: bearer token, Host/Origin guard, SSE, static UI
 packages/web      React + Vite + Tailwind/DaisyUI
 packages/cli      the `factory` command

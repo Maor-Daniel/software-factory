@@ -40,6 +40,36 @@ const RawRunSchema = z
   })
   .passthrough();
 
+/** What the factory needs to know about one pull request to tell whether a gate that opened it can be gone on from. */
+export interface PullRequestInfo {
+  state: "open" | "merged" | "closed";
+  draft: boolean;
+  /** none: GitHub lists no check on it, as on a repository with no workflows. pending: some are still running. failed: any one failed, was cancelled or timed out. */
+  checks: "none" | "passed" | "pending" | "failed";
+}
+
+const RawPullRequestSchema = z
+  .object({
+    state: z.string(),
+    isDraft: z.boolean().default(false),
+    statusCheckRollup: z.array(z.object({ status: z.string().nullish(), conclusion: z.string().nullish(), state: z.string().nullish() }).passthrough()).nullish(),
+  })
+  .passthrough();
+
+/** A pull request address is the only thing ever handed to gh as a pull request. */
+const PULL_REQUEST_URL = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/\d+$/;
+
+const PASSING = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
+const BAD = new Set(["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"]);
+
+/** One entry of a pull request's status rollup is a check run (status and conclusion) or a commit status (state). A value that is not known counts as still pending. */
+function checkOutcome(c: { status?: string | null; conclusion?: string | null; state?: string | null }): "passed" | "pending" | "failed" {
+  const verdict = (c.conclusion || c.state || "").toUpperCase();
+  if (BAD.has(verdict)) return "failed";
+  if (PASSING.has(verdict) && (!c.status || c.status.toUpperCase() === "COMPLETED")) return "passed";
+  return "pending";
+}
+
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
 export type GithubFailure = "gh-missing" | "signed-out" | "rate-limited" | "not-found" | "error";
@@ -126,6 +156,25 @@ export class GithubClient {
       });
     }
     return runs;
+  }
+
+  /** Reads one pull request's state and checks. It is a read, and only a github.com pull request address is accepted. */
+  async pullRequest(url: string): Promise<PullRequestInfo> {
+    if (!PULL_REQUEST_URL.test(url)) throw new FactoryError("pipeline-invalid", "That is not a GitHub pull request address");
+    const res = await this.run(["pr", "view", url, "--json", "state,isDraft,statusCheckRollup"]);
+    if (res.code !== 0) throw await this.classify(res.code, `${res.stderr}\n${res.stdout}`, "read the pull request");
+    let parsed: ReturnType<typeof RawPullRequestSchema.safeParse>;
+    try {
+      parsed = RawPullRequestSchema.safeParse(JSON.parse(res.stdout));
+    } catch {
+      throw new GithubError("github-failed", "gh printed a pull request that is not JSON", "error");
+    }
+    if (!parsed.success) throw new GithubError("github-failed", "gh printed a pull request in a shape the factory does not know", "error");
+    const raw = parsed.data;
+    const state = raw.state.toUpperCase() === "MERGED" ? "merged" : raw.state.toUpperCase() === "OPEN" ? "open" : "closed";
+    const outcomes = (raw.statusCheckRollup ?? []).map(checkOutcome);
+    const checks = outcomes.length === 0 ? "none" : outcomes.includes("failed") ? "failed" : outcomes.includes("pending") ? "pending" : "passed";
+    return { state, draft: raw.isDraft, checks };
   }
 
   /** When the core rate limit resets. The endpoint that says so is not itself counted against the limit. */

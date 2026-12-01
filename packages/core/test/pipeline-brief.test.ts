@@ -183,7 +183,8 @@ describe("a Lavish board in a plan scout's brief", () => {
   it("says nothing about a board unless the lavish skill was asked for", () => {
     for (const skills of [[], [other]]) {
       const { specText } = buildBrief({ item: item(), role: "plan", references: [], skills, plan: null });
-      expect(specText).not.toContain("Lavish board");
+      // The decision form section ("If you present the plan on a Lavish board ...") rides every plan brief. What is only given when asked is the instruction to present one.
+      expect(specText).not.toContain("Showing the plan on a Lavish board");
       expect(specText).not.toContain("lavish-axi");
     }
   });
@@ -271,6 +272,29 @@ describe("follow-up brief", () => {
     expect(specText).toContain("rename it");
     expect(specText.split("\n").filter((l) => /^#{1,2}\s/.test(l))).toEqual([]);
     expect(taskText).not.toContain("Follow-up");
+  });
+
+  it("tells a worker started again while the PR is still open that its branch lacks the PR's changes, and to build on the PR", () => {
+    const base = { item: item(), role: "build" as const, references: [], skills: [], plan: "1. do it" };
+    const open = buildBrief({ ...base, followUp: { request: "rename it", pr: "https://github.com/a/b/pull/1", merged: false } }).specText;
+    expect(open).toContain("its work is not merged yet");
+    expect(open).toContain("does not have its changes");
+    expect(open).toContain("The open pull request: https://github.com/a/b/pull/1");
+    expect(open).toContain("gh pr checkout");
+    expect(open).not.toContain("merged pull request");
+    expect(open).not.toContain("its work was merged");
+    expect(open).toContain("rename it");
+
+    // With no PR to name there is nothing to check out, and nothing is claimed about one.
+    const noPr = buildBrief({ ...base, followUp: { request: "rename it", pr: null, merged: false } }).specText;
+    expect(noPr).toContain("not merged yet");
+    expect(noPr).not.toContain("pull request:");
+    expect(noPr).not.toContain("gh pr checkout");
+
+    // Leaving the flag out is the old wording, for a worker started after the merge.
+    const merged = buildBrief({ ...base, followUp: { request: "rename it", pr: "https://github.com/a/b/pull/1" } }).specText;
+    expect(merged).toContain("its work was merged");
+    expect(merged).not.toContain("gh pr checkout");
   });
 
   it("has no follow-up section for a first round", () => {

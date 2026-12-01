@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, send } from "./api";
 import { ClaudeItemDialog } from "./ClaudeItemDialog";
 import { NewClaudeFileDialog } from "./NewClaudeFileDialog";
+import { type ReviewAllAgentsEntry, reviewAllNote } from "./security-ui";
 import { KIND_LABEL, KIND_TABS, loginExpiry, needsAttention, rowAction } from "./claude-ui";
 import { STATE, errorMessage, formatBytes } from "./skills-ui";
 
@@ -60,6 +61,18 @@ export function Claude() {
     }
   }
 
+  async function reviewAllAgents() {
+    setBusy("review-all");
+    try {
+      const { results } = await send<{ results: ReviewAllAgentsEntry[] }>("POST", "/api/claude/security-review-all");
+      setToast({ kind: "success", text: reviewAllNote(results, "agents") });
+    } catch (err) {
+      setToast({ kind: "error", text: errorMessage(err) });
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function recordPlugins() {
     setBusy("plugins");
     try {
@@ -102,6 +115,15 @@ export function Claude() {
               </h2>
               <div className="flex items-center gap-3">
                 <p className="text-xs opacity-60">{needsAttention(data.inventory.rows)} need a look</p>
+                <button type="button" className="btn btn-sm" disabled={busy !== null} title="Reviews every agent file for security, one after the other" onClick={() => void reviewAllAgents()}>
+                  {busy === "review-all" ? (
+                    <>
+                      <span className="loading loading-spinner loading-xs" /> Reviewing all...
+                    </>
+                  ) : (
+                    "Review all agents"
+                  )}
+                </button>
                 <button type="button" className="btn btn-sm btn-primary" onClick={() => setMaking(true)}>
                   New file
                 </button>

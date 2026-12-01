@@ -9,6 +9,8 @@ export interface ExecResult {
   code: number;
   stdout: string;
   stderr: string;
+  /** Set when the program was stopped for running past its time limit, which is told apart from a program that exited with 124 on its own. */
+  timedOut?: true;
 }
 
 export interface ExecOptions {
@@ -23,6 +25,17 @@ export interface ExecOptions {
 
 export type ExecFn = (file: string, args: string[], opts: ExecOptions) => Promise<ExecResult>;
 
+/**
+ * What a program that did not finish cleanly comes to: its own exit code, 124 when it was stopped, or 127 when it never ran.
+ * Only a program stopped for running past its time limit is marked `timedOut`. Output past maxBuffer stops a program too, and that is not a timeout.
+ */
+export function execFailure(err: { code?: string | number | null; killed?: boolean; message: string }, stdout: string, stderr: string): ExecResult {
+  if (typeof err.code === "number") return { code: err.code, stdout, stderr };
+  // The process never ran (for example ENOENT) or was stopped.
+  const timedOut = err.killed === true && err.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
+  return { code: err.killed ? 124 : 127, stdout: stdout ?? "", stderr: `${stderr ?? ""}\n${err.killed ? "timed out" : err.message}`, ...(timedOut ? { timedOut } : {}) };
+}
+
 /** execFile that never throws on a non-zero exit. Arguments are always an array, never a shell string. */
 export const nodeExec: ExecFn = (file, args, opts) =>
   new Promise((resolve) => {
@@ -30,13 +43,7 @@ export const nodeExec: ExecFn = (file, args, opts) =>
       file,
       args,
       { env: opts.env, cwd: opts.cwd, timeout: opts.timeoutMs, maxBuffer: 8 * 1024 * 1024, windowsHide: true },
-      (err, stdout, stderr) => {
-        if (!err) return resolve({ code: 0, stdout, stderr });
-        const e = err as NodeJS.ErrnoException & { killed?: boolean };
-        if (typeof e.code === "number") return resolve({ code: e.code, stdout, stderr });
-        // The process never ran (for example ENOENT) or was killed on timeout.
-        resolve({ code: e.killed ? 124 : 127, stdout: stdout ?? "", stderr: `${stderr ?? ""}\n${e.killed ? "timed out" : e.message}` });
-      },
+      (err, stdout, stderr) => resolve(err ? execFailure(err, stdout, stderr) : { code: 0, stdout, stderr }),
     );
     if (opts.input !== undefined) {
       // A program that exits without reading its input closes the pipe, which is not an error here.
@@ -48,11 +55,11 @@ export const nodeExec: ExecFn = (file, args, opts) =>
 const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
 
 /**
- * firstmate's scripts talk to an LLM supervisor: while no watcher runs they print "WATCHER DOWN" banners, and teardown ends with an
- * instruction to update a backlog. None of that is for us. Only exit codes and the documented stable lines are used, and this
- * keeps error messages free of the banner text.
+ * firstmate's scripts talk to an LLM supervisor: while no watcher runs they print "WATCHER DOWN" banners, while wake records are unread they say
+ * to drain them with fm-wake-drain.sh, and teardown ends with an instruction to update a backlog. None of that is for us. Only exit codes and the
+ * documented stable lines are used, and this keeps error messages free of that text, so an advisory line never reads as the reason for a failure.
  */
-const NOISE = /WATCHER DOWN|SUPERVISION IS OFF|watcher still down|guard.*will still run/i;
+const NOISE = /WATCHER DOWN|SUPERVISION IS OFF|watcher still down|guard.*will still run|queued wakes pending|wake rows held by the live supervision branch/i;
 
 export function cleanOutput(text: string, maxLines = 3, maxChars = 400): string {
   const lines = text
@@ -68,7 +75,46 @@ export interface SpawnResult {
   worktree: string | null;
 }
 
-const LOCKED = /task set is locked by another spawn/i;
+/**
+ * How long fm-spawn.sh, fm-fleet-snapshot.sh and fm-teardown.sh may run before they are stopped. They start thousands of small programs between them, so how
+ * long they take depends on how fast the machine starts one. A spawn took about half a minute while programs started quickly, and over five minutes on the same
+ * machine once starting any program took 0.27 seconds (endpoint security software was running, the likely cause), when the snapshot took 69 seconds
+ * and, while the machine was busy with other work, more than three minutes, and a teardown did not finish in one.
+ * Stopping a spawn part way undoes it, so limits set for a fast machine fail every try on a slow one in the same way. They only have to catch a script that is stuck.
+ */
+export const SPAWN_TIMEOUT_MS = 15 * 60_000;
+export const SNAPSHOT_TIMEOUT_MS = 5 * 60_000;
+export const TEARDOWN_TIMEOUT_MS = 5 * 60_000;
+
+/** What is said when a script that does a lot of work was stopped for running past its limit. Written by the factory, with nothing from the script in it. */
+function ranTooLong(what: string, ms: number, undone: string): FactoryError {
+  return new FactoryError(
+    "mission-timeout",
+    `${what} took longer than ${ms / 60_000} minutes, so it was stopped. ${undone} If this keeps happening, programs start very slowly on this machine, which security software that checks each one can cause`,
+  );
+}
+
+/**
+ * What fm-spawn.sh says when it is refused for a lock that another spawn or teardown holds. Each one is "busy, try again shortly": it is said before the
+ * script creates anything (no record, window or worktree), so a retry starts from the same place. Two kinds of lock are involved. The home's task
+ * set is held by a spawn or teardown in this home. The project's Treehouse lock is shared by every home on the machine whose clone has the same
+ * origin, and a teardown of a finished worker holds it while it returns the slot, which the factory does not control (a first mate runs those).
+ */
+const LOCKED = new RegExp(
+  [
+    "task set is locked by (?:another spawn|a forced teardown|another operation)",
+    "another Treehouse slot allocation or return is in progress",
+    "another spawn or cleanup holds the shared project lock",
+  ].join("|"),
+  "i",
+);
+
+/**
+ * How long a spawn waits out a lock: each of these many tries waits a little longer than the one before, up to 10 s, which comes to about a minute.
+ * A teardown on a machine that is slow to start programs takes longer than the half minute it takes on a fast one, and the lock is held while it returns the slot.
+ */
+const LOCK_TRIES = 10;
+const lockWaitMs = (afterTry: number) => Math.min(1500 * afterTry, 10_000);
 
 /**
  * Typed access to firstmate's bin/fm-*.sh helpers, run headless (no primary agent), as verified in the M0 spike.
@@ -103,13 +149,15 @@ export class FirstmateScripts {
   }
 
   /**
-   * Spawns are serialised: two at once on one home are refused ("task set is locked by another spawn").
-   * That refusal means "try again shortly", unlike exit 75, which means the project or lane is at capacity and the task stays queued.
+   * Spawns are serialised: two at once on one home are refused ("task set is locked by another spawn"), and so is a spawn while a teardown, in this home or
+   * another, is allocating or returning a slot of the same project ("another Treehouse slot allocation or return is in progress").
+   * Those refusals mean "try again shortly", unlike exit 75, which means the project or lane is at capacity and the task stays queued.
    */
   spawn(args: string[]): Promise<SpawnResult> {
     const attempt = async (): Promise<SpawnResult> => {
-      for (let n = 1; n <= 6; n++) {
-        const res = await this.run("fm-spawn.sh", args, 180_000);
+      for (let n = 1; n <= LOCK_TRIES; n++) {
+        const res = await this.run("fm-spawn.sh", args, SPAWN_TIMEOUT_MS);
+        if (res.timedOut) throw ranTooLong("Starting the worker", SPAWN_TIMEOUT_MS, "Nothing was left running, so starting it again is safe.");
         if (res.code === 0) {
           const line = res.stdout.split("\n").find((l) => l.startsWith("spawned "));
           return {
@@ -120,13 +168,19 @@ export class FirstmateScripts {
         if (res.code === 75) {
           throw new FactoryError("mission-deferred", "firstmate has no free capacity for this task right now. It stays queued; try again later");
         }
-        if (LOCKED.test(res.stderr) && n < 6) {
-          await this.sleep(1500 * n);
-          continue;
+        if (LOCKED.test(res.stderr)) {
+          if (n < LOCK_TRIES) {
+            await this.sleep(lockWaitMs(n));
+            continue;
+          }
+          throw new FactoryError(
+            "mission-failed",
+            `${this.fail("fm-spawn.sh", res).message}. It was still busy after ${n} tries over about a minute. Nothing was started, so starting it again is safe`,
+          );
         }
         throw this.fail("fm-spawn.sh", res);
       }
-      throw new FactoryError("mission-failed", "fm-spawn.sh stayed locked by another spawn");
+      throw new FactoryError("mission-failed", "fm-spawn.sh stayed locked by another spawn or teardown");
     };
     const next = this.spawnQueue.then(attempt, attempt);
     this.spawnQueue = next.catch(() => undefined);
@@ -188,9 +242,19 @@ export class FirstmateScripts {
     if (res.code !== 0) throw this.fail("fm-control.sh", res);
   }
 
+  /**
+   * Says a finished scout has no unresolved question for the captain, which firstmate wants on record before it tears the scout down.
+   * It refuses while a decision of the scout's is still open, so it can only ever say so when that is true.
+   */
+  async attestNoCaptainCalls(task: string): Promise<void> {
+    const res = await this.run("fm-captain-hold.sh", ["complete", task, "--none"], 60_000);
+    if (res.code !== 0) throw this.fail("fm-captain-hold.sh", res);
+  }
+
   async teardown(task: string, force = false): Promise<void> {
     // Its stdout ends with an instruction aimed at an LLM supervisor. Only the exit code matters here.
-    const res = await this.run("fm-teardown.sh", force ? [task, "--force"] : [task]);
+    const res = await this.run("fm-teardown.sh", force ? [task, "--force"] : [task], TEARDOWN_TIMEOUT_MS);
+    if (res.timedOut) throw ranTooLong("Tearing the worker down", TEARDOWN_TIMEOUT_MS, "It may be only partly torn down, so ask again.");
     if (res.code !== 0) throw this.fail("fm-teardown.sh", res);
   }
 
@@ -227,7 +291,8 @@ export class FirstmateScripts {
   }
 
   async snapshot(): Promise<FleetSnapshot> {
-    const res = await this.run("fm-fleet-snapshot.sh", ["--json"], 30_000);
+    const res = await this.run("fm-fleet-snapshot.sh", ["--json"], SNAPSHOT_TIMEOUT_MS);
+    if (res.timedOut) throw ranTooLong("Reading what the workers are doing", SNAPSHOT_TIMEOUT_MS, "Nothing was changed, so trying again is safe.");
     if (res.code !== 0) throw this.fail("fm-fleet-snapshot.sh", res);
     return parseSnapshot(res.stdout);
   }

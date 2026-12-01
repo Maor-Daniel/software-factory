@@ -150,3 +150,71 @@ describe("GithubClient.available", () => {
     expect(await new GithubClient({ exec: gh(() => ({ stdout: "gh version 2", stderr: "Logged in as someone" })).exec }).available()).toEqual({ installed: true, signed_in: true });
   });
 });
+
+describe("GithubClient.pullRequest", () => {
+  const PR = "https://github.com/acme/web/pull/7";
+  const read = async (doc: unknown) => {
+    const { exec, calls } = gh(() => ({ stdout: JSON.stringify(doc) }));
+    return { info: await new GithubClient({ exec }).pullRequest(PR), calls };
+  };
+
+  it("asks gh for the state, the draft flag and the checks of that one address, and nothing else", async () => {
+    const { info, calls } = await read({ state: "OPEN", isDraft: false, statusCheckRollup: [] });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.args).toEqual(["pr", "view", PR, "--json", "state,isDraft,statusCheckRollup"]);
+    expect(info).toEqual({ state: "open", draft: false, checks: "none" });
+  });
+
+  it("tells merged, open and closed apart, and a draft", async () => {
+    expect((await read({ state: "MERGED", isDraft: false, statusCheckRollup: [] })).info.state).toBe("merged");
+    expect((await read({ state: "CLOSED", isDraft: false })).info.state).toBe("closed");
+    expect((await read({ state: "OPEN", isDraft: true, statusCheckRollup: null })).info).toEqual({ state: "open", draft: true, checks: "none" });
+  });
+
+  it("reads a pull request that has no checks at all as none, which is a repository with no workflows", async () => {
+    expect((await read({ state: "OPEN", statusCheckRollup: [] })).info.checks).toBe("none");
+    expect((await read({ state: "OPEN" })).info.checks).toBe("none");
+  });
+
+  it("says passed only when every check ended well, pending when one has not ended, and failed when any one did not", async () => {
+    const run = (status: string, conclusion: string | null) => ({ __typename: "CheckRun", status, conclusion });
+    expect((await read({ state: "OPEN", statusCheckRollup: [run("COMPLETED", "SUCCESS"), run("COMPLETED", "SKIPPED"), run("COMPLETED", "NEUTRAL")] })).info.checks).toBe("passed");
+    expect((await read({ state: "OPEN", statusCheckRollup: [run("COMPLETED", "SUCCESS"), run("IN_PROGRESS", null)] })).info.checks).toBe("pending");
+    expect((await read({ state: "OPEN", statusCheckRollup: [run("QUEUED", "")] })).info.checks).toBe("pending");
+    for (const bad of ["FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"]) {
+      expect((await read({ state: "OPEN", statusCheckRollup: [run("COMPLETED", "SUCCESS"), run("COMPLETED", bad)] })).info.checks, bad).toBe("failed");
+    }
+    // A failure wins over one that is still running.
+    expect((await read({ state: "OPEN", statusCheckRollup: [run("IN_PROGRESS", null), run("COMPLETED", "FAILURE")] })).info.checks).toBe("failed");
+    // A conclusion on a check that has not completed is not a pass yet.
+    expect((await read({ state: "OPEN", statusCheckRollup: [run("IN_PROGRESS", "SUCCESS")] })).info.checks).toBe("pending");
+    // A check run that says it completed with something unknown is not taken for a pass.
+    expect((await read({ state: "OPEN", statusCheckRollup: [run("COMPLETED", "SOMETHING_NEW")] })).info.checks).toBe("pending");
+  });
+
+  it("reads commit statuses as well as check runs", async () => {
+    const status = (state: string) => ({ __typename: "StatusContext", state });
+    expect((await read({ state: "OPEN", statusCheckRollup: [status("SUCCESS")] })).info.checks).toBe("passed");
+    expect((await read({ state: "OPEN", statusCheckRollup: [status("PENDING")] })).info.checks).toBe("pending");
+    expect((await read({ state: "OPEN", statusCheckRollup: [status("FAILURE")] })).info.checks).toBe("failed");
+    expect((await read({ state: "OPEN", statusCheckRollup: [status("ERROR")] })).info.checks).toBe("failed");
+  });
+
+  it("never hands gh anything but a GitHub pull request address", async () => {
+    const { exec, calls } = gh(() => ({ stdout: "{}" }));
+    const client = new GithubClient({ exec });
+    for (const bad of ["--help", "https://evil.example/acme/web/pull/7", "https://github.com/acme/web/issues/7", "https://github.com/acme/web/pull/7 --web", "7", "", "https://github.com/acme/web/pull/7/files"]) {
+      await expect(client.pullRequest(bad), bad).rejects.toMatchObject({ code: "pipeline-invalid" });
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it("says why GitHub could not be read, and refuses output it does not understand", async () => {
+    const client = (r: { code?: number; stdout?: string; stderr?: string }) => new GithubClient({ exec: gh(() => r).exec });
+    await expect(client({ code: 127 }).pullRequest(PR)).rejects.toMatchObject({ code: "github-unavailable", reason: "gh-missing" });
+    await expect(client({ code: 4, stderr: "To get started with GitHub CLI, please run:  gh auth login" }).pullRequest(PR)).rejects.toMatchObject({ reason: "signed-out" });
+    await expect(client({ code: 1, stderr: "GraphQL: Could not resolve to a PullRequest" }).pullRequest(PR)).rejects.toBeInstanceOf(GithubError);
+    await expect(client({ stdout: "not json" }).pullRequest(PR)).rejects.toMatchObject({ code: "github-failed" });
+    await expect(client({ stdout: JSON.stringify({ state: 7 }) }).pullRequest(PR)).rejects.toMatchObject({ code: "github-failed" });
+  });
+});

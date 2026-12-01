@@ -108,7 +108,7 @@ describe("the UI", () => {
     expect(res.status).toBe(200);
     const csp = res.headers.get("content-security-policy") ?? "";
     expect(csp).toBe(UI_CSP);
-    for (const directive of ["default-src 'self'", "script-src 'self'", "connect-src 'self'", "object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'", "frame-src 'none'", "img-src 'self' blob: data:"]) {
+    for (const directive of ["default-src 'self'", "script-src 'self'", "connect-src 'self'", "object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'", "frame-src 'self' blob:", "img-src 'self' blob: data:"]) {
       expect(csp.split("; "), directive).toContain(directive);
     }
     // Nothing in it lets a script run from inline text or from another site.

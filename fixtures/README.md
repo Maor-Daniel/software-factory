@@ -57,9 +57,12 @@ invoked by hand (not by a live worker). `derived` = trimmed or reformatted from 
 | `fm-fleet-ledger.replayed.jsonl` | replayed | ledger after one task's lifecycle (E2). Status lines went through the worker's own command from the brief; `dispatched`/`pr_ready`/`merged`/`cleaned_up` were direct `fm-fleet-ledger.sh` calls with a **fake** PR URL (`example/throwaway`) |
 | `fm-spawn.ok.txt` | real | stdout of a successful `fm-spawn.sh` (stand-in worker, tmux + treehouse installed) |
 | `fm-spawn.concurrent-refusal.txt` | real | the loser of two simultaneous `fm-spawn.sh` calls on one home (exit 1, "task set is locked by another spawn") |
+| `fm-spawn.project-lock-refusal.txt` | real | `fm-spawn.sh` for a scout while a live process holds the project's Treehouse lock, in a throwaway home (exit 1 after 2 s, nothing created). A teardown or spawn of the same origin causes the same refusal. The path is redacted to `<fm-home>` |
 | `fm-task.meta` | real | `state/<id>.meta` (`key=value`) written by spawn |
 | `fm-fleet-ledger.live-stub.jsonl` | real (stand-in worker) | 12 ledger records from three concurrent tasks: real `dispatched`, `status` via the worker hook, `cleaned_up` from teardown. **Worker was a stand-in script, not `claude`**; no `pr_ready`/`merged` |
 | `fm-fleet-snapshot.one-task.json`, `fm-fleet-snapshot.three-tasks.json` | real (stand-in worker) | snapshots with live `tasks[]` rows |
+| `claude-stream.ok.jsonl` | derived | `claude -p --output-format stream-json --include-partial-messages --verbose` for a trivial prompt (Claude Code 2.1.332, 2026-11-26), cut down to the fields the chat parser reads, with the machine, folder and account details removed |
+| `claude-stream.error-resume.jsonl` | derived | the same command with `--resume` of a session that does not exist: an error `result` line whose reason is in `errors`. Cut down the same way |
 | `fm-home-summary.json` | real | `state/home-summary.json` written during spawn |
 | `fm-inbox-record.msg` | real | `state/<id>.inbox/001.msg` from `fm-send.sh` (`schema=fm-task-inbox.v1`) |
 | `fm-peek.txt`, `fm-crew-state.txt` | real | `fm-peek.sh` pane tail (includes the WATCHER DOWN banner) and `fm-crew-state.sh` line |

@@ -50,7 +50,7 @@ export const MissionsSettingsSchema = z.object({
    * one until the user has acknowledged that. Raw-command harnesses do not need it.
    */
   real_workers_confirmed: z.boolean().default(false),
-  /** "auto" keeps Claude Code's permission prompts on for build workers (scouts never get them). "skip-permissions" launches workers with --dangerously-skip-permissions. */
+  /** "auto" starts every worker, scouts and build workers, in Claude Code's auto permission mode. "skip-permissions" launches workers with --dangerously-skip-permissions. */
   permission_mode: z.enum(["auto", "skip-permissions"]).default("auto"),
   /**
    * Who supervises the workers. "factory" is the factory itself, calling firstmate's scripts with no agent. "first-mate" runs a real first mate,
@@ -84,6 +84,8 @@ export type SearchSettings = z.infer<typeof SearchSettingsSchema>;
 /** The skill generator on the Skills screen. The model is what `claude --model` takes: an alias such as sonnet or opus, or a full model name. */
 export const SkillsSettingsSchema = z.object({
   generator_model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,99}$/).default("sonnet"),
+  /** The model that reviews a skill or an agent file for security. */
+  security_model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,99}$/).default("sonnet"),
 });
 export type SkillsSettings = z.infer<typeof SkillsSettingsSchema>;
 
@@ -93,7 +95,7 @@ export const SettingsSchema = z.object({
   missions: MissionsSettingsSchema.default({ harness: "claude", real_workers_confirmed: false, permission_mode: "auto", supervision: "factory" }),
   workers: WorkersSettingsSchema.default({ max_concurrent: 2, timeout_minutes: 20 }),
   search: SearchSettingsSchema.default({ sources: ["projects", "items", "references", "workspace", "skills"], sort: "relevance", limit: 20, include_bodies: true }),
-  skills: SkillsSettingsSchema.default({ generator_model: "sonnet" }),
+  skills: SkillsSettingsSchema.default({ generator_model: "sonnet", security_model: "sonnet" }),
 });
 export type Settings = z.infer<typeof SettingsSchema>;
 
@@ -169,9 +171,40 @@ export const ReferenceSchema = z
     bytes: z.number().int().nonnegative().optional(),
     /** The name the file had when it was uploaded. The stored name is a cleaned one. */
     original_name: z.string().optional(),
+    /** A folder of files. Its files live under references/files/<id>/ and are found by looking at the disk, so nothing here can drift. */
+    tree: z.literal(true).optional(),
   })
-  .refine((r) => r.url !== undefined || r.file !== undefined, "a reference needs a url or a file");
+  .refine((r) => r.url !== undefined || r.file !== undefined || r.tree === true, "a reference needs a url, a file or to be a folder");
 export type Reference = z.infer<typeof ReferenceSchema>;
+
+const TreeKindSchema = z.enum(["image", "pdf", "video", "text", "table", "json"]);
+
+/** The files of a folder entry as a person browses them: what the server sends, and what the web app can rely on. */
+export const FileCatalogSchema = z.object({
+  truncated: z.boolean(),
+  files: z.array(
+    z.object({
+      path: safeRelativePath,
+      name: z.string().min(1),
+      kind: TreeKindSchema,
+      bytes: z.number().int().nonnegative(),
+      mtime: z.number().int().nonnegative(),
+      description: z.string(),
+    }),
+  ),
+  folders: z.array(
+    z.object({
+      path: safeRelativePath,
+      name: z.string().min(1),
+      summary: z.string(),
+      kinds: z.partialRecord(TreeKindSchema, z.number().int().positive()),
+      count: z.number().int().nonnegative(),
+      bytes: z.number().int().nonnegative(),
+    }),
+  ),
+  count: z.number().int().nonnegative(),
+  bytes: z.number().int().nonnegative(),
+});
 
 // ---- ledger/events.jsonl ----------------------------------------------------
 

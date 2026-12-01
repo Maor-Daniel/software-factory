@@ -1,11 +1,7 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { z } from "zod";
-import { withoutApiEnv } from "../claude/login";
 import { FactoryError } from "../errors";
 import type { ExecFn } from "../missions/firstmate/scripts";
-import { runCommand } from "../run-command";
+import { askClaudeJson } from "./claude-json";
 import { type SkillDraftInput, skillDraftProblems, skillExistsInStore } from "./author";
 import { GENERATOR_SCHEMA, GENERATOR_SYSTEM_PROMPT } from "./generator-prompt";
 import { assertProject } from "./internal";
@@ -60,9 +56,6 @@ const Answer = z.object({
 });
 type Answer = z.infer<typeof Answer>;
 
-/** The default runner: a process group of its own that stops on timeout or when the signal aborts, with the prompt on standard input. */
-const runClaude: ExecFn = (file, args, o) => runCommand(file, args, { cwd: o.cwd, env: o.env, timeoutMs: o.timeoutMs, input: o.input, signal: o.signal });
-
 function checkInput(input: GenerateInput): void {
   const { messages } = input;
   if (messages.length === 0) throw new FactoryError("skill-invalid", "Say what the skill should do");
@@ -85,38 +78,6 @@ function buildPrompt(input: GenerateInput, problems: string[]): string {
   return parts.join("\n");
 }
 
-/** The model's answer out of `claude -p --output-format json`. The answer is a JSON string in `result`, or an object in `structured_output`. */
-function readAnswer(stdout: string): { answer: Answer } | { failure: string } | { cli: string } {
-  let envelope: Record<string, unknown>;
-  try {
-    envelope = JSON.parse(stdout) as Record<string, unknown>;
-  } catch {
-    return { failure: "the output was not JSON" };
-  }
-  if (envelope === null || typeof envelope !== "object") return { failure: "the output was not an object" };
-  if (envelope.is_error === true) return { cli: typeof envelope.result === "string" ? envelope.result : "Claude Code reported an error" };
-  let candidate: unknown = envelope.structured_output;
-  if (candidate === undefined || candidate === null) {
-    const text = typeof envelope.result === "string" ? envelope.result.trim() : "";
-    const unfenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/.exec(text)?.[1] ?? text;
-    try {
-      candidate = JSON.parse(unfenced);
-    } catch {
-      return { failure: "the answer was not JSON" };
-    }
-  }
-  const parsed = Answer.safeParse(candidate);
-  return parsed.success ? { answer: parsed.data } : { failure: `the answer did not match the schema (${parsed.error.issues[0]?.path.join(".") || "root"})` };
-}
-
-function cliProblem(text: string): FactoryError {
-  if (/not logged in|\/login|auth login|unauthori[sz]ed|invalid api key|authentication/i.test(text)) {
-    return new FactoryError("skill-unavailable", "Claude Code is not signed in. Run `claude auth login`, then try again");
-  }
-  const line = text.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").split("\n").map((l) => l.trim()).find((l) => l !== "") ?? "";
-  return new FactoryError("skill-unavailable", `Claude Code could not draft the skill${line ? `: ${line.slice(0, 300)}` : ""}`);
-}
-
 /**
  * One turn of drafting a skill: the conversation goes to the local Claude Code CLI, which answers with a reply and, when it has enough to go on, the
  * whole skill. Nothing is kept and nothing is made. The model runs without tools, settings, hooks or a session, in an empty folder, and on the
@@ -125,52 +86,25 @@ function cliProblem(text: string): FactoryError {
 export async function generateSkillTurn(ctx: SkillsContext, scope: SkillScope, input: GenerateInput, deps: GenerateDeps = {}): Promise<GenerateResult> {
   checkInput(input);
   await assertProject(ctx, scope);
-  const exec = deps.exec ?? runClaude;
-  const env = withoutApiEnv(deps.env ?? process.env);
   const problems = input.draft ? skillDraftProblems(input.draft).map((e) => e.message) : [];
-  const args = [
-    "-p",
-    "--output-format", "json",
-    "--tools", "",
-    "--setting-sources", "",
-    "--no-session-persistence",
-    "--max-turns", "3",
-    "--model", deps.model ?? DEFAULT_GENERATOR_MODEL,
-    "--system-prompt", GENERATOR_SYSTEM_PROMPT,
-    "--json-schema", JSON.stringify(GENERATOR_SCHEMA),
-  ];
+  const answer = await askClaudeJson({
+    ...deps,
+    system: GENERATOR_SYSTEM_PROMPT,
+    jsonSchema: GENERATOR_SCHEMA,
+    schema: Answer,
+    prompt: buildPrompt(input, problems),
+    what: "draft the skill",
+    tooLongHint: "Try again, or ask for something smaller",
+    defaultModel: DEFAULT_GENERATOR_MODEL,
+    timeoutMs: deps.timeoutMs ?? GENERATE_TIMEOUT_MS,
+    cwdPrefix: "sf-skill-gen-",
+  });
 
-  const cwd = await mkdtemp(path.join(tmpdir(), "sf-skill-gen-"));
-  try {
-    const ask = (prompt: string) => exec(deps.bin ?? "claude", args, { env, cwd, timeoutMs: deps.timeoutMs ?? GENERATE_TIMEOUT_MS, input: prompt, signal: deps.signal });
-    const prompt = buildPrompt(input, problems);
-    let answer: Answer | null = null;
-    let why = "";
-    for (let attempt = 0; attempt < 2 && answer === null; attempt++) {
-      const res = await ask(attempt === 0 ? prompt : `${prompt}\n\nYour last answer could not be used (${why}). Answer again with only the JSON object.`);
-      if (res.code === 127) throw new FactoryError("skill-unavailable", "Claude Code is not installed, or is not on the PATH of the factory server");
-      if (res.code === 124) throw new FactoryError("skill-unavailable", "Claude Code took too long to draft the skill. Try again, or ask for something smaller");
-      if (res.code === 130) throw new FactoryError("skill-unavailable", "Stopped");
-      const read = readAnswer(res.stdout);
-      if ("cli" in read) throw cliProblem(read.cli);
-      if ("answer" in read) {
-        answer = read.answer;
-      } else if (res.code !== 0) {
-        throw cliProblem(res.stderr.trim() || res.stdout);
-      } else {
-        why = read.failure;
-      }
-    }
-    if (answer === null) throw new FactoryError("skill-unavailable", `Claude Code answered in a form the factory could not read (${why}). Try again`);
-
-    const reply = answer.reply.trim();
-    if (!answer.draft) return { reply: reply || "Tell me a little more about what the skill should do.", draft: null };
-    const draft: SkillDraftInput = { name: answer.draft.name.trim(), description: answer.draft.description.trim(), body: answer.draft.body.trim() };
-    return {
-      reply: reply || "Here is a draft.",
-      draft: { ...draft, problems: skillDraftProblems(draft).map((e) => e.message), exists: await skillExistsInStore(ctx, scope, draft.name) },
-    };
-  } finally {
-    await rm(cwd, { recursive: true, force: true });
-  }
+  const reply = answer.reply.trim();
+  if (!answer.draft) return { reply: reply || "Tell me a little more about what the skill should do.", draft: null };
+  const draft: SkillDraftInput = { name: answer.draft.name.trim(), description: answer.draft.description.trim(), body: answer.draft.body.trim() };
+  return {
+    reply: reply || "Here is a draft.",
+    draft: { ...draft, problems: skillDraftProblems(draft).map((e) => e.message), exists: await skillExistsInStore(ctx, scope, draft.name) },
+  };
 }

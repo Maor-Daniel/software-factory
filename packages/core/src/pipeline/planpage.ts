@@ -4,6 +4,7 @@ import { FactoryError } from "../errors";
 import type { FactoryHome } from "../home";
 import { firstmateHome } from "../missions/firstmate/runner";
 import { type Run, runCommand } from "../run-command";
+import { PLAN_BOARD_ANSWERS, isPlanBoardKey } from "./plan-board";
 import { taskIdFor } from "./types";
 
 /** How long `lavish-axi` is given to open or resume a session. It starts its server on the first call, which takes a moment. */
@@ -116,6 +117,29 @@ function splitRow(line: string): string[] {
 }
 
 const MAX_PROMPTS = 20;
+
+/**
+ * What the plan board's decision form sent, as the words the person would have typed. The form (plan-board.ts) queues a `choice` prompt whose text ends with
+ * `Context data: <json>`. Only a form the factory wrote is read: the schema, the task key and the one of three answers all have to be right, and anything else is left as it was.
+ */
+function formAnswerText(prompt: string): string | null {
+  const at = prompt.indexOf("Context data:");
+  if (at < 0) return null;
+  let data: unknown;
+  try {
+    data = JSON.parse(prompt.slice(at + "Context data:".length).trim());
+  } catch {
+    return null;
+  }
+  const d = data as { schema?: unknown; question?: unknown; selection?: unknown; note?: unknown } | null;
+  if (!d || d.schema !== "fm-bearings-answer.v1" || typeof d.question !== "string" || !isPlanBoardKey(d.question)) return null;
+  if (!(PLAN_BOARD_ANSWERS as readonly unknown[]).includes(d.selection)) return null;
+  const note = typeof d.note === "string" ? d.note.trim() : "";
+  if (d.selection === "approve") return "approved";
+  const lead = d.selection === "changes" ? "Changes requested" : "Question about the plan";
+  return note ? `${lead}: ${note}` : lead;
+}
+
 const MAX_PROMPT_CHARS = 2000;
 
 /**
@@ -132,11 +156,68 @@ export function parsePollOutput(output: string): PollResult {
     for (const line of lines.slice(header + 1)) {
       if (!/^\s{2,}\S/.test(line) || prompts.length >= MAX_PROMPTS) break;
       const cols = splitRow(line.trim());
-      const text = (cols[1] ?? "").trim().slice(0, MAX_PROMPT_CHARS);
-      if (text) prompts.push({ text, selector: (cols[2] ?? "").trim().slice(0, 200) });
+      const fromForm = (cols[3] ?? "").trim() === "choice" ? formAnswerText(cols[1] ?? "") : null;
+      const text = (fromForm ?? (cols[1] ?? "").trim()).slice(0, MAX_PROMPT_CHARS);
+      if (text) prompts.push({ text, selector: fromForm ? "" : (cols[2] ?? "").trim().slice(0, 200) });
     }
   }
   return { kind: "feedback", prompts, ended };
+}
+
+/**
+ * The data of every `tracked-batch` prompt a poll returned, as parsed JSON and nothing more: the caller checks it against what it stored.
+ * A board queues its final answer with a short label and the data as the prompt's own `data`, which Lavish writes after the label as `Context data:` and the JSON, the same shape the plan form uses.
+ * The data is read from the first such tail, and a text that carries its own tail as well is read the same way. A row of another tag, one without that tail and one whose tail is not JSON are skipped.
+ */
+export function parseBatchRows(output: string, limit = 20): unknown[] {
+  return parseFormRows(output, ["tracked-batch"], limit);
+}
+
+/**
+ * The JSON object or array at the start of `text`, and nothing after it.
+ * Lavish's own page script appends `Context data:` and the data, pretty printed, to the text of every prompt that carries data. A prompt whose text already ended in the same tail
+ * therefore holds the data twice, and parsing everything after the first marker would fail on the second copy, so only the first value is read.
+ */
+function leadingJson(text: string): unknown {
+  const s = text.trimStart();
+  if (s[0] !== "{" && s[0] !== "[") throw new SyntaxError("no JSON value");
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i] as string;
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (c === "\\") escaped = true;
+      else if (c === '"') inString = false;
+    } else if (c === '"') inString = true;
+    else if (c === "{" || c === "[") depth++;
+    else if ((c === "}" || c === "]") && --depth === 0) return JSON.parse(s.slice(0, i + 1));
+  }
+  throw new SyntaxError("unterminated JSON value");
+}
+
+/** Like `parseBatchRows`, for a board that queues more than one kind of form: the data of every row whose tag is one of `tags`, in the order the poll gave them. */
+export function parseFormRows(output: string, tags: readonly string[], limit = 20): unknown[] {
+  if (field(output, "status") !== "feedback") return [];
+  const lines = output.split("\n");
+  const header = lines.findIndex((l) => /^\s*prompts\[\d+\]\{[^}]*\}:\s*$/.test(l));
+  if (header < 0) return [];
+  const out: unknown[] = [];
+  for (const line of lines.slice(header + 1)) {
+    if (!/^\s{2,}\S/.test(line) || out.length >= limit) break;
+    const cols = splitRow(line.trim());
+    if (!tags.includes((cols[3] ?? "").trim())) continue;
+    const prompt = cols[1] ?? "";
+    const at = prompt.indexOf("Context data:");
+    if (at < 0) continue;
+    try {
+      out.push(leadingJson(prompt.slice(at + "Context data:".length)));
+    } catch {
+      // not a form the factory wrote
+    }
+  }
+  return out;
 }
 
 /** Whether the person only said "approved". Anything with more in it, or pointed at part of the page, is feedback, never an approval. */

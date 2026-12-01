@@ -28,6 +28,7 @@ const LAYOUT_DIRS = [
   "projects",
   "references/files",
   "workspace",
+  "chat",
   "ledger",
   ".cache",
   ".local",

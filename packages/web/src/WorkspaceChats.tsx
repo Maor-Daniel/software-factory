@@ -1,9 +1,11 @@
 import type { Chat, ChatView, WorkspaceEntryView } from "@factory/core";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { ActionDialog } from "./ActionDialog";
 import { api, send } from "./api";
+import { ChatDialog } from "./ChatDialog";
+import { ageLabel } from "./chat-ui";
 import { useEvents } from "./events";
 import { FolderBrowser } from "./FolderBrowser";
-import { Markdown } from "./MarkdownView";
 import { errorMessage } from "./skills-ui";
 
 interface TerminalResult {
@@ -91,10 +93,13 @@ export function WorkingFolder({ entry, onChanged }: { entry: WorkspaceEntryView;
   );
 }
 
-/** The chats of one entry: a list, and the open one as a thread with a box to write in. Each message is a run of Claude Code in the working folder. */
+/** The chats of one entry, shortly: the latest few and a way to start one. A conversation itself opens in a full-height dialog. */
 export function Chats({ entry, directory }: { entry: string; directory: string | null }) {
   const [chats, setChats] = useState<Chat[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [open, setOpen] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<Chat | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -102,6 +107,8 @@ export function Chats({ entry, directory }: { entry: string; directory: string |
       setChats((await api<{ chats: Chat[] }>(`/api/workspace/${entry}/chats`)).chats);
     } catch (err) {
       setError(errorMessage(err));
+    } finally {
+      setLoaded(true);
     }
   }, [entry]);
   useEffect(() => void load(), [load]);
@@ -122,175 +129,76 @@ export function Chats({ entry, directory }: { entry: string; directory: string |
     }
   });
 
+  function show(id: string | null) {
+    setError(null);
+    setOpenId(id);
+    setOpen(true);
+  }
+
   async function create() {
     setError(null);
     try {
       const r = await send<{ chat: ChatView }>("POST", `/api/workspace/${entry}/chats`, {});
       await load();
-      setOpenId(r.chat.id);
+      show(r.chat.id);
     } catch (err) {
       setError(errorMessage(err));
     }
   }
 
   async function remove(id: string) {
-    setError(null);
-    try {
-      await send("DELETE", `/api/workspace/${entry}/chats/${id}`);
-      if (openId === id) setOpenId(null);
-      await load();
-    } catch (err) {
-      setError(errorMessage(err));
-    }
+    await send("DELETE", `/api/workspace/${entry}/chats/${id}`);
+    if (openId === id) setOpenId(null);
+    await load();
   }
 
+  const recent = chats.slice(0, 4);
   return (
     <section className="space-y-2" aria-label="Chats">
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-sm font-semibold">Chats</h3>
-        <button type="button" className="btn btn-sm" onClick={() => void create()}>
-          New chat
-        </button>
+        <div className="flex gap-2">
+          {chats.length > 0 ? (
+            <button type="button" className="btn btn-sm btn-ghost" onClick={() => show(openId ?? chats[0]?.id ?? null)}>
+              Open chats
+            </button>
+          ) : null}
+          <button type="button" className="btn btn-sm" onClick={() => void create()}>
+            New chat
+          </button>
+        </div>
       </div>
-      {chats.length === 0 ? <p className="text-sm opacity-60">No chats yet. A chat is a conversation with Claude that works in this entry&apos;s folder and remembers what was said.</p> : null}
-      <ul className="space-y-2">
-        {chats.map((c) => (
-          <li key={c.id} className="rounded-box border border-base-300 p-3">
-            <div className="flex flex-wrap items-center gap-2">
-              {c.status === "running" ? <span className="badge badge-info badge-sm whitespace-nowrap">Working</span> : null}
-              <button type="button" className="link min-w-0 flex-1 truncate text-left text-sm font-medium" onClick={() => setOpenId(openId === c.id ? null : c.id)} aria-expanded={openId === c.id}>
-                {c.title}
-              </button>
-              <button type="button" className="btn btn-xs btn-ghost" onClick={() => void remove(c.id)}>
-                Delete
-              </button>
-            </div>
-            {openId === c.id ? <Thread entry={entry} id={c.id} directory={directory} tick={tick} onError={setError} /> : null}
+      {loaded && chats.length === 0 ? <p className="text-sm opacity-60">No chats yet. A chat is a conversation with Claude that works in this entry&apos;s folder and remembers what was said.</p> : null}
+      <ul className="space-y-1">
+        {recent.map((c) => (
+          <li key={c.id}>
+            <button type="button" className="flex w-full items-center gap-2 rounded-box px-3 py-2 text-left hover:bg-base-200" onClick={() => show(c.id)}>
+              <span className="min-w-0 flex-1 truncate text-sm font-medium">{c.title}</span>
+              {c.status === "running" ? <span className="badge badge-info badge-sm">Working</span> : <span className="text-xs opacity-60">{ageLabel(c.updated_at)}</span>}
+            </button>
           </li>
         ))}
       </ul>
-      {error ? (
+      {chats.length > recent.length ? <p className="px-3 text-xs opacity-60">and {chats.length - recent.length} more in Open chats</p> : null}
+      {error && !open ? (
         <div role="alert" className="alert alert-error text-sm">
           {error}
         </div>
       ) : null}
-    </section>
-  );
-}
-
-function Thread({ entry, id, directory, tick, onError }: { entry: string; id: string; directory: string | null; tick: number; onError: (m: string | null) => void }) {
-  const [chat, setChat] = useState<ChatView | null>(null);
-  const [text, setText] = useState("");
-  const [sending, setSending] = useState(false);
-  const [terminalNote, setTerminalNote] = useState<string | null>(null);
-  const end = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    api<{ chat: ChatView }>(`/api/workspace/${entry}/chats/${id}`).then((r) => setChat(r.chat), (err) => onError(errorMessage(err)));
-  }, [entry, id, tick, onError]);
-  useEffect(() => end.current?.scrollIntoView?.({ block: "end" }), [chat?.messages.length, chat?.status]);
-
-  const running = chat?.status === "running";
-
-  async function submit(e?: React.FormEvent) {
-    e?.preventDefault();
-    if (text.trim() === "" || running || sending) return;
-    setSending(true);
-    onError(null);
-    try {
-      const r = await send<{ chat: ChatView }>("POST", `/api/workspace/${entry}/chats/${id}/messages`, { text });
-      setChat(r.chat);
-      setText("");
-    } catch (err) {
-      onError(errorMessage(err));
-    } finally {
-      setSending(false);
-    }
-  }
-
-  async function stop() {
-    try {
-      setChat((await send<{ chat: ChatView }>("POST", `/api/workspace/${entry}/chats/${id}/cancel`)).chat);
-    } catch (err) {
-      onError(errorMessage(err));
-    }
-  }
-
-  async function terminal() {
-    setTerminalNote(null);
-    try {
-      const r = await send<TerminalResult>("POST", `/api/workspace/${entry}/terminal`, { chat: id });
-      setTerminalNote(r.opened ? "Opened Terminal on this conversation." : `Run this yourself: ${r.command}`);
-    } catch (err) {
-      onError(errorMessage(err));
-    }
-  }
-
-  if (!chat) return <div className="mt-2 text-sm opacity-60">Loading...</div>;
-  return (
-    <div className="mt-3 space-y-2">
-      <div className="max-h-96 space-y-2 overflow-y-auto rounded-box bg-base-100 p-3" role="log" aria-label="Conversation" aria-live="polite">
-        {chat.messages.length === 0 ? <p className="text-sm opacity-60">Write a message below to start.</p> : null}
-        {chat.messages.map((m, i) =>
-          m.role === "user" ? (
-            <div key={i} className="chat chat-end">
-              <div className="chat-bubble chat-bubble-primary max-w-[85%] whitespace-pre-wrap break-words text-sm">{m.text}</div>
-            </div>
-          ) : m.role === "assistant" ? (
-            <div key={i} className="chat chat-start">
-              <div className="chat-bubble max-w-[92%] break-words text-sm">
-                <Markdown source={m.text} />
-              </div>
-            </div>
-          ) : (
-            <p key={i} className="whitespace-pre-wrap break-words rounded-box bg-warning/10 px-3 py-2 text-xs opacity-90">
-              {m.text}
-            </p>
-          ),
-        )}
-        {running ? (
-          <p className="flex items-center gap-2 text-xs opacity-70" role="status">
-            <span className="loading loading-spinner loading-xs" />
-            {chat.activity ?? "Claude is thinking"}
+      {open ? <ChatDialog entry={entry} directory={directory} chats={chats} openId={openId} tick={tick} error={error} onOpen={(id) => setOpenId(id)} onNew={() => void create()} onAskDelete={setDeleting} onError={setError} onClose={() => setOpen(false)} /> : null}
+      {deleting ? (
+        <ActionDialog
+          title="Delete this chat?"
+          confirmLabel="Delete chat"
+          run={() => remove(deleting.id)}
+          onDone={() => setDeleting(null)}
+          onClose={() => setDeleting(null)}
+        >
+          <p className="text-sm">
+            &quot;{deleting.title}&quot; and everything said in it will be removed. This cannot be undone.
           </p>
-        ) : null}
-        <div ref={end} />
-      </div>
-      <form className="space-y-2" onSubmit={(e) => void submit(e)}>
-        <textarea
-          className="textarea w-full"
-          rows={3}
-          value={text}
-          maxLength={20000}
-          placeholder={directory ? "Ask about the files in the working folder, or anything else" : "Ask anything. Without a working folder Claude cannot see your files"}
-          aria-label="Message"
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void submit();
-          }}
-        />
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          {directory && chat.session_id ? (
-            <button type="button" className="btn btn-sm btn-ghost" onClick={() => void terminal()}>
-              Continue in Terminal
-            </button>
-          ) : null}
-          {running ? (
-            <button type="button" className="btn btn-sm" onClick={() => void stop()}>
-              Stop
-            </button>
-          ) : null}
-          <button type="submit" className="btn btn-sm btn-primary" disabled={running || sending || text.trim() === ""}>
-            Send
-          </button>
-        </div>
-      </form>
-      <p className="text-xs opacity-60">Claude can read the files in the folder. It is refused anything that needs your permission, such as running a command or changing a file. Continue in Terminal to allow those.</p>
-      {terminalNote ? (
-        <p role="status" className="break-all text-xs">
-          {terminalNote}
-        </p>
+        </ActionDialog>
       ) : null}
-    </div>
+    </section>
   );
 }

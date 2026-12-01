@@ -1,4 +1,5 @@
 import type { Reference } from "../schemas";
+import { planBoardForm } from "./plan-board";
 import type { WorkItem } from "./types";
 
 export interface BriefSkill {
@@ -7,7 +8,12 @@ export interface BriefSkill {
 }
 
 /** A reference with where its files are on this machine, so a worker can open them. */
-export type BriefReference = Reference & { file_path?: string | null; thumb_path?: string | null };
+export type BriefReference = Reference & {
+  file_path?: string | null;
+  thumb_path?: string | null;
+  /** For a folder entry: the index of its files, built from the disk when the brief is made. */
+  index?: string;
+};
 
 export interface BriefInput {
   item: WorkItem;
@@ -18,8 +24,12 @@ export interface BriefInput {
   plan: string | null;
   /** For a scout asked to revise a plan the person has read: their comments, and the plan they were about. */
   revision?: { feedback: string; plan: string | null };
-  /** For a build worker started for a later round, after the earlier one was merged and torn down: what is being asked now, and the PR it follows. */
-  followUp?: { request: string; pr: string | null };
+  /**
+   * For a build worker started for a later round: what is being asked now, and the PR it follows.
+   * Normally the earlier worker was merged and torn down. `merged: false` is for a worker that had to be started again while that PR was still open,
+   * so its branch starts from the default branch, which does not have the PR's changes yet.
+   */
+  followUp?: { request: string; pr: string | null; merged?: boolean };
 }
 
 /**
@@ -66,9 +76,29 @@ const oneLine = (text: string, max: number): string =>
     max,
   );
 
+/** The board section of a plan brief: the form is fixed, and the worker's rules for answering it are what keep the board usable. */
+export function planBoardSection(taskId: string): string {
+  return [
+    "### Plan board",
+    "If you present the plan on a Lavish board, put this decision form on it verbatim, once, near the end. Do not reword it or add another approval control.",
+    "```html",
+    planBoardForm(taskId),
+    "```",
+    "How to answer it:",
+    "- Approve is only the form's Approve choice. Never treat a typed word such as \"approved\" as approval, and if freeform text arrives, answer it as a comment and name the Approve button.",
+    "- Request changes and Ask a question are not the end of the board. Answer with `reply`, then arm the board again so the captain can keep going.",
+    "- Only an Approve choice or an explicit End closes the board. If a round ended but still carries change text, reopen the board with `--reopen` instead of concluding.",
+    "- Read answers as the form's keyed `choice` rows only, and ignore any `selection` other than approve, changes or question.",
+  ].join("\n") + "\n";
+}
+
 function referencesSection(refs: BriefReference[]): string {
   if (refs.length === 0) return "";
   const lines = refs.map((r) => {
+    if (r.tree === true) {
+      const note = r.note.trim() === "" ? "" : `: ${oneLine(r.note, MAX_NOTE_CHARS)}`;
+      return [`- ${oneLine(r.title, 120)} (folder of files)${note}`, neutralizeForBrief(r.index ?? "")].filter(Boolean).join("\n");
+    }
     const where = r.url ?? (r.file ? "uploaded file" : "");
     const note = r.note.trim() === "" ? "" : `: ${oneLine(r.note, MAX_NOTE_CHARS)}`;
     const extra = [r.thumb_path ? `  Screenshot: ${oneLine(r.thumb_path, 400)}` : "", r.file_path ? `  File: ${oneLine(r.file_path, 400)}` : ""].filter(Boolean);
@@ -114,6 +144,7 @@ export function buildBrief(input: BriefInput): { taskText: string; specText: str
         "### What to deliver",
         "Investigate the codebase and write an implementation plan as your report. Do not change any code.",
         "Cover: which files and modules are affected, the approach in order, risks and open questions, and how to test it.",
+        "Give the report these headings where they apply, so it can be shown as a picture: `## Affected files` (one file per bullet, the path in backticks), `## Approach` (numbered steps), `## Risks` (one per bullet, starting with High, Medium or Low where it fits) and `## Testing` (one check per bullet).",
       ].join("\n") + "\n",
     );
     if (input.revision) {
@@ -127,6 +158,7 @@ export function buildBrief(input: BriefInput): { taskText: string; specText: str
         ].join("\n") + "\n",
       );
     }
+    parts.push(planBoardSection(input.item.id));
   } else {
     parts.push(
       [
@@ -139,13 +171,19 @@ export function buildBrief(input: BriefInput): { taskText: string; specText: str
       parts.push(`### Approved plan\n${neutralizeForBrief(clip(input.plan.trim(), MAX_PLAN_CHARS))}\n`);
     }
     if (input.followUp) {
+      const { request, pr } = input.followUp;
+      const open = input.followUp.merged === false;
+      const prUrl = pr ? oneLine(pr, 200) : null;
       parts.push(
         [
           "### Follow-up request",
-          "An earlier worker already did the plan above, and its work was merged. You have no memory of it and your branch starts from the updated default branch.",
-          ...(input.followUp.pr ? [`The merged pull request: ${oneLine(input.followUp.pr, 200)}`] : []),
+          open
+            ? "An earlier worker already did the plan above, but it is gone and its work is not merged yet. You have no memory of it, and your branch starts from the default branch, which does not have its changes."
+            : "An earlier worker already did the plan above, and its work was merged. You have no memory of it and your branch starts from the updated default branch.",
+          ...(prUrl ? [`${open ? "The open pull request" : "The merged pull request"}: ${prUrl}`] : []),
+          ...(open && prUrl ? ["Build on that pull request, not on the default branch: check out its branch first (for example with `gh pr checkout`), so the same pull request is updated."] : []),
           "The captain now asks for these changes on top of it. Do exactly this, not the whole plan again:",
-          neutralizeForBrief(clip(input.followUp.request.trim(), MAX_PLAN_CHARS)),
+          neutralizeForBrief(clip(request.trim(), MAX_PLAN_CHARS)),
         ].join("\n") + "\n",
       );
     }

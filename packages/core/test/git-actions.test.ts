@@ -382,6 +382,7 @@ describe("createRepo", () => {
 describe("push", () => {
   async function withOrigin(opts: { pushed?: boolean } = {}) {
     const s = await setup();
+    // Reading a bare repository directly is refused on a machine whose git settings say safe.bareRepository=explicit, so the reads below say it is fine.
     const origin = path.join(s.base, "origin.git");
     await sh("git", ["init", "--quiet", "--bare", "-b", "main", origin]);
     await put(s.folder, "a.txt");
@@ -401,7 +402,7 @@ describe("push", () => {
     const { actions, folder, origin, env } = await withOrigin();
     const res = await actions.push(folder, "main");
     expect(res).toEqual({ remote: origin, branch: "main", commits: 2 });
-    expect((await sh("git", ["-C", origin, "rev-list", "--count", "main"], { env })).stdout.trim()).toBe("2");
+    expect((await sh("git", ["--git-dir", origin, "rev-list", "--count", "main"], { env })).stdout.trim()).toBe("2");
     expect((await git(folder, "config", "branch.main.remote")).stdout.trim()).toBe("origin");
   });
 
@@ -413,7 +414,7 @@ describe("push", () => {
     await sh("git", ["-C", folder, "commit", "--quiet", "-m", "three, on the other branch"], { env });
     // The commits are counted on the branch that was pushed, not on the one that is checked out.
     expect((await actions.push(folder, "main")).commits).toBe(2);
-    expect((await sh("git", ["-C", origin, "branch", "--format=%(refname:short)"], { env })).stdout.trim()).toBe("main");
+    expect((await sh("git", ["--git-dir", origin, "branch", "--format=%(refname:short)"], { env })).stdout.trim()).toBe("main");
     expect((await git(folder, "branch", "--show-current")).stdout.trim()).toBe("feature");
   });
 
@@ -557,14 +558,30 @@ describe("runCommand", () => {
   it("ends a command that runs too long, with everything it started, and says it timed out", async () => {
     const { base } = await setup();
     const marker = path.join(base, "grandchild.pid");
-    const started = Date.now();
-    const res = await sh1(`sh -c 'echo $$ > "${marker}"; sleep 30' & sleep 30`, { timeoutMs: 400 });
-    expect(res).toMatchObject({ code: 124, stderr: "timed out" });
-    expect(Date.now() - started).toBeLessThan(10_000);
-    const pid = Number((await readFile(marker, "utf8")).trim());
-    await new Promise((r) => setTimeout(r, 300));
-    // The grandchild is gone too: signalling it finds no such process.
-    expect(() => process.kill(pid, 0)).toThrow();
+    // The time limit starts when the command is spawned, so on a busy machine it can pass before the shell has started the grandchild, and then there is nothing to check.
+    // Run it again with more time until the grandchild has written its pid down. A machine that is not busy is done after the first run.
+    let pid = 0;
+    for (const timeoutMs of [400, 1_500, 5_000, 15_000]) {
+      await rm(marker, { force: true });
+      const started = Date.now();
+      const res = await sh1(`sh -c 'echo $$ > "${marker}"; sleep 30' & sleep 30`, { timeoutMs });
+      expect(res).toMatchObject({ code: 124, stderr: "timed out" });
+      expect(Date.now() - started).toBeLessThan(timeoutMs + 5_000);
+      pid = Number((await readFile(marker, "utf8").catch(() => "")).trim());
+      if (pid > 0) break;
+    }
+    expect(pid, "the grandchild never got as far as writing its pid").toBeGreaterThan(0);
+    // The grandchild is gone too: signalling it finds no such process. It is gone once init has reaped it, which can take a moment on a busy machine.
+    let alive = true;
+    for (let i = 0; i < 100 && alive; i++) {
+      try {
+        process.kill(pid, 0);
+        await new Promise((r) => setTimeout(r, 50));
+      } catch {
+        alive = false;
+      }
+    }
+    expect(alive, "the grandchild is still running").toBe(false);
   });
 
   it("ends a command whose output is over the limit, and says so, rather than keeping all of it", async () => {
@@ -786,7 +803,7 @@ describe("what the review found", () => {
         code: "git-refused",
         message: expect.stringMatching(new RegExp(`origin of this checkout is ${other.replace(/[.*+?^${"$"}{}()|[\]\\]/g, "\\$&")}.*added with ${origin.replace(/[.*+?^${"$"}{}()|[\]\\]/g, "\\$&")}`)),
       });
-      expect((await sh("git", ["-C", other, "branch", "--format=%(refname:short)"], { env: e })).stdout.trim()).toBe("");
+      expect((await sh("git", ["--git-dir", other, "branch", "--format=%(refname:short)"], { env: e })).stdout.trim()).toBe("");
     });
 
     it("goes ahead when origin is still that address", async () => {

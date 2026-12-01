@@ -357,6 +357,40 @@ describe("factory CLI", () => {
       expect((await cli(["project", "--home", home], env)).code).toBe(2);
     });
 
+    it("starts a project from nothing, and says what a missing option is", async () => {
+      const { home } = await setup();
+      const parent = path.join(base, "code");
+      const remotes = path.join(base, "remotes");
+      const bin = path.join(base, "bin");
+      await mkdir(parent);
+      await mkdir(bin);
+      await sh("git", ["init", "-q", "--bare", "-b", "main", path.join(remotes, "octocat", "photos.git")]);
+      // A stand-in gh that signs in as octocat and "creates" the repository by adding it as origin.
+      await writeFile(
+        path.join(bin, "gh"),
+        '#!/bin/bash\ncase "$1 $2" in\n"--version "*) echo gh;;\n"api user") echo octocat;;\n"api user/orgs") ;;\n"repo create") while [ $# -gt 0 ]; do [ "$1" = "--source" ] && src="$2"; shift; done; git -C "$src" remote add origin "https://github.com/octocat/photos.git";;\n*) exit 2;;\nesac\n',
+      );
+      await chmod(path.join(bin, "gh"), 0o755);
+      const gitconfig = path.join(base, "gitconfig");
+      await writeFile(gitconfig, `[user]\n\tname = T\n\temail = t@example.invalid\n[url "file://${remotes}/"]\n\tinsteadOf = https://github.com/\n`);
+      const env = { PATH: `${bin}:/usr/bin:/bin`, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: "1", HOME: base };
+
+      expect((await cli(["project", "new", "--home", home], env)).code).toBe(2);
+      expect((await cli(["project", "new", "photos", "--owner", "octocat", "--home", home], env)).code).toBe(2);
+
+      const started = await cli(["project", "new", "photos", "--parent", parent, "--owner", "octocat", "--idea", "Sort my photos.", "--home", home], env);
+      expect(started.err).toBe("");
+      expect(started.code).toBe(0);
+      expect(started.out).toContain("Started photos");
+      expect(started.out).toContain("Done: folder, git, repository, push, project");
+      expect(await readFile(path.join(parent, "photos", "README.md"), "utf8")).toBe("# photos\n\nSort my photos.\n");
+      expect((await cli(["project", "list", "--home", home], env)).out).toContain("photos");
+
+      const again = await cli(["project", "new", "photos", "--parent", parent, "--owner", "octocat", "--home", home], env);
+      expect(again.code).toBe(0);
+      expect(again.out).toContain("Already there: folder, git, repository, push");
+    });
+
     it("lists, adopts, installs and uninstalls a skill, explaining each refusal", async () => {
       const { home, claude, env } = await setup();
       const args = (...a: string[]) => [...a, "--home", home];
@@ -845,5 +879,46 @@ exit 2
     const r = await cli(["reindex", "--home", path.join(base, "missing")]);
     expect(r.code).toBe(1);
     expect(r.err).toContain("factory init");
+  });
+});
+
+describe("factory organize", () => {
+  const messy = async () => {
+    const folder = path.join(base, "messy");
+    await mkdir(folder);
+    await writeFile(path.join(folder, "deck.pptx"), "d");
+    await writeFile(path.join(folder, "a.pdf"), "a");
+    return folder;
+  };
+  const home = () => path.join(base, "home");
+
+  it("lists what would move and moves nothing without --yes", async () => {
+    const folder = await messy();
+    const res = await cli(["organize", folder, "--home", home()]);
+    expect(res.code).toBe(0);
+    expect(res.out).toContain("deck.pptx  ->  Presentations/deck.pptx");
+    expect(res.out).toContain("Nothing was moved");
+    expect((await readdir(folder)).sort()).toEqual(["a.pdf", "deck.pptx"]);
+    expect((await cli(["organize", folder, "--dry-run", "--yes", "--home", home()])).out).not.toContain("Moved ");
+    expect((await readdir(folder)).sort()).toEqual(["a.pdf", "deck.pptx"]);
+  });
+
+  it("moves with --yes, and undo puts it back", async () => {
+    const folder = await messy();
+    const res = await cli(["organize", folder, "--yes", "--home", home()]);
+    expect(res.code).toBe(0);
+    expect(res.out).toContain("Moved 2 of 2 files");
+    expect(await readFile(path.join(folder, "Documents", "a.pdf"), "utf8")).toBe("a");
+    const undo = await cli(["organize", "undo", folder, "--home", home()]);
+    expect(undo).toMatchObject({ code: 0, out: "Put back 2 files" });
+    expect((await readdir(folder)).filter((n) => !n.startsWith(".")).sort()).toEqual(["a.pdf", "deck.pptx"]);
+  });
+
+  it("says what is wrong when it cannot", async () => {
+    expect((await cli(["organize"])).code).toBe(2);
+    const missing = await cli(["organize", path.join(base, "nope"), "--home", home()]);
+    expect(missing).toMatchObject({ code: 1 });
+    expect(missing.err).toContain("Not a folder");
+    expect((await cli(["organize", "undo", await messy(), "--home", home()])).err).toContain("nothing here to undo");
   });
 });

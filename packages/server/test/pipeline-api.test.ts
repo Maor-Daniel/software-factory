@@ -34,8 +34,11 @@ class FakeRunner implements MissionRunner {
   async preflight() {
     return this.ready ? [] : [{ id: "tmux", ok: false, required: true, detail: "tmux not found. Install it, for example `brew install tmux`" }];
   }
+  /** An error for starting a worker, so a start can be made to fail. */
+  dispatchError: Error | null = null;
   async dispatch(req: DispatchRequest) {
     this.calls.push({ op: "dispatch", args: [req] });
+    if (this.dispatchError) throw this.dispatchError;
     return { task: req.task, window: "w", worktree: "/tmp/w" };
   }
   async steer(task: string, text: string, opts?: { resolveKey?: string }) {
@@ -138,6 +141,7 @@ describe("items API", () => {
       ["DELETE", "/api/items/w-00000000"],
       ["POST", "/api/items/w-00000000/start"],
       ["POST", "/api/items/w-00000000/plan/restart"],
+      ["POST", "/api/items/w-00000000/worker/restart"],
       ["POST", "/api/items/w-00000000/approve"],
       ["POST", "/api/items/w-00000000/steer"],
       ["POST", "/api/items/w-00000000/continue"],
@@ -150,6 +154,8 @@ describe("items API", () => {
       ["POST", "/api/items/w-00000000/screen/answer"],
       ["GET", "/api/items/w-00000000/gate"],
       ["POST", "/api/items/w-00000000/gate/decision"],
+      ["GET", "/api/items/w-00000000/gate/continue"],
+      ["POST", "/api/items/w-00000000/gate/continue"],
       ["GET", "/api/missions"],
       ["POST", "/api/missions/confirm"],
       ["GET", "/api/projects/acme-web/gate"],
@@ -202,6 +208,18 @@ describe("items API", () => {
     const res = await call("DELETE", `/api/items/${id}`);
     expect(res.status).toBe(502);
     expect((await call("GET", `/api/items/${id}`)).status).toBe(200);
+  });
+
+  it("answers with a gateway timeout, and keeps the item startable, when the scout took too long to start", async () => {
+    const id = (await call("POST", "/api/items", NEW)).json.item.id as string;
+    runner.dispatchError = new FactoryError("mission-timeout", "Starting the worker took longer than 15 minutes, so it was stopped.");
+    const res = await call("POST", `/api/items/${id}/start`);
+    expect(res.status).toBe(504);
+    expect(res.json).toMatchObject({ code: "mission-timeout", error: expect.stringContaining("took longer than 15 minutes") });
+    expect((await call("GET", `/api/items/${id}`)).json.state.stages.plan.status).toBe("pending");
+
+    runner.dispatchError = null;
+    expect((await call("POST", `/api/items/${id}/start`)).status).toBe(200);
   });
 
   it("starts the plan, then refuses to start it again", async () => {
@@ -273,6 +291,25 @@ describe("items API", () => {
     expect(res.json.state).toMatchObject({ round: 2, current: "build" });
     expect(res.json.state.stages.build.status).toBe("running");
     expect(runner.of("steer").at(-1)?.args[0]).toBe(`${id}-build`);
+  });
+
+  it("shows a worker's question only on the item itself, and answers it", async () => {
+    const id = (await call("POST", "/api/items", NEW)).json.item.id as string;
+    await call("POST", `/api/items/${id}/start`);
+    const question = "SENTINEL which database?";
+    await pipeline.handleRecords([rec({ event: "task.status", task: `${id}-plan`, state: "needs-decision", key: "q-1", text: ` ${question}` })]);
+
+    expect((await call("GET", `/api/items/${id}`)).json.ask).toMatchObject({ kind: "question", text: question });
+    expect(JSON.stringify((await call("GET", "/api/items")).json)).not.toContain("SENTINEL");
+    expect(JSON.stringify((await call("GET", `/api/items/${id}/gate`)).json ?? {})).not.toContain("SENTINEL");
+
+    expect((await call("POST", `/api/items/${id}/steer`, { text: "sqlite", answers_ask: true })).json).toEqual({ ok: true });
+    expect(runner.of("steer").at(-1)?.args).toEqual([`${id}-plan`, "Answer from the captain to your question: sqlite", "q-1"]);
+    expect((await call("POST", `/api/items/${id}/steer`, { text: "x", answers_ask: "yes" })).status).toBe(400);
+
+    await pipeline.handleRecords([rec({ event: "task.status", task: `${id}-plan`, state: "working", key: null, text: " " })]);
+    expect((await call("GET", `/api/items/${id}`)).json.ask).toBeNull();
+    expect((await call("POST", `/api/items/${id}/steer`, { text: "late", answers_ask: true })).status).toBe(409);
   });
 
   it("steers, peeks and controls the worker that is running", async () => {
@@ -393,6 +430,83 @@ describe("items API", () => {
     expect(refused.json.code).toBe("missions-not-confirmed");
     expect(refused.json.error).toContain("Review and enable on the Pipeline page");
     expect((await call("GET", `/api/items/${id}`, undefined, true, real)).json.state.stages.plan.status).toBe("pending");
+  });
+});
+
+describe("restarting a worker whose terminal is gone", () => {
+  const GONE = { target: "firstmate:fm-x", exists: false, status: "absent" };
+  const row = (task: string, endpoint: unknown, worktree: string): FleetSnapshot["tasks"][number] =>
+    ({ id: task, kind: "ship", endpoint, paths: { worktree: { path: worktree, present: true } } }) as FleetSnapshot["tasks"][number];
+  const git = (cwd: string, ...args: string[]) => sh("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-C", cwd, ...args]);
+
+  /** An item whose build worker is running in a real checkout that has uncommitted work in it, and whose terminal the fleet says is gone. */
+  async function stuck() {
+    runner.ready = true;
+    const id = (await call("POST", "/api/items", NEW)).json.item.id as string;
+    await call("POST", `/api/items/${id}/start`);
+    await pipeline.handleRecords([rec({ event: "task.status", task: `${id}-plan`, state: "done", key: null, text: " " })]);
+    await call("POST", `/api/items/${id}/approve`, { stage: "build" });
+    const task = `${id}-build`;
+    const clone = path.join(base, "fm-clone");
+    await mkdir(clone);
+    await git(clone, "init", "-q", "-b", "main");
+    await writeFile(path.join(clone, "a.txt"), "alpha\n");
+    await git(clone, "add", "-A");
+    await git(clone, "commit", "-q", "-m", "first");
+    const worktree = path.join(base, "slot");
+    await git(clone, "worktree", "add", "-q", "-b", `fm/${task}`, worktree);
+    await writeFile(path.join(worktree, "a.txt"), "alpha, edited\n");
+    await writeFile(path.join(worktree, "new.txt"), "brand new\n");
+    runner.snapshotRows = [row(task, GONE, worktree)];
+    await pipeline.reconcile();
+    return { id, task, clone, worktree };
+  }
+
+  it("shows the lost worker on the board and in the item, and starts a new one after saving its work", async () => {
+    const { id, task, clone, worktree } = await stuck();
+    const list = (await call("GET", "/api/items")).json.items;
+    expect(list[0].attention).toEqual({ level: "problem", kind: "worker-lost", stage: "build", label: "Worker is gone" });
+    const shown = (await call("GET", `/api/items/${id}`)).json;
+    expect(shown.lost).toEqual({ stage: "build", task, worktree, restartable: true });
+    expect(shown.state.stages.build.status).toBe("running");
+
+    const restarted = await call("POST", `/api/items/${id}/worker/restart`);
+    expect(restarted.status).toBe(200);
+    expect(restarted.json.lost).toBeNull();
+    expect(restarted.json.state.stages.build).toMatchObject({ status: "running", task });
+    expect(runner.of("retire").map((c) => c.args)).toEqual([[task]]);
+    expect(runner.of("dispatch")).toHaveLength(3); // the scout, the worker, and its replacement
+    expect((await sh("git", ["-C", clone, "show", `refs/backup/${task}:new.txt`])).stdout.trim()).toBe("brand new");
+    expect(restarted.json.events.filter((e: { type: string }) => e.type === "note").at(-1).text).toContain(`refs/backup/${task}`);
+    expect((await call("GET", "/api/items")).json.items[0].attention).toBeNull();
+
+    // The new worker is there, so a second click has nothing to restart and stops nothing.
+    runner.snapshotRows = [row(task, { ...GONE, exists: true }, worktree)];
+    const again = await call("POST", `/api/items/${id}/worker/restart`);
+    expect(again.status).toBe(409);
+    expect(again.json.code).toBe("pipeline-invalid");
+    expect(runner.of("retire")).toHaveLength(1);
+  });
+
+  it("does not restart a gate worker, and says why", async () => {
+    const { id, task } = await stuck();
+    await pipeline.handleRecords([rec({ event: "task.status", task, state: "done", key: null, text: " finished" })]);
+    await pipeline.reconcile();
+    expect((await call("GET", "/api/items")).json.items[0].attention).toMatchObject({ kind: "gate-lost", label: "Gate worker is gone" });
+    expect((await call("GET", `/api/items/${id}`)).json.lost).toMatchObject({ stage: "gate", restartable: false });
+    const refused = await call("POST", `/api/items/${id}/worker/restart`);
+    expect(refused.status).toBe(409);
+    expect(refused.json.error).toContain("already finished and committed");
+    expect(runner.of("retire")).toEqual([]);
+  });
+
+  it("answers 404 for an item that does not exist and 409 when no worker is gone", async () => {
+    expect((await call("POST", "/api/items/w-00000000/worker/restart")).status).toBe(404);
+    runner.ready = true;
+    const id = (await call("POST", "/api/items", NEW)).json.item.id as string;
+    await call("POST", `/api/items/${id}/start`);
+    expect((await call("POST", `/api/items/${id}/worker/restart`)).status).toBe(409);
+    expect(runner.of("retire")).toEqual([]);
   });
 });
 
@@ -619,6 +733,56 @@ describe("gate API", () => {
       expect((await post(bad)).status, JSON.stringify(bad)).toBe(400);
     }
     expect(decisions).toHaveLength(2);
+  });
+
+  it("reads whether a lost gate can be gone on from, and goes on from the pull request it opened", async () => {
+    const asked: string[] = [];
+    const CONTINUATION = { available: true, reason: null, pr: PR, state: "merged", branch: "fm/w-0a1b2c3d-build" };
+    const gateApp = withGate({
+      continuation: (async (id: string) => {
+        asked.push(`read ${id}`);
+        return CONTINUATION;
+      }) as unknown as GateService["continuation"],
+      continueFromPullRequest: (async (id: string) => {
+        asked.push(`continue ${id}`);
+        return { state: { current: null } };
+      }) as unknown as GateService["continueFromPullRequest"],
+    });
+    const read = await call("GET", "/api/items/w-0a1b2c3d/gate/continue", undefined, true, gateApp);
+    expect(read.status).toBe(200);
+    expect(read.json).toEqual(CONTINUATION);
+    const done = await call("POST", "/api/items/w-0a1b2c3d/gate/continue", undefined, true, gateApp);
+    expect(done.status).toBe(200);
+    expect(done.json).toEqual({ state: { current: null } });
+    // Reading changes nothing: only the POST goes on.
+    expect(asked).toEqual(["read w-0a1b2c3d", "continue w-0a1b2c3d"]);
+
+    // What cannot be continued from is a conflict the screen can show, and a missing item is a 404.
+    const refusing = (err: Error) => withGate({ continueFromPullRequest: (async () => Promise.reject(err)) as unknown as GateService["continueFromPullRequest"] });
+    const no = await call("POST", "/api/items/w-0a1b2c3d/gate/continue", undefined, true, refusing(new FactoryError("pipeline-invalid", "The pull request is a draft")));
+    expect(no.status).toBe(409);
+    expect(no.json).toMatchObject({ code: "pipeline-invalid", error: "The pull request is a draft" });
+    expect((await call("POST", "/api/items/w-0a1b2c3d/gate/continue", undefined, true, refusing(new FactoryError("item-not-found", "No such item")))).status).toBe(404);
+  });
+
+  it("goes on from a merged pull request through the real services, and leaves nothing to restart", async () => {
+    // The real pipeline and gate, with GitHub and the gate's run stood in for: only the HTTP layer and the services between are exercised.
+    runner.ready = true;
+    const id = (await call("POST", "/api/items", NEW)).json.item.id as string;
+    await call("POST", `/api/items/${id}/start`);
+    await pipeline.handleRecords([rec({ event: "task.status", task: `${id}-plan`, state: "done", key: null, text: " " })]);
+    await call("POST", `/api/items/${id}/approve`, { stage: "build" });
+    const task = `${id}-build`;
+    await pipeline.handleRecords([rec({ event: "task.status", task, state: "done", key: null, text: " build finished" })]);
+    runner.snapshotRows = [{ id: task, kind: "ship", branch: `fm/${task}`, endpoint: { exists: false } } as FleetSnapshot["tasks"][number]];
+    await pipeline.reconcile();
+    expect((await call("GET", "/api/items")).json.items[0].attention).toMatchObject({ kind: "gate-lost" });
+
+    const merged = await pipeline.continueLostGate(id, { pr: PR, merged: true, branch: `fm/${task}` });
+    expect(merged.state.current).toBeNull();
+    const after = (await call("GET", "/api/items")).json.items[0];
+    expect(after.attention).toBeNull();
+    expect(after.stages.merge.status).toBe("done");
   });
 
   it("maps the gate's errors to statuses a client can act on", async () => {
