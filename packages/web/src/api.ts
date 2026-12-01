@@ -1,3 +1,4 @@
+import { browserTabEnv, shareAcrossTabs, shareWithinTab, type Subscribe } from "./shared-events";
 import { SseParser, type SseMessage } from "./sse";
 import { browserStores, forgetToken, readToken, saveToken, tokenFromHash } from "./token";
 
@@ -85,46 +86,62 @@ export async function sendForm<T>(path: string, form: FormData): Promise<T> {
 }
 
 /**
- * Subscribe to /api/events. EventSource cannot send an Authorization header, so this reads the stream
- * with fetch(). Reconnects with a short backoff until `signal` aborts.
+ * Read /api/events from the server. EventSource cannot send an Authorization header, so this reads the stream
+ * with fetch(). Reconnects with a short backoff until `signal` aborts. The promise settles when that is over for good,
+ * which is also when the server turns the token down.
  */
-export function subscribe(
-  onMessage: (m: SseMessage) => void,
-  onStatus: (connected: boolean) => void,
-  signal: AbortSignal,
-): void {
-  void (async () => {
-    let delay = 1000;
-    while (!signal.aborted) {
-      try {
-        const res = await fetch("/api/events", { headers: authHeaders(), signal });
-        if (res.status === 401) {
-          // Retrying with a token the server has turned down would only repeat it.
-          forgetToken(browserStores());
-          window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
-          return;
-        }
-        if (!res.ok || !res.body) throw new ApiError(res.status, res.statusText);
-        onStatus(true);
-        delay = 1000;
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        const parser = new SseParser();
-        for (;;) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          for (const m of parser.push(decoder.decode(value, { stream: true }))) onMessage(m);
-        }
-      } catch {
-        // fall through to the retry below
+async function connectEvents(onMessage: (m: SseMessage) => void, onStatus: (connected: boolean) => void, signal: AbortSignal): Promise<void> {
+  let delay = 1000;
+  while (!signal.aborted) {
+    try {
+      const res = await fetch("/api/events", { headers: authHeaders(), signal });
+      if (res.status === 401) {
+        // Retrying with a token the server has turned down would only repeat it.
+        forgetToken(browserStores());
+        window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+        return;
       }
-      if (signal.aborted) return;
-      onStatus(false);
-      await new Promise((r) => setTimeout(r, delay));
-      delay = Math.min(delay * 2, 15_000);
+      if (!res.ok || !res.body) throw new ApiError(res.status, res.statusText);
+      onStatus(true);
+      delay = 1000;
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      const parser = new SseParser();
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        for (const m of parser.push(decoder.decode(value, { stream: true }))) onMessage(m);
+      }
+    } catch {
+      // fall through to the retry below
     }
-  })();
+    if (signal.aborted) return;
+    onStatus(false);
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, delay);
+      signal.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        { once: true },
+      );
+    });
+    delay = Math.min(delay * 2, 15_000);
+  }
 }
+
+let shared: Subscribe | null = null;
+
+/**
+ * Listen to /api/events, and stop when `signal` aborts. Every caller in every tab of the browser shares one stream (see shared-events.ts),
+ * because a browser has only 6 connections to the server and a stream that stays open takes one for good.
+ */
+export const subscribe: Subscribe = (onMessage, onStatus, signal) => {
+  shared ??= shareWithinTab(shareAcrossTabs(connectEvents, browserTabEnv()));
+  shared(onMessage, onStatus, signal);
+};
 
 /**
  * POST and read the answer as it is written. The server replies with Server-Sent Events, and EventSource can neither POST nor send the token,
