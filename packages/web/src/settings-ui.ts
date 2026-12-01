@@ -107,7 +107,8 @@ export function redeployBlocker(s: RedeployFacts, pull: boolean): string | null 
   if (s.branch === null) return "The checkout is not on a branch.";
   if (!pull) return null;
   if (s.upstream === null) return `${s.branch} does not track a branch on origin. Turn off "Pull" to rebuild what is checked out.`;
-  if (s.dirty) return "The checkout has uncommitted changes. Commit or stash them, or turn off \"Pull\".";
+  // With nothing behind, a pull moves no file, so uncommitted work is only in the way when origin has something to bring.
+  if (s.dirty && s.behind > 0) return `The checkout has uncommitted changes and ${s.upstream} has ${s.behind} newer commit${s.behind === 1 ? "" : "s"}, so it cannot be pulled. Commit or stash them, or turn off "Pull".`;
   if (s.ahead > 0 && s.behind > 0) return `${s.branch} has diverged from ${s.upstream} (${s.ahead} ahead, ${s.behind} behind). Fix that by hand, or turn off "Pull".`;
   return null;
 }

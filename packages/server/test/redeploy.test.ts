@@ -132,8 +132,38 @@ describe("Redeployer", () => {
     expect(f.calls.some((c) => c.startsWith("npm"))).toBe(false);
   });
 
+  it("pulls nothing and still redeploys a dirty checkout when nothing is behind", async () => {
+    const f = fake({}, { head: ["aaa"], dirty: true, counts: "3\t0" });
+    const { r } = make(f);
+    await r.start({ pull: true });
+    const job = await finish(r);
+    expect(job.state).toBe("restarting");
+    expect(job.steps.find((s) => s.id === "pull")?.state).toBe("done");
+  });
+
+  it("looks again after the fetch, because the numbers it started from may be old", async () => {
+    const inner = fake({}, { head: ["a"], dirty: true });
+    let fetched = false;
+    const run: Run = async (bin, args, o) => {
+      const key = [bin, ...args].join(" ");
+      if (key.startsWith("git fetch")) fetched = true;
+      if (key.startsWith("git rev-list")) {
+        inner.calls.push(key);
+        return ok(fetched ? "0\t2\n" : "0\t0\n");
+      }
+      return inner.run(bin, args, o);
+    };
+    const { r } = make({ calls: inner.calls, run });
+    await r.start({ pull: true });
+    const job = await finish(r);
+    expect(job.state).toBe("failed");
+    expect(job.steps.find((s) => s.id === "pull")?.state).toBe("failed");
+    expect(job.error).toMatch(/uncommitted/);
+    expect(inner.calls.some((c) => c.startsWith("git merge") || c.startsWith("npm"))).toBe(false);
+  });
+
   it.each([
-    ["dirty", { head: ["a"], dirty: true }, /uncommitted/],
+    ["dirty (origin has newer commits)", { head: ["a"], dirty: true, counts: "0\t2" }, /uncommitted/],
     ["diverged", { head: ["a"], counts: "2\t3" }, /diverged/],
     ["no upstream", { head: ["a"], upstream: "" }, /does not track/],
     ["detached HEAD", { head: ["a"], branch: "" }, /not on a branch/],
@@ -218,7 +248,7 @@ describe("redeploy routes", () => {
   });
 
   it("explains a refusal with 409 and adds boot_id to the health check", async () => {
-    const dirty = fake({}, { head: ["a"], dirty: true });
+    const dirty = fake({}, { head: ["a"], dirty: true, counts: "0\t1" });
     const home = await FactoryHome.open(path.join(base, "home"));
     const r = make(dirty).r;
     app = createApp({ home, token: TOKEN, allowedHosts: [HOST], supervisorStatus: () => null, redeployer: r });
@@ -282,20 +312,70 @@ describe("redeploy against real git", () => {
     expect(after.behind).toBe(0);
   });
 
-  it("refuses a dirty checkout and leaves its file alone", async () => {
+  /** An origin with one commit, a clone of it with an uncommitted edit to a.txt, and a way for someone else to push to origin. */
+  async function dirtyClone() {
     const origin = path.join(base, "o.git");
     const clone = path.join(base, "c");
+    const other = path.join(base, "other");
     git(base, "init", "--bare", "-b", "main", origin);
     git(base, "clone", origin, clone);
     await writeFile(path.join(clone, "a.txt"), "one");
     git(clone, "add", ".");
     git(clone, "commit", "-m", "one");
     git(clone, "push", "-u", "origin", "HEAD:main");
+    git(base, "clone", origin, other);
     await writeFile(path.join(clone, "a.txt"), "edited");
-    const r = new Redeployer({ root: clone, supportCheck: () => true,
-    depsStale: () => false, relaunch: () => undefined, spec: () => ({ command: "x", args: [], cwd: clone, env: {}, pid: 1, port: 1, logDir: base }) });
+    const calls: string[] = [];
+    const run: Run = (bin, args, o) => {
+      if (bin === "npm") {
+        calls.push(args.join(" "));
+        return Promise.resolve(ok());
+      }
+      return runCommand(bin, args, o);
+    };
+    const r = new Redeployer({ root: clone, run, supportCheck: () => true,
+    depsStale: () => false, relaunch: () => undefined, spec: () => ({ command: "x", args: [], cwd: clone, env: {}, pid: 1, port: 1, logDir: base }), stop: () => undefined });
+    await r.init();
+    const pushFromElsewhere = async () => {
+      await writeFile(path.join(other, "b.txt"), "new");
+      git(other, "add", ".");
+      git(other, "commit", "-m", "two");
+      git(other, "push", "origin", "HEAD:main");
+    };
+    return { clone, r, calls, pushFromElsewhere };
+  }
+
+  it("redeploys a dirty checkout when nothing is behind, and leaves the edit alone", async () => {
+    const { clone, r, calls } = await dirtyClone();
+    expect(await r.status({ refresh: true })).toMatchObject({ dirty: true, behind: 0 });
+    await r.start({ pull: true });
+    expect((await finish(r)).state).toBe("restarting");
+    expect(await readFile(path.join(clone, "a.txt"), "utf8")).toBe("edited");
+    expect(calls).toEqual(["run build"]);
+  });
+
+  it("refuses a dirty checkout that origin has moved past, and leaves its file alone", async () => {
+    const { clone, r, pushFromElsewhere } = await dirtyClone();
+    await pushFromElsewhere();
+    expect(await r.status({ refresh: true })).toMatchObject({ dirty: true, behind: 1 });
+    const head = git(clone, "rev-parse", "HEAD");
     await expect(r.start({ pull: true })).rejects.toThrow(/uncommitted/);
     expect(await readFile(path.join(clone, "a.txt"), "utf8")).toBe("edited");
+    expect(git(clone, "rev-parse", "HEAD")).toBe(head);
+  });
+
+  it("refuses a dirty checkout that origin moved past after the last look, and leaves its file alone", async () => {
+    const { clone, r, calls, pushFromElsewhere } = await dirtyClone();
+    expect(await r.status({ refresh: true })).toMatchObject({ dirty: true, behind: 0 });
+    await pushFromElsewhere();
+    const head = git(clone, "rev-parse", "HEAD");
+    await r.start({ pull: true });
+    const job = await finish(r);
+    expect(job.state).toBe("failed");
+    expect(job.error).toMatch(/uncommitted/);
+    expect(await readFile(path.join(clone, "a.txt"), "utf8")).toBe("edited");
+    expect(git(clone, "rev-parse", "HEAD")).toBe(head);
+    expect(calls).toEqual([]);
   });
 });
 

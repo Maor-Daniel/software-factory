@@ -125,8 +125,12 @@ describe("redeploy helpers", () => {
     expect(redeployBlocker(base, true)).toBeNull();
     expect(redeployBlocker({ ...base, supported: false }, true)).toMatch(/Not available/);
     expect(redeployBlocker({ ...base, branch: null }, false)).toMatch(/not on a branch/);
-    expect(redeployBlocker({ ...base, dirty: true }, true)).toMatch(/uncommitted/);
-    expect(redeployBlocker({ ...base, dirty: true }, false)).toBeNull();
+    expect(redeployBlocker({ ...base, dirty: true, behind: 2 }, true)).toMatch(/uncommitted/);
+    expect(redeployBlocker({ ...base, dirty: true, ahead: 1, behind: 2 }, true)).toMatch(/uncommitted/);
+    expect(redeployBlocker({ ...base, dirty: true, behind: 2 }, false)).toBeNull();
+    // With nothing behind, a pull moves no file, so uncommitted work is not in its way.
+    expect(redeployBlocker({ ...base, dirty: true }, true)).toBeNull();
+    expect(redeployBlocker({ ...base, dirty: true, ahead: 3 }, true)).toBeNull();
     expect(redeployBlocker({ ...base, ahead: 1, behind: 2 }, true)).toMatch(/diverged/);
     expect(redeployBlocker({ ...base, ahead: 1, behind: 2 }, false)).toBeNull();
     expect(redeployBlocker({ ...base, upstream: null }, true)).toMatch(/does not track/);

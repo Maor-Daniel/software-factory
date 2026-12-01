@@ -174,7 +174,7 @@ export function RedeployCard({ onError }: { onError(t: string): void }) {
             <input type="checkbox" className="checkbox checkbox-sm mt-0.5" checked={pull} disabled={running} onChange={(e) => setPull(e.target.checked)} />
             <span>
               Pull the latest from origin first
-              <span className="block text-xs opacity-60">Fast-forward only. A checkout with uncommitted changes, or one that has diverged, is refused and left as it is.</span>
+              <span className="block text-xs opacity-60">Fast-forward only. If origin has newer commits, a checkout with uncommitted changes, or one that has diverged, is refused and left as it is.</span>
             </span>
           </label>
 

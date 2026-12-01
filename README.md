@@ -23,7 +23,8 @@ npm run factory -- open            # in another terminal: opens the running fact
 
 When you run the factory from a checkout and a change has been merged, **Settings > Redeploy** brings the running server up to date.
 It pulls the latest code from origin (fast-forward only, and switch it off with "Pull the latest from origin first"), runs `npm ci` only if `node_modules` is behind `package-lock.json`, builds the web UI, and restarts the server.
-A checkout with uncommitted changes, with no upstream or that has diverged from it is refused before anything changes.
+A checkout with no upstream, one that has diverged from it, or one with uncommitted changes while origin has newer commits is refused before anything changes.
+Uncommitted changes alone do not stop a redeploy when there is nothing new to pull, and the build then includes them.
 A step that fails stops the job and leaves the running server alone, with the output of the failed step on screen.
 A restart ends running presentation workers and chat or Dreamer answers that are still being written, and the dialog says so before the click.
 Pressing the button is your approval to run the code in the checkout, so it takes no path or command from the page.

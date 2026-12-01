@@ -234,6 +234,9 @@ export class Redeployer {
         this.emit();
         const fetched = await this.git(["fetch", "--quiet"], TIMEOUT.fetch);
         if (fetched.code !== 0) return this.fail(job, "pull", "git fetch failed. Nothing was changed.", lastLines(fetched.stderr || fetched.stdout));
+        // The numbers the check used may be from before this fetch, so look again now that they are current.
+        const dirty = this.dirtyRefusal(await this.status());
+        if (dirty) return this.fail(job, "pull", `${dirty} Nothing was changed.`);
         const merged = await this.git(["merge", "--ff-only", "@{u}"], TIMEOUT.fetch);
         if (merged.code !== 0) return this.fail(job, "pull", "The checkout could not be fast-forwarded. Nothing was changed.", lastLines(merged.stderr || merged.stdout));
         pull.state = "done";
@@ -278,8 +281,15 @@ export class Redeployer {
     if (s.branch === null) return "The checkout is not on a branch, so there is nothing to follow. Check a branch out first.";
     if (!pull) return null;
     if (s.upstream === null) return `Branch ${s.branch} does not track a branch on origin. Turn off "Pull" to rebuild what is checked out.`;
-    if (s.dirty) return "The checkout has uncommitted changes, so it is not pulled. Commit or stash them, or turn off \"Pull\".";
+    const dirty = this.dirtyRefusal(s);
+    if (dirty) return dirty;
     if (s.ahead > 0 && s.behind > 0) return `Branch ${s.branch} has diverged from ${s.upstream} (${s.ahead} ahead, ${s.behind} behind). Rebase or merge it by hand, or turn off "Pull".`;
     return null;
+  }
+
+  /** Uncommitted work is only in the way of a pull that has something to bring. With nothing behind, the pull moves no file. */
+  private dirtyRefusal(s: RedeployStatus): string | null {
+    if (!s.dirty || s.behind === 0) return null;
+    return `The checkout has uncommitted changes and ${s.upstream} has ${s.behind} newer commit${s.behind === 1 ? "" : "s"}, so it is not pulled. Commit or stash them, or turn off "Pull".`;
   }
 }
