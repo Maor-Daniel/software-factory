@@ -1,13 +1,14 @@
 import type { CritiqueRun, Feature, FeaturesState } from "@factory/core";
 import { useCallback, useEffect, useState } from "react";
 import { api, send } from "./api";
-import { FEATURE_RUN_STATUS, SEVERITY, coveredByParent, effectiveSelection, itemsOfRun, onFeatureEvents, severityCounts, toggleFeature, topFinding } from "./features-ui";
-import { itemHref } from "./route";
+import { RunResults } from "./FeatureRun";
+import { coveredByParent, effectiveSelection, isRunWorking, onFeatureEvents, toggleFeature } from "./features-ui";
 import { errorMessage } from "./skills-ui";
 
 /**
  * Feature critiquer of one project: the app is split into big features with small ones nested in them, the person ticks what to review,
- * a read-only critique runs per feature, and the findings are picked on a Lavish board. Only a pick on that board creates pipeline items.
+ * the critiquer asks what they are trying to achieve in a Lavish popup, a read-only critique runs per feature, and the findings are picked on a Lavish board.
+ * Only a pick on that board creates pipeline items.
  */
 export function Features({ project }: { project: string }) {
   const [state, setState] = useState<FeaturesState | null>(null);
@@ -59,7 +60,7 @@ export function Features({ project }: { project: string }) {
   if (!state) return error ? <div role="alert" className="alert alert-error">{error}</div> : <div className="py-10 text-center text-sm opacity-60">Loading...</div>;
   const d = state.detection;
   const selected = d ? effectiveSelection(d.features, d.selected) : [];
-  const working = run?.critiques.some((c) => c.status === "pending" || c.status === "running") ?? false;
+  const working = run ? isRunWorking(run) : false;
 
   const pick = (id: string) => {
     if (!d) return;
@@ -71,7 +72,7 @@ export function Features({ project }: { project: string }) {
   return (
     <div className="space-y-4">
       <p className="max-w-3xl text-sm opacity-70">
-        Splits the app into features, reviews the ones you tick with the critiquer, and shows the findings on a Lavish board. You pick the findings to fix there, and only those become pipeline items. The review only reads the code: it never changes it.
+        Splits the app into features, asks what you are trying to achieve, reviews the ones you tick against that goal, and shows the findings on a Lavish board. You pick the findings to fix there, and only those become pipeline items. The review only reads the code: it never changes it.
       </p>
       {error ? <div role="alert" className="alert alert-error text-sm">{error}</div> : null}
       {notice ? <div role="status" className="alert alert-success text-sm">{notice}</div> : null}
@@ -106,12 +107,22 @@ export function Features({ project }: { project: string }) {
                   type="button"
                   className="btn btn-primary btn-sm"
                   disabled={selected.length === 0 || busy !== null || working || state.checkout !== null}
-                  onClick={() => void act("run", async () => { const r = await send<CritiqueRun>("POST", `${base}/runs`, { ids: selected }); setRunId(r.id); })}
+                  onClick={() => void act("run", async () => { const r = await send<CritiqueRun>("POST", `${base}/runs`, { ids: selected, intent: "ask" }); setRunId(r.id); })}
                 >
                   Run critique ({selected.length} selected)
                 </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={selected.length === 0 || busy !== null || working || state.checkout !== null}
+                  onClick={() => void act("run", async () => { const r = await send<CritiqueRun>("POST", `${base}/runs`, { ids: selected, intent: "skip" }); setRunId(r.id); })}
+                >
+                  Without questions
+                </button>
                 <span className="text-xs opacity-60">
-                  {selected.length === 0 ? "Tick a feature to review it." : `${selected.length} read-only review${selected.length === 1 ? "" : "s"}, two at a time, a few minutes each. Nothing is changed or sent.`}
+                  {selected.length === 0
+                    ? "Tick a feature to review it."
+                    : `First a few questions about your goal in a Lavish popup, then ${selected.length} read-only review${selected.length === 1 ? "" : "s"}, two at a time, a few minutes each. Nothing is changed or sent.`}
                 </span>
               </div>
             </>
@@ -167,67 +178,3 @@ function FeatureNode({ feature, selected, onToggle }: { feature: Feature; select
   );
 }
 
-function RunResults({ project, run, working, busy, base, act }: { project: string; run: CritiqueRun; working: boolean; busy: string | null; base: string; act: (what: string, call: () => Promise<unknown>, ok?: string) => Promise<void> }) {
-  const done = run.critiques.filter((c) => c.status === "done");
-  const items = itemsOfRun(run.sent);
-  const cost = run.critiques.reduce((n, c) => n + c.cost, 0);
-  return (
-    <div className="space-y-3">
-      <p className="text-xs opacity-60">
-        Run <code>{run.id}</code> at <code>{run.commit.slice(0, 10)}</code>{cost > 0 ? `, about $${cost.toFixed(2)} so far` : ""}.
-      </p>
-      <ul className="space-y-2" aria-label="Reviews">
-        {run.critiques.map((c) => {
-          const top = topFinding(c.findings);
-          return (
-            <li key={c.feature} className="rounded-box border border-base-300 p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-medium">{c.title}</span>
-                <span className={`badge badge-sm ${FEATURE_RUN_STATUS[c.status].cls}`}>{c.status === "running" ? <span className="loading loading-spinner loading-xs mr-1" /> : null}{FEATURE_RUN_STATUS[c.status].text}</span>
-              </div>
-              {c.status === "done" ? (
-                <div className="mt-2 space-y-1 text-sm">
-                  <div className="flex flex-wrap gap-1">
-                    {severityCounts(c.findings).map(([s, n]) => <span key={s} className={`badge badge-sm ${SEVERITY[s].cls}`}>{n} {SEVERITY[s].text.toLowerCase()}</span>)}
-                    {c.findings.length === 0 ? <span className="opacity-60">No findings</span> : null}
-                  </div>
-                  {top ? <p className="break-words opacity-80">Top: {top.title}</p> : null}
-                </div>
-              ) : null}
-              {c.status === "failed" ? (
-                <div className="mt-2 space-y-2">
-                  <p role="alert" className="break-words text-sm text-error">{c.error}</p>
-                  <button type="button" className="btn btn-xs" disabled={working || busy !== null} onClick={() => void act("retry", () => send("POST", `${base}/runs/${run.id}/retry/${c.feature}`))}>Retry this feature</button>
-                </div>
-              ) : null}
-            </li>
-          );
-        })}
-      </ul>
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          className="btn btn-primary btn-sm"
-          disabled={done.length === 0 || busy !== null}
-          onClick={() => void act("board", async () => { const r = await send<{ url: string }>("POST", `${base}/runs/${run.id}/board`); window.open(r.url, "_blank", "noopener"); }, "The board is open in Lavish. Tick findings there, queue your picks and press Send to Agent.")}
-        >
-          Review on Lavish board
-        </button>
-        {working ? <button type="button" className="btn btn-sm" onClick={() => void act("stop", () => send("POST", `${base}/runs/${run.id}/stop`))}>Stop</button> : null}
-        <span className="text-xs opacity-60">Nothing goes to the pipeline until you pick findings on the board.</span>
-      </div>
-      {items.length > 0 ? (
-        <div className="space-y-1 border-t border-base-300 pt-3">
-          <h3 className="text-sm font-semibold">Sent to the pipeline</h3>
-          <ul className="space-y-1 text-sm">
-            {items.map((i) => (
-              <li key={i.item} className="break-words">
-                <a className="link link-primary" href={itemHref(project, i.item)}>{i.item}</a> <span className="opacity-60">from {i.findings.join(", ")}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-    </div>
-  );
-}

@@ -1,9 +1,8 @@
 import { FactoryError } from "../errors";
 import { neutralizeForBrief } from "../pipeline/brief";
 import { MAX_ITEM_IDEA_CHARS } from "../pipeline/types";
+import { quote } from "./quote";
 import type { CritiqueFinding } from "./schema";
-
-const quote = (text: string) => neutralizeForBrief(text).split("\n").map((l) => `> ${l}`).join("\n");
 
 /**
  * The idea of the item a pick creates for one feature: the findings the person ticked, each with its evidence and suggested fix.

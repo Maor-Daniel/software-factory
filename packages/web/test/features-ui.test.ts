@@ -1,6 +1,6 @@
 import type { Feature } from "@factory/core";
 import { describe, expect, it } from "vitest";
-import { effectiveSelection, itemsOfRun, severityCounts, toggleFeature, topFinding } from "../src/features-ui";
+import { canOpenBoard, effectiveSelection, isRunWorking, itemsOfRun, reviewsStarted, severityCounts, toggleFeature, topFinding } from "../src/features-ui";
 import { parseRoute, workspaceHref } from "../src/route";
 
 const child = (id: string) => ({ id, title: id, summary: "s", paths: ["p"] });
@@ -28,6 +28,34 @@ describe("features-ui", () => {
     expect(topFinding(fs)).toEqual({ severity: "critical" });
     expect(topFinding([])).toBeNull();
     expect(itemsOfRun({ "a-2": "w-1", "a-1": "w-1", "b-1": "w-2" })).toEqual([{ item: "w-1", findings: ["a-1", "a-2"] }, { item: "w-2", findings: ["b-1"] }]);
+  });
+
+  it("counts preparing the questions as work, and a run that waits for the person as not working", () => {
+    const critique = (status: "pending" | "running" | "done" | "failed") => ({ feature: "f", title: "F", status, scope: "", findings: [], cost: 0 });
+    const intent = (status: "preparing" | "awaiting" | "confirmed" | "skipped" | "failed") => ({ status, guess: "", goal: "", details: "", questions: [], asked: [], cost: 0 });
+    expect(isRunWorking({ critiques: [critique("pending")], intent: intent("preparing") })).toBe(true);
+    expect(isRunWorking({ critiques: [critique("pending")], intent: intent("awaiting") })).toBe(false);
+    expect(isRunWorking({ critiques: [critique("pending")], intent: intent("failed") })).toBe(false);
+    expect(isRunWorking({ critiques: [critique("running")], intent: intent("confirmed") })).toBe(true);
+    expect(isRunWorking({ critiques: [critique("pending")], intent: intent("skipped") })).toBe(true);
+    expect(isRunWorking({ critiques: [critique("done")], intent: intent("confirmed") })).toBe(false);
+    expect(isRunWorking({ critiques: [critique("pending")] })).toBe(true); // a run from before the intent step
+  });
+
+  it("has started the reviews unless the questions are being prepared, wait for the person or failed", () => {
+    const intent = (status: "preparing" | "awaiting" | "confirmed" | "skipped" | "failed") => ({ status, guess: "", goal: "", details: "", questions: [], asked: [], cost: 0 });
+    for (const s of ["preparing", "awaiting", "failed"] as const) expect(reviewsStarted({ intent: intent(s) }), s).toBe(false);
+    for (const s of ["confirmed", "skipped"] as const) expect(reviewsStarted({ intent: intent(s) }), s).toBe(true);
+    expect(reviewsStarted({})).toBe(true); // a run from before the intent step
+  });
+
+  it("opens the Lavish page to answer the questions, or once a review has finished", () => {
+    const critique = (status: "pending" | "done") => ({ feature: "f", title: "F", status, scope: "", findings: [], cost: 0 });
+    const intent = (status: "preparing" | "awaiting" | "confirmed") => ({ status, guess: "", goal: "", details: "", questions: [], asked: [], cost: 0 });
+    expect(canOpenBoard({ critiques: [critique("pending")], intent: intent("awaiting") })).toBe(true);
+    expect(canOpenBoard({ critiques: [critique("pending")], intent: intent("preparing") })).toBe(false);
+    expect(canOpenBoard({ critiques: [critique("pending")], intent: intent("confirmed") })).toBe(false);
+    expect(canOpenBoard({ critiques: [critique("done")], intent: intent("confirmed") })).toBe(true);
   });
 
   it("has a Features page in a workspace, with no id", () => {

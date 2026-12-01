@@ -45,6 +45,7 @@ export const readDetection = (home: FactoryHome, project: string): Promise<Detec
 
 export async function writeRun(home: FactoryHome, r: CritiqueRun): Promise<void> {
   assertNoFeatureSecret(JSON.stringify(r.critiques), "The critique");
+  assertNoFeatureSecret(JSON.stringify(r.intent ?? null), "The intent");
   const dir = runDir(home, r.project, r.id);
   await mkdir(dir, { recursive: true });
   await atomicWrite(path.join(dir, "run.yaml"), stringify(r));

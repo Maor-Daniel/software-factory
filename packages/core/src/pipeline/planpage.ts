@@ -166,10 +166,39 @@ export function parsePollOutput(output: string): PollResult {
 
 /**
  * The data of every `tracked-batch` prompt a poll returned, as parsed JSON and nothing more: the caller checks it against what it stored.
- * A board queues its final answer as text that ends with `Context data: <json>`, the same shape the plan form uses, so this does not depend on how
- * the tool carries a prompt's own data. A row of another tag, one without that tail and one whose tail is not JSON are skipped.
+ * A board queues its final answer with a short label and the data as the prompt's own `data`, which Lavish writes after the label as `Context data:` and the JSON, the same shape the plan form uses.
+ * The data is read from the first such tail, and a text that carries its own tail as well is read the same way. A row of another tag, one without that tail and one whose tail is not JSON are skipped.
  */
 export function parseBatchRows(output: string, limit = 20): unknown[] {
+  return parseFormRows(output, ["tracked-batch"], limit);
+}
+
+/**
+ * The JSON object or array at the start of `text`, and nothing after it.
+ * Lavish's own page script appends `Context data:` and the data, pretty printed, to the text of every prompt that carries data. A prompt whose text already ended in the same tail
+ * therefore holds the data twice, and parsing everything after the first marker would fail on the second copy, so only the first value is read.
+ */
+function leadingJson(text: string): unknown {
+  const s = text.trimStart();
+  if (s[0] !== "{" && s[0] !== "[") throw new SyntaxError("no JSON value");
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i] as string;
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (c === "\\") escaped = true;
+      else if (c === '"') inString = false;
+    } else if (c === '"') inString = true;
+    else if (c === "{" || c === "[") depth++;
+    else if ((c === "}" || c === "]") && --depth === 0) return JSON.parse(s.slice(0, i + 1));
+  }
+  throw new SyntaxError("unterminated JSON value");
+}
+
+/** Like `parseBatchRows`, for a board that queues more than one kind of form: the data of every row whose tag is one of `tags`, in the order the poll gave them. */
+export function parseFormRows(output: string, tags: readonly string[], limit = 20): unknown[] {
   if (field(output, "status") !== "feedback") return [];
   const lines = output.split("\n");
   const header = lines.findIndex((l) => /^\s*prompts\[\d+\]\{[^}]*\}:\s*$/.test(l));
@@ -178,12 +207,12 @@ export function parseBatchRows(output: string, limit = 20): unknown[] {
   for (const line of lines.slice(header + 1)) {
     if (!/^\s{2,}\S/.test(line) || out.length >= limit) break;
     const cols = splitRow(line.trim());
-    if ((cols[3] ?? "").trim() !== "tracked-batch") continue;
+    if (!tags.includes((cols[3] ?? "").trim())) continue;
     const prompt = cols[1] ?? "";
     const at = prompt.indexOf("Context data:");
     if (at < 0) continue;
     try {
-      out.push(JSON.parse(prompt.slice(at + "Context data:".length).trim()));
+      out.push(leadingJson(prompt.slice(at + "Context data:".length)));
     } catch {
       // not a form the factory wrote
     }

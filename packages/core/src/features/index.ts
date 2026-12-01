@@ -4,6 +4,7 @@ export * from "./critique";
 export * from "./detect";
 export * from "./git";
 export * from "./idea";
+export * from "./intent";
 export * from "./schema";
 export * from "./service";
 export * from "./store";

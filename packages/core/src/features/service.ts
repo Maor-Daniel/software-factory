@@ -1,10 +1,10 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { FactoryError } from "../errors";
 import type { FactoryHome } from "../home";
 import type { PipelineService } from "../pipeline";
-import { type LavishOptions, openInLavish, parseBatchRows, pollPlanPage } from "../pipeline/planpage";
+import { type LavishOptions, openInLavish, parseFormRows, pollPlanPage, replyOnPlanPage } from "../pipeline/planpage";
 import { getLocalPaths, listProjects } from "../projects";
 import { serial } from "../queue";
 import { renderBoard } from "./board";
@@ -13,7 +13,27 @@ import { critiqueFeature, readCriticizerText } from "./critique";
 import { carrySelection, detectFeatures } from "./detect";
 import { assertUnchanged, repoState } from "./git";
 import { buildFixIdea, fixTitle } from "./idea";
-import { type Detection, type Feature, type FeatureCritique, type CritiqueFinding, type FixPick, FixPickSchema, type CritiqueRun, CritiqueRunSchema, flattenFeatures } from "./schema";
+import { answerQuestions, scoutIntent } from "./intent";
+import {
+  type AskedQuestion,
+  type ChildFeature,
+  type CritiqueFinding,
+  type CritiqueRun,
+  CritiqueRunSchema,
+  type Detection,
+  type Feature,
+  type FeatureCritique,
+  type FixPick,
+  FixPickSchema,
+  INTENT_SCHEMA,
+  type CritiqueIntent,
+  IntentSchema,
+  type IntentStatus,
+  type IntentSubmit,
+  IntentSubmitSchema,
+  MAX_ASKED,
+  flattenFeatures,
+} from "./schema";
 import { boardFile, findRun, listRuns, readDetection, writeDetection, writeRun } from "./store";
 
 export const DEFAULT_MAX_FEATURES_PER_RUN = 12;
@@ -46,6 +66,8 @@ export interface RunSummary {
   counts: Record<FeatureCritique["status"], number>;
   findings: number;
   sent: number;
+  /** Where the person's intent is, or null for a run made before the intent step existed. */
+  intent: IntentStatus | null;
 }
 
 export interface FeaturesState {
@@ -62,12 +84,17 @@ export interface FeaturesState {
 const invalid = (m: string) => new FactoryError("features-invalid", m);
 const now = () => new Date().toISOString();
 const newRunId = () => `fx-${randomBytes(4).toString("hex")}`;
+const message = (err: unknown, max = 800): string => (err instanceof Error ? err.message : String(err)).slice(0, max);
+const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 function summarize(r: CritiqueRun): RunSummary {
   const counts = { pending: 0, running: 0, done: 0, failed: 0 };
   for (const c of r.critiques) counts[c.status]++;
-  return { id: r.id, created_at: r.created_at, commit: r.commit, features: r.critiques.length, counts, findings: r.critiques.reduce((n, c) => n + c.findings.length, 0), sent: Object.keys(r.sent).length };
+  return { id: r.id, created_at: r.created_at, commit: r.commit, features: r.critiques.length, counts, findings: r.critiques.reduce((n, c) => n + c.findings.length, 0), sent: Object.keys(r.sent).length, intent: r.intent?.status ?? null };
 }
+
+/** A question that was being answered when nothing held its run was cut off, for example by a restart. */
+const interrupted = (a: AskedQuestion): AskedQuestion => (a.status === "pending" ? { ...a, status: "failed", answer: "", error: "The answer was interrupted" } : a);
 
 export class FeaturesService {
   private readonly detecting = new Map<string, AbortController>();
@@ -118,10 +145,19 @@ export class FeaturesService {
     return this.settle(await findRun(this.home, project, id));
   }
 
-  /** A review that is pending or running while no worker holds its run was cut off, for example by a restart. */
+  /**
+   * What a run that no worker holds really is. A review that is pending or running was cut off, for example by a restart, and so was a question being answered
+   * and the preparation of the intent. A run that waits for the person's intent, or whose preparation failed, has not started its reviews, so they were not cut off.
+   */
   private settle(r: CritiqueRun): CritiqueRun {
     if (this.running.has(r.id)) return r;
-    return { ...r, critiques: r.critiques.map((c) => (c.status === "pending" || c.status === "running" ? { ...c, status: "failed" as const, findings: [], error: "The review was interrupted" } : c)) };
+    let out = r;
+    if (r.intent) {
+      const intent: CritiqueIntent = { ...r.intent, asked: r.intent.asked.map(interrupted) };
+      out = { ...r, intent: intent.status === "preparing" ? { ...intent, status: "failed", error: "Preparing the questions was interrupted" } : intent };
+    }
+    if (out.intent?.status === "awaiting" || out.intent?.status === "failed") return out;
+    return { ...out, critiques: out.critiques.map((c) => (c.status === "pending" || c.status === "running" ? { ...c, status: "failed" as const, findings: [], error: "The review was interrupted" } : c)) };
   }
 
   // ---- detecting --------------------------------------------------------------------------------------------------
@@ -134,7 +170,7 @@ export class FeaturesService {
     this.detecting.set(project, controller);
     this.detectErrors.delete(project);
     void this.detectNow(project, checkout, controller.signal)
-      .catch((err) => this.detectErrors.set(project, (err instanceof Error ? err.message : String(err)).slice(0, 600)))
+      .catch((err) => this.detectErrors.set(project, message(err, 600)))
       .finally(() => {
         this.detecting.delete(project);
         this.publish(project);
@@ -191,8 +227,11 @@ export class FeaturesService {
 
   // ---- critiquing -------------------------------------------------------------------------------------------------
 
-  /** Reviews the ticked features, two at a time, in the background. Nothing runs for a feature that is not in `ids`. */
-  async critique(project: string, ids: string[]): Promise<CritiqueRun> {
+  /**
+   * Makes a run for the ticked features. By default the critiquer first reads the code and prepares its questions about what the person is trying to achieve, and
+   * the reviews wait for the person to answer them in the Lavish popup. `skip` starts the reviews at once, on a goal the reviewer assumes. Nothing runs for a feature that is not in `ids`.
+   */
+  async critique(project: string, ids: string[], opts: { intent?: "ask" | "skip" } = {}): Promise<CritiqueRun> {
     const checkout = await this.checkout(project);
     const d = await readDetection(this.home, project);
     if (!d) throw invalid("Detect the features first");
@@ -203,6 +242,7 @@ export class FeaturesService {
     const flat = new Map(flattenFeatures(d.features).map((f) => [f.feature.id, f.feature] as const));
     const bad = unique.find((i) => !flat.has(i));
     if (bad) throw invalid(`There is no feature ${bad}`);
+    const ask = (opts.intent ?? "ask") === "ask";
     const live = await repoState(checkout, this.deps.exec);
     const run = CritiqueRunSchema.parse({
       id: newRunId(),
@@ -210,9 +250,11 @@ export class FeaturesService {
       commit: live.commit,
       created_at: now(),
       critiques: unique.map((id) => ({ feature: id, title: (flat.get(id) as { title: string }).title, status: "pending" })),
+      intent: { status: ask ? "preparing" : "skipped" },
     });
     await writeRun(this.home, run);
-    this.start(run, d, checkout, unique);
+    if (ask) this.prepareIntent(run, d, checkout);
+    else this.start(run, d, checkout, unique);
     this.publish(project, run.id);
     return run;
   }
@@ -233,15 +275,49 @@ export class FeaturesService {
     return run;
   }
 
-  private start(run: CritiqueRun, d: Detection, checkout: string, ids: string[]): void {
+  /** Reviews on a goal the reviewer assumes, for a run whose questions are waiting for the person or could not be prepared. */
+  async skipIntent(project: string, runId: string): Promise<CritiqueRun> {
+    const checkout = await this.checkout(project);
+    const d = await readDetection(this.home, project);
+    if (!d) throw invalid("Detect the features first");
+    if (this.running.has(runId)) throw new FactoryError("features-conflict", "This run is still working. Stop it first");
+    const run = await this.updateRun(project, runId, (r) => {
+      const i = r.intent;
+      if (!i || (i.status !== "awaiting" && i.status !== "failed")) throw invalid("This run is not waiting for an intent");
+      return { ...r, intent: { ...i, status: "skipped", goal: "", questions: [], error: undefined } };
+    });
+    this.start(run, d, checkout, run.critiques.map((c) => c.feature));
+    return run;
+  }
+
+  /** Prepares the questions again, for a run where that failed. */
+  async retryIntent(project: string, runId: string): Promise<CritiqueRun> {
+    const checkout = await this.checkout(project);
+    const d = await readDetection(this.home, project);
+    if (!d) throw invalid("Detect the features first");
+    if (this.running.has(runId)) throw new FactoryError("features-conflict", "This run is still working");
+    const run = await this.updateRun(project, runId, (r) => {
+      if (r.intent?.status !== "failed") throw invalid("The questions did not fail");
+      return { ...r, intent: { ...r.intent, status: "preparing", error: undefined } };
+    });
+    this.prepareIntent(run, d, checkout);
+    return run;
+  }
+
+  /** Runs `job` as the one worker of a run, so a run that nothing holds is known to have been cut off. */
+  private launch(run: CritiqueRun, job: (signal: AbortSignal) => Promise<void>): void {
     const controller = new AbortController();
     this.running.set(run.id, controller);
-    void this.work(run, d, checkout, ids, controller.signal)
+    void job(controller.signal)
       .catch(() => undefined)
       .finally(() => {
         this.running.delete(run.id);
         this.publish(run.project, run.id);
       });
+  }
+
+  private start(run: CritiqueRun, d: Detection, checkout: string, ids: string[]): void {
+    this.launch(run, (signal) => this.work(run, d, checkout, ids, signal));
   }
 
   /** Stops a run that is working. What was finished is kept, and the rest is marked failed so it can be retried. */
@@ -266,8 +342,19 @@ export class FeaturesService {
     await this.updateRun(project, id, (r) => ({ ...r, critiques: r.critiques.map((c) => (c.feature === feature ? { ...c, ...patch } : c)) }));
   }
 
+  private async setIntent(project: string, id: string, patch: Partial<CritiqueIntent>): Promise<void> {
+    await this.updateRun(project, id, (r) => ({ ...r, intent: IntentSchema.parse({ ...(r.intent ?? { status: "preparing" }), ...patch }) }));
+  }
+
+  /** The detected features of a run that still exist, in the run's order. */
+  private featuresOf(run: CritiqueRun, d: Detection): ChildFeature[] {
+    const flat = new Map(flattenFeatures(d.features).map((f) => [f.feature.id, f.feature] as const));
+    return run.critiques.map((c) => flat.get(c.feature)).filter((f): f is ChildFeature => f !== undefined);
+  }
+
   private async work(run: CritiqueRun, d: Detection, checkout: string, ids: string[], signal: AbortSignal): Promise<void> {
     const criticizer = await readCriticizerText(this.home, this.deps.globalSkillsDir);
+    const intent = (await findRun(this.home, run.project, run.id)).intent;
     const flat = new Map(flattenFeatures(d.features).map((f) => [f.feature.id, f] as const));
     const parentOf = (id: string) => {
       const p = flat.get(id)?.parent;
@@ -284,25 +371,171 @@ export class FeaturesService {
       try {
         const before = await repoState(checkout, this.deps.exec);
         if (before.commit !== run.commit) throw invalid(`The checkout is at ${before.commit.slice(0, 7)} and this run was made at ${run.commit.slice(0, 7)}. Start a new review`);
-        const res = await critiqueFeature(this.claude, { project: run.project, commit: run.commit, checkout, feature: entry.feature, parent: parentOf(id), criticizer, signal });
+        const res = await critiqueFeature(this.claude, { project: run.project, commit: run.commit, checkout, feature: entry.feature, parent: parentOf(id), criticizer, intent, signal });
         assertUnchanged(before, await repoState(checkout, this.deps.exec));
         await this.setCritique(run.project, run.id, id, { status: "done", scope: res.scope, findings: res.findings, cost: res.cost, error: undefined });
       } catch (err) {
-        await this.setCritique(run.project, run.id, id, { status: "failed", findings: [], error: (err instanceof Error ? err.message : String(err)).slice(0, 800) });
+        await this.setCritique(run.project, run.id, id, { status: "failed", findings: [], error: message(err) });
       }
     };
     const worker = async () => {
       for (let id = queue.shift(); id !== undefined; id = queue.shift()) await one(id);
     };
     await Promise.all(Array.from({ length: Math.min(CRITIQUE_CONCURRENCY, queue.length) }, worker));
+    // A page that is open shows the findings as soon as the reviews end, with no need to open it again. Lavish reloads a page whose file is written.
+    await this.refreshBoard(run.project, run.id);
+  }
+
+  // ---- the intent -------------------------------------------------------------------------------------------------
+
+  /** One read-only run guesses what the person is trying to achieve and prepares the questions only they can answer. Then the run waits for them. */
+  private prepareIntent(run: CritiqueRun, d: Detection, checkout: string): void {
+    this.launch(run, async (signal) => {
+      try {
+        const before = await repoState(checkout, this.deps.exec);
+        if (before.commit !== run.commit) throw invalid(`The checkout is at ${before.commit.slice(0, 7)} and this run was made at ${run.commit.slice(0, 7)}. Start a new review`);
+        const res = await scoutIntent(this.claude, { project: run.project, commit: run.commit, checkout, features: this.featuresOf(run, d), signal });
+        assertUnchanged(before, await repoState(checkout, this.deps.exec));
+        await this.setIntent(run.project, run.id, { status: "awaiting", guess: res.goal, goal: res.goal, questions: res.questions, cost: res.cost, error: undefined });
+      } catch (err) {
+        await this.setIntent(run.project, run.id, { status: "failed", error: message(err) }).catch(() => undefined);
+      }
+    });
+  }
+
+  /** Answers the questions the person asked that are still waiting, from the code and read-only, and tells the open page. A failure of one answer never stops a review. */
+  private async answerAsked(run: CritiqueRun, d: Detection, checkout: string, signal: AbortSignal): Promise<void> {
+    const cur = await findRun(this.home, run.project, run.id);
+    const intent = cur.intent;
+    const todo = intent?.asked.filter((a) => a.status === "pending") ?? [];
+    if (!intent || todo.length === 0) return;
+    const patch = async (change: (a: AskedQuestion) => AskedQuestion, cost: number) => {
+      const ids = new Set(todo.map((a) => a.id));
+      await this.updateRun(run.project, run.id, (r) => {
+        const i = r.intent as CritiqueIntent;
+        return { ...r, intent: { ...i, cost: i.cost + cost, asked: i.asked.map((a) => (ids.has(a.id) ? change(a) : a)) } };
+      });
+    };
+    try {
+      const before = await repoState(checkout, this.deps.exec);
+      if (before.commit !== run.commit) throw invalid(`The checkout is at ${before.commit.slice(0, 7)} and this run was made at ${run.commit.slice(0, 7)}. Start a new review`);
+      const res = await answerQuestions(this.claude, { project: run.project, commit: run.commit, checkout, goal: intent.goal, details: intent.details, features: this.featuresOf(cur, d), questions: todo.map((a) => ({ id: a.id, question: a.question })), signal });
+      assertUnchanged(before, await repoState(checkout, this.deps.exec));
+      await patch((a) => (res.answers.has(a.id) ? { ...a, status: "answered", answer: res.answers.get(a.id) as string, error: undefined } : { ...a, status: "failed", answer: "", error: "The answer did not cover this question" }), res.cost);
+    } catch (err) {
+      await patch((a) => ({ ...a, status: "failed", answer: "", error: message(err, 400) }), 0).catch(() => undefined);
+    }
+    const ids = new Set(todo.map((a) => a.id));
+    const after = (await findRun(this.home, run.project, run.id)).intent?.asked.filter((a) => ids.has(a.id)) ?? [];
+    await this.refreshBoard(run.project, run.id);
+    await this.tellBoard(run.project, run.id, `Answers to your questions:\n\n${after.map((a) => `${a.question}\n${a.status === "answered" ? a.answer : `Could not be answered: ${a.error ?? "unknown error"}`}`).join("\n\n")}`);
+  }
+
+  /** The person's questions are answered first, so the reviews can use what they learned, and a question that cannot be answered never keeps a review from starting. */
+  private async answerThenReview(run: CritiqueRun, d: Detection, checkout: string, signal: AbortSignal): Promise<void> {
+    await this.answerAsked(run, d, checkout, signal).catch(() => undefined);
+    await this.work(run, d, checkout, run.critiques.map((c) => c.feature), signal);
+  }
+
+  /** Writes the page again when it was written before, so a page that is opened or reloaded shows the intent and the answers as they are now. Best effort. */
+  private async refreshBoard(project: string, runId: string): Promise<void> {
+    const file = boardFile(this.home, project, runId);
+    try {
+      await stat(file);
+      await writeFile(file, renderBoard(await findRun(this.home, project, runId), project));
+    } catch {
+      // no page was written, or it could not be: there is nothing to refresh
+    }
+  }
+
+  /** Shows a message on the open page without waiting for the person. Best effort: a page that was closed has nobody to show it to. */
+  private async tellBoard(project: string, runId: string, text: string): Promise<void> {
+    const file = boardFile(this.home, project, runId);
+    try {
+      await stat(file);
+      await replyOnPlanPage(file, text.slice(0, 2500), this.deps.lavish);
+    } catch {
+      // as above
+    }
+  }
+
+  /**
+   * What the intent form sent. Before the reviews it confirms the goal, answers the person's questions from the code, and only then starts the reviews, so they are all measured against it.
+   * After the reviews, the goal, details and answers are used only for a review again, which is a new run that leaves this one as it was, and questions are answered either way.
+   */
+  async sendIntent(project: string, s: IntentSubmit): Promise<string> {
+    const checkout = await this.checkout(project);
+    const d = await readDetection(this.home, project);
+    if (!d) throw invalid("Detect the features first");
+    return serial(this.key(project, `intent-${s.run}`), async () => {
+      if (this.running.has(s.run)) throw new FactoryError("features-conflict", "This run is still working. Send this again when it has finished");
+      const old = this.settle(await findRun(this.home, project, s.run));
+      const intent = old.intent;
+      if (!intent) throw invalid("This run was made before the intent step, so it has no intent to change");
+      if (intent.status === "preparing") throw invalid("The questions are still being prepared");
+      if (intent.status === "failed") throw invalid("Preparing the questions failed. Retry them, or review without them, in the factory");
+      const unknown = s.answers.find((a) => !intent.questions.some((q) => q.id === a.id));
+      if (unknown) throw invalid(`The intent names ${unknown.id}, which this run does not have`);
+      if (intent.asked.length + s.ask.length > MAX_ASKED) throw invalid(`A run keeps at most ${MAX_ASKED} questions`);
+
+      const first = intent.status === "awaiting";
+      const goal = s.goal || intent.goal || (first ? intent.guess : "");
+      const answers = new Map(s.answers.map((a) => [a.id, a.answer] as const));
+      const asked = s.ask.map((question, n): AskedQuestion => ({ id: `a-${intent.asked.length + n + 1}`, question, status: "pending", answer: "" }));
+      const sent: CritiqueIntent = IntentSchema.parse({
+        ...intent,
+        status: goal === "" ? intent.status : "confirmed",
+        goal,
+        details: s.details,
+        questions: intent.questions.map((q) => ({ ...q, answer: answers.get(q.id) ?? q.answer })),
+        asked: [...intent.asked, ...asked],
+        confirmed_at: goal === "" ? intent.confirmed_at : now(),
+      });
+      const questions = asked.length > 0 ? `Your ${plural(asked.length, "question")} will be answered from the code` : "";
+
+      if (first) {
+        const run = await this.updateRun(project, old.id, (r) => ({ ...r, intent: sent }));
+        this.launch(run, (signal) => this.answerThenReview(run, d, checkout, signal));
+        await this.refreshBoard(project, run.id);
+        const starts = run.critiques.length === 1 ? "review starts" : `${run.critiques.length} reviews start`;
+        return `Got it. ${questions ? `${questions} first, and then the ${starts}` : `The ${starts}`}. Follow them on the factory's Features page.`;
+      }
+
+      if (s.rereview) {
+        if (goal === "") throw invalid("Write what you are trying to achieve to review again");
+        const live = await repoState(checkout, this.deps.exec);
+        const run = CritiqueRunSchema.parse({
+          id: newRunId(),
+          project,
+          commit: live.commit,
+          created_at: now(),
+          from: old.id,
+          critiques: old.critiques.map((c) => ({ feature: c.feature, title: c.title, status: "pending" })),
+          intent: { ...sent, cost: 0 },
+        });
+        await writeRun(this.home, run);
+        this.launch(run, (signal) => this.answerThenReview(run, d, checkout, signal));
+        this.publish(project, run.id);
+        return `Got it. A new review run, ${run.id}, is starting with your intent${questions ? `, and ${questions.toLowerCase()} first` : ""}. This page keeps the findings of ${old.id}. Open the new run from the factory's Features page when it is done.`;
+      }
+
+      const changed = (s.goal !== "" && s.goal !== intent.goal) || s.details !== intent.details || s.answers.some((a) => a.answer !== (intent.questions.find((q) => q.id === a.id)?.answer ?? ""));
+      const note = changed ? " The changes to the goal, details and answers were not kept, because the reviews already used the old ones. Tick Review these features again to use them." : "";
+      if (asked.length === 0) return `Nothing was asked, and nothing changed.${note}`;
+      const run = await this.updateRun(project, old.id, (r) => ({ ...r, intent: { ...(r.intent as CritiqueIntent), asked: [...(r.intent as CritiqueIntent).asked, ...asked] } }));
+      this.launch(run, (signal) => this.answerAsked(run, d, checkout, signal));
+      return `Got it. ${questions}, and the answers will show here.${note}`;
+    });
   }
 
   // ---- the board and the picks ------------------------------------------------------------------------------------
 
-  /** Writes the critique as a Lavish page, opens it and starts listening for the person's picks. */
+  /** Writes the critique as a Lavish page, opens it and starts listening for the person's answers and picks. Before the reviews, the page holds the questions. */
   async openBoard(project: string, runId: string): Promise<{ url: string }> {
     const run = await findRun(this.home, project, runId);
-    if (!run.critiques.some((c) => c.status === "done")) throw invalid("No review has finished yet, so there is nothing to show");
+    if (run.intent?.status !== "awaiting" && !run.critiques.some((c) => c.status === "done")) {
+      throw invalid(run.intent?.status === "preparing" ? "The questions are still being prepared" : "No review has finished yet, so there is nothing to show");
+    }
     const file = boardFile(this.home, project, runId);
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, renderBoard(run, project));
@@ -328,7 +561,7 @@ export class FeaturesService {
       reply = undefined;
       if (listener.stopped) return;
       const ended = /^\s*session_ended:\s*true\s*$/m.test(res.stdout);
-      const rows = parseBatchRows(res.stdout);
+      const rows = parseFormRows(res.stdout, ["tracked-batch", "choice"]);
       if (!/^\s*status:\s*feedback\s*$/m.test(res.stdout)) {
         if (res.code === 124) continue;
         if (res.code === 0 || ++failures >= 3) return;
@@ -336,28 +569,40 @@ export class FeaturesService {
         continue;
       }
       failures = 0;
-      if (rows.length > 0) reply = await this.handlePicks(run.project, run.id, rows);
-      else reply = "Nothing was sent to the pipeline: that was not a pick. Tick findings and use Queue my picks.";
+      if (rows.length > 0) reply = await this.handleBoardRows(run.project, run.id, rows);
+      else reply = "Nothing was changed: that was not one of this page's forms. Use Queue my answers or Queue my picks.";
       if (ended) return;
     }
   }
 
-  /** What the board sent, as a reply for the board. Only a pick made for this run, naming findings this run has, can create anything. */
-  async handlePicks(project: string, runId: string, rows: unknown[]): Promise<string> {
+  /** What the page sent, as a reply for the page. A form is read only when its schema is the factory's, it names this run, and what it names exists in the stored run. */
+  async handleBoardRows(project: string, runId: string, rows: unknown[]): Promise<string> {
     const replies: string[] = [];
     for (const row of rows) {
-      const parsed = FixPickSchema.safeParse(row);
-      if (!parsed.success || parsed.data.run !== runId) {
-        replies.push("Ignored a message that was not a pick for this critique run. Nothing was sent.");
-        continue;
-      }
-      try {
-        replies.push(await this.sendPick(project, parsed.data));
-      } catch (err) {
-        replies.push(`Nothing was sent: ${err instanceof Error ? err.message : "an unexpected error"}`.slice(0, 400));
-      }
+      const schema = (row as { schema?: unknown } | null)?.schema;
+      replies.push(schema === INTENT_SCHEMA ? await this.handleIntent(project, runId, row) : await this.handlePick(project, runId, row));
     }
     return replies.join(" ");
+  }
+
+  private async handleIntent(project: string, runId: string, row: unknown): Promise<string> {
+    const parsed = IntentSubmitSchema.safeParse(row);
+    if (!parsed.success || parsed.data.run !== runId) return "Ignored a message that was not an intent for this critique run. Nothing changed.";
+    try {
+      return await this.sendIntent(project, parsed.data);
+    } catch (err) {
+      return `Nothing changed: ${err instanceof Error ? err.message : "an unexpected error"}`.slice(0, 400);
+    }
+  }
+
+  private async handlePick(project: string, runId: string, row: unknown): Promise<string> {
+    const parsed = FixPickSchema.safeParse(row);
+    if (!parsed.success || parsed.data.run !== runId) return "Ignored a message that was not a pick for this critique run. Nothing was sent.";
+    try {
+      return await this.sendPick(project, parsed.data);
+    } catch (err) {
+      return `Nothing was sent: ${err instanceof Error ? err.message : "an unexpected error"}`.slice(0, 400);
+    }
   }
 
   /**

@@ -339,25 +339,43 @@ It lives in a project's workspace, under Features, and works on any registered p
 2. Tick what to review.
    Ticking a big feature covers the small ones in it.
    Nothing runs until you press Run critique, which shows how many reviews will run.
-3. Critique.
+3. Say what you are trying to achieve.
+   A review is only useful against the right goal, so Run critique asks first.
+   One more read-only run reads the README and the code of the ticked features, guesses the end goal, and writes at most five questions that only you can answer, each with its best guess.
+   No review starts yet.
+   When the questions are ready, the Features page offers Open the Lavish popup.
+   The popup is one form: the goal as guessed (edit it), anything else the critiquer should know, the questions with the guesses filled in, and Your own questions, one per line, at most five.
+   You queue it once, as a `choice` prompt carrying `factory-feature-intent.v1` with the run id, and press Send to Agent.
+   The factory accepts it only when its schema and run id match and every question id exists in the stored run.
+   A goal left empty keeps the guess, and a secret in anything you wrote is refused and not kept.
+   Your own questions are answered from the code by one more read-only run before the reviews start, and the answers show in the popup and on the Features page.
+   A question that cannot be answered says why, and never keeps a review from starting.
+   Without questions (or Review without questions on the Features page) skips this step: the reviewer assumes the goal and says so in its scope.
+   A run that waits for you survives a restart, and preparing the questions can be retried.
+4. Critique.
    One read-only run per feature, two at a time, using the text of the `criticizer` skill from the factory store with an override: scope is this feature only, and the report is JSON and never a file.
+   Every review is given your goal, details and answers as quoted data and treats them as confirmed, so it measures the feature against your goal from a functional and a technical standpoint.
    Every finding has file and line evidence, or is marked an unverified suspicion.
    A run fails if the checkout's HEAD, branch or `git status` changed while it ran, so the review can never change code.
    A review is pinned to the commit the run was made at, and fails with "Start a new review" when the checkout has moved to another commit.
    A feature that fails keeps its reason and can be retried alone, while the checkout is still at that commit.
    A review left pending or running by a server restart shows as failed ("The review was interrupted") and can be retried.
-4. Review on Lavish board.
-   The critique is written as one Lavish page with a checkbox for every finding.
+5. Review on Lavish board.
+   The critique is written as one Lavish page: your intent, and a checkbox for every finding.
    You queue your picks once, as a `tracked-batch` carrying `factory-feature-fixes.v1` with the run id and the finding ids, and press Send to Agent.
-5. Only a pick creates anything.
+   The same page lets you change the intent after the reviews.
+   You can ask more questions, which are answered either way, or tick Review these features again to measure the features against a new goal.
+   That makes a new run, made from the old one, and leaves the old run's findings and sent items as they are.
+   A new goal, details or answers without Review these features again are not kept, because the reviews already used the old ones.
+6. Only a pick creates anything.
    The factory polls the board.
    It accepts a pick only when its schema and run id match and every finding id exists in the stored critique, and it builds each item's idea from the stored findings, never from the page.
    One pipeline item is made per feature, a finding already sent is never sent again, and the plan is not started unless you ticked "Also start the plan of each new item" on the board.
-   No API route creates an item.
+   No API route creates an item or sets an intent.
 
 A run is stored under `projects/<project>/features/` as `detection.yaml` and `runs/fx-xxxxxxxx/` (`run.yaml` and `board.html`).
 The API is under `/api/features/:project`.
-The server listens to a board while it is open, in memory: after a restart, press Review on Lavish board again to listen again.
+The server listens to a board while it is open, in memory: after a restart, press Open the Lavish popup or Review on Lavish board again to listen again.
 
 ## The first mate
 

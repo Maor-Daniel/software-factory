@@ -1,4 +1,4 @@
-import type { CritiqueFinding, CritiqueSeverity, Feature, FeatureCritique } from "@factory/core";
+import type { AskedQuestion, CritiqueFinding, CritiqueRun, CritiqueSeverity, Feature, FeatureCritique } from "@factory/core";
 import { subscribe } from "./api";
 
 export const SEVERITY: Record<CritiqueSeverity, { text: string; cls: string; rank: number }> = {
@@ -47,6 +47,33 @@ export function severityCounts(findings: Pick<CritiqueFinding, "severity">[]): [
 export function topFinding<T extends Pick<CritiqueFinding, "severity">>(findings: T[]): T | null {
   return [...findings].sort((a, b) => SEVERITY[a.severity].rank - SEVERITY[b.severity].rank)[0] ?? null;
 }
+
+/**
+ * Is a run working? The preparation of its questions is work, and so are reviews that were started. A run that waits for the person, or whose questions failed,
+ * has reviews that are pending but not started, so it is not.
+ */
+export function isRunWorking(run: Pick<CritiqueRun, "critiques" | "intent">): boolean {
+  const s = run.intent?.status;
+  if (s === "preparing") return true;
+  if (s === "awaiting" || s === "failed") return false;
+  return run.critiques.some((c) => c.status === "pending" || c.status === "running");
+}
+
+/** Have the reviews been started? Not while the critiquer prepares its questions or waits for the person, and not when preparing them failed. */
+export function reviewsStarted(run: Pick<CritiqueRun, "intent">): boolean {
+  const s = run.intent?.status;
+  return s !== "preparing" && s !== "awaiting" && s !== "failed";
+}
+
+/** The Lavish page can be opened to answer the questions, or once a review has finished. */
+export const canOpenBoard = (run: Pick<CritiqueRun, "critiques" | "intent">): boolean => run.intent?.status === "awaiting" || run.critiques.some((c) => c.status === "done");
+
+/** What a question the person asked shows. */
+export const ASKED_STATUS: Record<AskedQuestion["status"], { text: string; cls: string }> = {
+  pending: { text: "Answering", cls: "badge-soft badge-info" },
+  answered: { text: "Answered", cls: "badge-soft badge-success" },
+  failed: { text: "Failed", cls: "badge-soft badge-error" },
+};
 
 /** The items a run made, with the findings that went into each. */
 export function itemsOfRun(sent: Record<string, string>): { item: string; findings: string[] }[] {

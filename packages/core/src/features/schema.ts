@@ -72,6 +72,56 @@ export const FeatureCritiqueSchema = z.object({
 });
 export type FeatureCritique = z.infer<typeof FeatureCritiqueSchema>;
 
+export const INTENT_SCHEMA = "factory-feature-intent.v1";
+export const MAX_INTENT_QUESTIONS = 5;
+/** How many questions the person may ask in one send, and in all for one run. */
+export const MAX_ASK_PER_SEND = 5;
+export const MAX_ASKED = 20;
+/** The critiquer's own questions are numbered by the code, and so are the person's. */
+export const INTENT_QUESTION_ID = /^q-[1-5]$/;
+export const ASKED_ID = /^a-[0-9]{1,2}$/;
+/** What a field of the intent may hold. The popup's own fields stop at the same numbers, so an honest send is never refused. */
+export const INTENT_LIMITS = { goal: 800, details: 1500, question: 300, guess: 300, answer: 500, asked: 300, reply: 3000 } as const;
+
+/** Where the intent is: the critiquer is reading the code, it waits for the person, the person sent it, the person skipped it, or preparing it failed. */
+export const INTENT_STATUSES = ["preparing", "awaiting", "confirmed", "skipped", "failed"] as const;
+export type IntentStatus = (typeof INTENT_STATUSES)[number];
+
+/** A question the critiquer cannot answer from the code, with what it would assume, and the person's answer once they send one. */
+export const IntentQuestionSchema = z.object({
+  id: z.string().regex(INTENT_QUESTION_ID),
+  question: text(INTENT_LIMITS.question),
+  guess: z.string().trim().max(INTENT_LIMITS.guess).default(""),
+  answer: z.string().trim().max(INTENT_LIMITS.answer).default(""),
+});
+export type IntentQuestion = z.infer<typeof IntentQuestionSchema>;
+
+/** A question the person asked about the app, and the read-only answer it got. */
+export const AskedQuestionSchema = z.object({
+  id: z.string().regex(ASKED_ID),
+  question: text(INTENT_LIMITS.asked),
+  status: z.enum(["pending", "answered", "failed"]),
+  answer: z.string().trim().max(INTENT_LIMITS.reply).default(""),
+  error: z.string().max(400).optional(),
+});
+export type AskedQuestion = z.infer<typeof AskedQuestionSchema>;
+
+/** What the person is trying to achieve, which every review of the run is measured against. */
+export const IntentSchema = z.object({
+  status: z.enum(INTENT_STATUSES),
+  /** What the critiquer guessed the end goal is. Kept, so the page can show what the person changed. */
+  guess: z.string().trim().max(INTENT_LIMITS.goal).default(""),
+  /** The end goal the reviews use: the guess until the person sends their own. */
+  goal: z.string().trim().max(INTENT_LIMITS.goal).default(""),
+  details: z.string().trim().max(INTENT_LIMITS.details).default(""),
+  questions: z.array(IntentQuestionSchema).max(MAX_INTENT_QUESTIONS).default([]),
+  asked: z.array(AskedQuestionSchema).max(MAX_ASKED).default([]),
+  cost: z.number().min(0).default(0),
+  confirmed_at: z.string().optional(),
+  error: z.string().max(800).optional(),
+});
+export type CritiqueIntent = z.infer<typeof IntentSchema>;
+
 export const CritiqueRunSchema = z.object({
   id: z.string().regex(CRITIQUE_RUN_ID),
   project: z.string().regex(PROJECT_NAME),
@@ -83,6 +133,10 @@ export const CritiqueRunSchema = z.object({
   /** Set when a pick said to start the plan of the new items too. */
   started: z.array(z.string()).default([]),
   board: z.string().max(40).optional(),
+  /** Absent on a run made before the intent step existed, which was reviewed on an assumed goal. */
+  intent: IntentSchema.optional(),
+  /** The run this one was made from, when the person asked to review again with a changed intent. */
+  from: z.string().regex(CRITIQUE_RUN_ID).optional(),
 });
 export type CritiqueRun = z.infer<typeof CritiqueRunSchema>;
 
@@ -94,6 +148,22 @@ export const FixPickSchema = z.object({
   items: z.array(z.string().regex(CRITIQUE_FINDING_ID)).min(1).max(MAX_PICKED),
 });
 export type FixPick = z.infer<typeof FixPickSchema>;
+
+/**
+ * What the intent form of the popup sends: the run it was made for, the goal and details as the person left them, an answer for each of the critiquer's questions,
+ * the questions the person asks, and whether to review the features again. Everything in it is the person's own words, and the factory checks it against the stored run.
+ */
+export const IntentSubmitSchema = z.object({
+  schema: z.literal(INTENT_SCHEMA),
+  run: z.string().regex(CRITIQUE_RUN_ID),
+  goal: z.string().trim().max(INTENT_LIMITS.goal).default(""),
+  details: z.string().trim().max(INTENT_LIMITS.details).default(""),
+  answers: z.array(z.object({ id: z.string().regex(INTENT_QUESTION_ID), answer: z.string().trim().max(INTENT_LIMITS.answer) })).max(MAX_INTENT_QUESTIONS).default([]),
+  ask: z.array(z.string().trim().min(1).max(INTENT_LIMITS.asked)).max(MAX_ASK_PER_SEND).default([]),
+  /** Review the run's features again with this intent, as a new run. It means something only for a run whose reviews were already made. */
+  rereview: z.boolean().default(false),
+});
+export type IntentSubmit = z.infer<typeof IntentSubmitSchema>;
 
 const SLUG_LIMIT = 40;
 /** A feature id from the path it lives in: `app/auth/session.ts` becomes `app-auth-session`. Not invented by the model, so a second detection keeps it. */

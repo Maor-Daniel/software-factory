@@ -14,14 +14,17 @@ let created: string[];
 
 const TREE = { features: [{ title: "Sign in", summary: "Users sign in.", paths: ["src"], children: [] }] };
 const FINDINGS = { scope: "s", findings: [{ severity: "high", title: "T", evidence: "src/a.ts:1", why: "w", fix: "f" }] };
+const INTENT = { goal: "Users sign in.", questions: [{ question: "Who signs in?", guess: "Staff" }] };
 let release: () => void;
 let gate: Promise<void>;
 
 // A stand-in for the model and for git's neighbours, so no test of this API starts the real program.
 const exec: Run = async (bin, args, o) => {
   if (bin === "git") return runCommand(bin, args, o);
-  if ((o.input ?? "").startsWith("Map")) await gate;
-  return { code: 0, stdout: JSON.stringify({ is_error: false, structured_output: (o.input ?? "").startsWith("Map") ? TREE : FINDINGS }), stderr: "" };
+  const input = o.input ?? "";
+  if (input.startsWith("Map")) await gate;
+  const answer = input.startsWith("Map") ? TREE : input.startsWith("Work out") ? INTENT : FINDINGS;
+  return { code: 0, stdout: JSON.stringify({ is_error: false, structured_output: answer }), stderr: "" };
 };
 
 beforeEach(async () => {
@@ -63,7 +66,15 @@ const until = async (ok: () => Promise<boolean>) => {
 
 describe("features API", () => {
   it("needs the token on every route", async () => {
-    for (const [m, u] of [["GET", "/api/features/acme-web"], ["POST", "/api/features/acme-web/detect"], ["PUT", "/api/features/acme-web/selection"], ["POST", "/api/features/acme-web/runs"], ["POST", "/api/features/acme-web/runs/fx-00000000/board"]] as const) {
+    for (const [m, u] of [
+      ["GET", "/api/features/acme-web"],
+      ["POST", "/api/features/acme-web/detect"],
+      ["PUT", "/api/features/acme-web/selection"],
+      ["POST", "/api/features/acme-web/runs"],
+      ["POST", "/api/features/acme-web/runs/fx-00000000/board"],
+      ["POST", "/api/features/acme-web/runs/fx-00000000/intent/skip"],
+      ["POST", "/api/features/acme-web/runs/fx-00000000/intent/retry"],
+    ] as const) {
       expect((await call(m, u, m === "GET" ? undefined : {}, false)).status, `${m} ${u}`).toBe(401);
     }
   });
@@ -84,13 +95,38 @@ describe("features API", () => {
     expect((await call("PUT", "/api/features/acme-web/selection", { ids: ["src"] })).json.detection.selected).toEqual(["src"]);
     expect((await call("POST", "/api/features/acme-web/runs", { ids: [] })).status).toBe(409);
 
-    const run = await call("POST", "/api/features/acme-web/runs", { ids: ["src"] });
+    expect((await call("POST", "/api/features/acme-web/runs", { ids: ["src"], intent: "maybe" })).status).toBe(400);
+    const run = await call("POST", "/api/features/acme-web/runs", { ids: ["src"], intent: "skip" });
     expect(run.status).toBe(201);
+    expect(run.json.intent.status).toBe("skipped");
     await until(async () => (await call("GET", `/api/features/acme-web/runs/${run.json.id}`)).json.critiques[0].status === "done");
     const done = (await call("GET", `/api/features/acme-web/runs/${run.json.id}`)).json;
     expect(done.critiques[0].findings).toHaveLength(1);
     expect((await call("POST", `/api/features/acme-web/runs/${run.json.id}/retry/src`)).status).toBe(409);
     expect((await call("GET", "/api/features/acme-web/runs/fx-ffffffff")).status).toBe(404);
+    expect(created).toEqual([]);
+  });
+
+  it("asks about the goal first by default, waits for the person, and can skip the questions", async () => {
+    release();
+    await call("POST", "/api/features/acme-web/detect");
+    await until(async () => (await call("GET", "/api/features/acme-web")).json.detecting === false);
+    const run = await call("POST", "/api/features/acme-web/runs", { ids: ["src"] });
+    expect(run.status).toBe(201);
+    expect(run.json.intent.status).toBe("preparing");
+    const url = `/api/features/acme-web/runs/${run.json.id}`;
+    await until(async () => (await call("GET", url)).json.intent.status === "awaiting");
+    const waiting = (await call("GET", url)).json;
+    expect(waiting.intent.questions).toHaveLength(1);
+    expect(waiting.critiques[0].status).toBe("pending");
+    expect((await call("GET", "/api/features/acme-web")).json.runs[0].intent).toBe("awaiting");
+    expect((await call("POST", `${url}/intent/retry`)).status).toBe(409);
+
+    const skipped = await call("POST", `${url}/intent/skip`);
+    expect(skipped.status).toBe(200);
+    expect(skipped.json.intent.status).toBe("skipped");
+    await until(async () => (await call("GET", url)).json.critiques[0].status === "done");
+    expect((await call("POST", `${url}/intent/skip`)).status).toBe(409);
     expect(created).toEqual([]);
   });
 });
